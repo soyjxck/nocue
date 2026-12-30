@@ -584,6 +584,22 @@ export struct Reading {
     spoken: string,
 }
 
+export struct PowerSummary {
+    linked: string,
+    output: string,
+    rating: string,
+    load: string,
+    fraction: float,
+    estimates: string,
+}
+
+export struct RailReading {
+    name: string,
+    voltage: string,
+    current: string,
+    power: string,
+}
+
 /// A fan, a light, or a fan with lights in it.
 export struct PartRow {
     name: string,
@@ -612,6 +628,16 @@ export struct OptionRow {
 }
 
 export global DevicesData {
+    in property <string> firmware-title;
+    in property <string> firmware-note;
+    in property <string> firmware-status;
+    in property <bool> firmware-paused;
+    in property <bool> firmware-action;
+    in property <bool> can-firmware;
+    in property <bool> can-clear-pause;
+    callback check-firmware();
+    callback resume-firmware();
+    callback clear-pause();
     in property <bool> has-fans;
     in property <bool> grouping;
     callback edit-groups();
@@ -640,6 +666,17 @@ export global DevicesData {
     in property <bool> has-lights;
     in property <bool> has-screen;
     in property <[Reading]> readings;
+    in property <PowerSummary> supply;
+    in property <[RailReading]> rails;
+    in property <string> case-help;
+    in property <[OptionRow]> case-options;
+    in property <Choices> keys;
+    in property <Choices> assignments;
+    in property <bool> can-assign;
+    in property <string> key-help;
+    in property <string> key-detail;
+    callback select-key(key: string);
+    callback assign(action: string);
     in property <[PartRow]> parts;
     /// Its lights are all one, so there is nothing to tell apart on it.
     in property <bool> is-single-light;
@@ -859,6 +896,26 @@ export global SensorsData {
 // Settings
 
 export global SettingsData {
+    in property <string> install-block;
+    in property <bool> can-update;
+    in property <bool> has-update;
+    in property <bool> update-previews;
+    in property <string> update-text;
+    in property <string> update-action;
+    in property <Choices> update-modes;
+    callback choose-update-mode(id: string);
+    callback set-update-previews(on: bool);
+    callback check-updates();
+    callback install-update();
+    in property <bool> can-connect;
+    in property <bool> web-enabled;
+    in property <bool> rgb-enabled;
+    in property <bool> recording;
+    in property <bool> can-record;
+    in property <string> record-status;
+    callback set-recording(on: bool);
+    callback set-web-enabled(on: bool);
+    callback set-rgb-enabled(on: bool);
     in property <Choices> units;
     in property <bool> starts-with-windows;
     in property <bool> can-test;

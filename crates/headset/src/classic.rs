@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Linux drivers/hid/hid-corsair-void.c, corsair_void_request_status and corsair_void_raw_event (GPL-2.0-or-later).
 // OpenLinkHub src/devices/voideliteW/voideliteW.go and hs80rgb/hs80rgb.go, writeColor (GPL-3.0-or-later).
-use crate::{battery, flag};
+// HeadsetControl lib/devices/corsair_void_rich.hpp, getBattery and earcup control (GPL-3.0).
+// OpenLinkHub src/devices/hs80rgb/hs80rgb.go getDeviceFirmware and src/common/common.go GetBcdDeviceHex (GPL-3.0-or-later).
+use crate::{Model, Series, battery, flag};
 use nocue_core::{
     device::{DeviceError, DeviceResult, Measured},
     hid::HidConnection,
     limit::Limit,
 };
+
+pub(crate) fn usb_version(value: u16) -> Option<String> {
+    let [major, minor] = value.to_be_bytes();
+    (value != 0 && major != 255 && minor != 255).then(|| format!("{major}.{minor:02}"))
+}
 
 fn send(hid: &dyn HidConnection, bytes: &[u8], limit: &Limit) -> DeviceResult<()> {
     limit.check()?;
@@ -37,13 +44,13 @@ fn query(hid: &dyn HidConnection, report: u8, limit: &Limit) -> DeviceResult<Vec
     Err(DeviceError::bad_reply("The headset did not answer the request."))
 }
 
-pub(crate) fn status(hid: &dyn HidConnection, wireless: bool, limit: &Limit) -> DeviceResult<Option<Vec<Measured>>> {
+pub(crate) fn status(hid: &dyn HidConnection, model: Model, limit: &Limit) -> DeviceResult<Option<Vec<Measured>>> {
     let reply = query(hid, 0x64, limit)?;
     let &[0x64, _, capacity, link, charge, ..] = reply.as_slice() else {
         return Err(DeviceError::bad_reply("The headset did not return its status."));
     };
     let mut values = vec![];
-    if wireless {
+    if model.wireless() {
         if matches!(link, 38 | 49 | 51 | 52) || charge == 0 {
             return Ok(None);
         }
@@ -56,12 +63,32 @@ pub(crate) fn status(hid: &dyn HidConnection, wireless: bool, limit: &Limit) -> 
         }
         // Linux distinguishes full (4) from charging (5).
         values.push(flag("charging", "Charging", charge == 5));
+        // These states come from the headset. Capacity can be missing or offset while charging.
+        // The shutdown warning (3) is documented only for VOID, not for HS70.
+        if model.series == Series::Void || charge != 3 {
+            values.push(flag("battery.low", "Battery low", matches!(charge, 2 | 3)));
+        }
+        if model.series == Series::Void {
+            values.push(flag("battery.critical", "Battery critical", charge == 3));
+        }
     } else if link != 16 {
         return Err(DeviceError::bad_reply("The headset did not report a wired connection."));
     }
-    // This bit reports the boom position. The mute button itself is momentary.
-    values.push(flag("muted", "Microphone muted", capacity & 0x80 != 0));
+    // Keep the original sensor ID for saved conditions, but distinguish the physical
+    // position from the actual audio mute state, which the button can also change.
+    values.push(flag("muted", "Microphone boom raised", capacity & 0x80 != 0));
     Ok(Some(values))
+}
+
+// Linux hid-corsair-void.c, corsair_void_firmware_work_handler and corsair_void_raw_event.
+// Report 66 has two versions. An offline headset can still have a receiver version.
+pub(crate) fn firmware(hid: &dyn HidConnection, receiver: bool, limit: &Limit) -> DeviceResult<Option<String>> {
+    let reply = query(hid, 0x66, limit)?;
+    let &[0x66, a, b, x, y, ..] = reply.as_slice() else {
+        return Err(DeviceError::bad_reply("The headset did not return its firmware version."));
+    };
+    let (major, minor) = if receiver { (a, b) } else { (x, y) };
+    Ok(((major, minor) != (0, 0) && major != 255 && minor != 255).then(|| format!("{major}.{minor:02}")))
 }
 
 // Passing. VOID LP55231 register 05. Hardware-mode masks and report 65 are protocol facts from

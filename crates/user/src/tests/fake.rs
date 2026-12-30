@@ -195,7 +195,6 @@ pub struct FakeService {
     pub is_deaf: AtomicBool,
     /// Held while the service is busy.
     pub busy: Mutex<()>,
-    next_id: AtomicU64,
 }
 
 pub fn picture(number: u8, length: usize) -> Vec<u8> {
@@ -208,7 +207,10 @@ impl FakeService {
     }
 
     pub fn add(&self, name: &str, content: Vec<u8>) -> MediaItem {
-        let id = format!("{:032x}", 0xabc0_0000 + self.next_id.fetch_add(1, Ordering::Relaxed));
+        // Independent libraries must not issue the same ID for two different
+        // pictures. Restore treats an existing ID as the original picture.
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0xabc0_0000);
+        let id = format!("{:032x}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
         let item = MediaItem { id, name: name.into(), width: 8, height: 8, frame_count: 1, bytes: content.len() as u64 };
         lock(&self.library).push((item.clone(), content));
         item
@@ -276,7 +278,10 @@ impl FakeService {
                 self.set(config);
                 Response::Config(self.config())
             }
-            Request::Cued(_) | Request::Hands(_) => Response::Done,
+            Request::PauseFirmware(_) | Request::ResumeFirmware(_) | Request::ClearFirmwarePause(_) => {
+                Response::Error("No wired device.".into())
+            }
+            Request::StreamZone { .. } | Request::Cued(_) | Request::Hands(_) => Response::Done,
             other => panic!("nobody has asked for {other:?}"),
         };
         Ok((answer, None))

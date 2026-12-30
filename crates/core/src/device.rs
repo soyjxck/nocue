@@ -120,6 +120,11 @@ pub trait Family<T: ?Sized>: Send + Sync {
         Vec::new()
     }
 
+    /// A dedicated status strip has its own on/off setting, independent of pump screens.
+    fn is_status_display(&self) -> bool {
+        false
+    }
+
     /// What is plugged in now, always in the same order. Called every second or two for as long as noCUE runs, so it has to be quick, and it
     /// must not send anything to any device: iCUE may be using it.
     fn find(&self) -> DeviceResult<Vec<Found>>;
@@ -368,6 +373,17 @@ pub trait MeterDevice: Device {
 }
 
 pub trait ScreenDevice: Device {
+    /// A status strip draws its own wide layout instead of accepting the pump's round JPEG.
+    fn show_status(
+        &self,
+        _sample: &crate::sensor::SensorSnapshot,
+        _clock: crate::screen::WallClock,
+        _fahrenheit: bool,
+        _limit: &Limit,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::not_allowed("This display needs a picture."))
+    }
+
     fn size(&self) -> (u32, u32);
     fn max_fps(&self) -> u32;
     fn show_jpeg(&self, jpeg: &[u8], limit: &Limit) -> DeviceResult<()>;

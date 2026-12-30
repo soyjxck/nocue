@@ -20,14 +20,14 @@ use nocue_host::{Cooler, Factory, Memory, Parts};
 use nocue_hydro::hydros;
 use nocue_ipc::Server;
 use nocue_known::{CORSAIR, strangers};
-use nocue_lcd::LcdFamily;
+use nocue_lcd::{LcdFamily, NexusFamily};
 use nocue_legacy::LegacyFamily;
 use nocue_link::link_hubs;
 use nocue_nodes::{LightingNodes, commander_pros};
 use nocue_peripheral::PeripheralFamily;
 use nocue_psu::PsuFamily;
 use nocue_screen::{Loader, Renderer};
-use nocue_store::{DataFolder, FileLog, FileMedia, FileSettings, allowed};
+use nocue_store::{DataFolder, FileFirmware, FileLog, FileMedia, FileSettings, allowed};
 
 fn main() {
     let memory = Memory { read: allowed::read, write: allowed::write };
@@ -68,6 +68,7 @@ fn coolers() -> Vec<Arc<dyn Cooler>> {
 
 /// Everything else that noCUE can drive. One device can be in several of them.
 struct Families {
+    peripherals: Arc<PeripheralFamily>,
     lights: Vec<Arc<dyn Family<dyn LightingDevice>>>,
     screens: Vec<Arc<dyn Family<dyn ScreenDevice>>>,
     meters: Vec<Arc<dyn Family<dyn MeterDevice>>>,
@@ -75,13 +76,16 @@ struct Families {
 }
 
 impl Families {
-    fn new(hid: &Arc<dyn HidSystem>) -> Self {
+    fn new(hid: &Arc<dyn HidSystem>, folder: Option<Arc<DataFolder>>) -> Self {
         let lcd = Arc::new(LcdFamily::new(hid.clone()));
+        let nexus = Arc::new(NexusFamily::new(hid.clone()));
+        let usb: Arc<dyn nocue_core::usb::UsbSystem> = Arc::new(nocue_hid::WindowsUsb);
         let headsets = Arc::new(HeadsetFamily::new(hid.clone()));
         // One for all jobs of a device, because they go through the same connection.
         let legacy = Arc::new(LegacyFamily::new(hid.clone()));
-        let peripherals = Arc::new(PeripheralFamily::new(hid.clone()));
+        let peripherals = Arc::new(PeripheralFamily::with_firmware_store(hid.clone(), Arc::new(FileFirmware::open(folder))));
         Self {
+            peripherals: peripherals.clone(),
             lights: vec![
                 Arc::new(MemoryConnector::new()),
                 lcd.clone(),
@@ -90,10 +94,23 @@ impl Families {
                 legacy.clone(),
                 peripherals.clone(),
             ],
-            screens: vec![lcd.clone()],
+            screens: vec![lcd.clone(), nexus.clone()],
             // A receiver comes before what hangs on it. As a meter it stays open, and only then anything behind it can be found.
-            meters: vec![Arc::new(PsuFamily::new(hid.clone())), lcd, Arc::new(headsets.receivers()), headsets, peripherals.clone()],
-            keys: vec![legacy, peripherals],
+            meters: vec![
+                // SCUF has its own VID. Keep its scan separate from the single-vendor HID cache.
+                Arc::new(nocue_peripheral::ScufFamily::new(Arc::new(WindowsHid::new()))),
+                Arc::new(nocue_lcd::EdgeFamily::new(hid.clone())),
+                Arc::new(nocue_hydro::AsetekFamily::new(usb.clone())),
+                Arc::new(nocue_psu::AxiFamily::new(usb)),
+                Arc::new(PsuFamily::new(hid.clone())),
+                Arc::new(nocue_hydro::CoolitFamily::new(hid.clone())),
+                lcd,
+                Arc::new(headsets.receivers()),
+                headsets.clone(),
+                peripherals.clone(),
+                legacy.clone(),
+            ],
+            keys: vec![legacy, peripherals, nexus, headsets],
         }
     }
 
@@ -119,11 +136,12 @@ fn parts(path: Option<&Path>) -> Result<Parts, String> {
         log.problem(&problem);
     }
     let hid: Arc<dyn HidSystem> = Arc::new(WindowsHid::new());
-    let families = Families::new(&hid);
+    let families = Families::new(&hid, folder.clone());
     let products = families.products();
     let loader: Arc<dyn MediaLoader> = Arc::new(Loader);
     let pipe_log = log.clone();
     Ok(Parts {
+        firmware: Some(families.peripherals),
         lights: families.lights,
         screens: families.screens,
         meters: families.meters,
@@ -150,10 +168,83 @@ mod tests {
     /// Nothing is asked of Windows here.
     #[test]
     fn every_product_that_is_driven_here_has_a_name() {
-        let products = Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>)).products();
+        let products = Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None).products();
         assert!(products.len() > 30, "{}", products.len());
         let nameless: Vec<_> =
             products.into_iter().filter(|id| nocue_known::product(*id).is_none()).map(|id| format!("{id:04X}")).collect();
         assert!(nameless.is_empty(), "{nameless:?}");
+    }
+
+    fn registrations() -> std::collections::BTreeMap<u16, BTreeSet<&'static str>> {
+        let families = Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None);
+        let mut rows = std::collections::BTreeMap::<u16, BTreeSet<&str>>::new();
+        let mut record = |role, ids: Vec<u16>| {
+            for id in ids {
+                rows.entry(id).or_default().insert(role);
+            }
+        };
+        for family in coolers() {
+            record("cooler", family.products());
+        }
+        for family in &families.lights {
+            record("lights", family.products());
+        }
+        for family in &families.screens {
+            record("screen", family.products());
+        }
+        for family in &families.meters {
+            record("meter", family.products());
+        }
+        for family in &families.keys {
+            record("keys", family.products());
+        }
+        assert_eq!(rows.keys().copied().collect::<BTreeSet<_>>(), families.products());
+        rows
+    }
+
+    #[test]
+    fn limited_devices_are_only_registered_for_their_verified_roles() {
+        let roles = registrations();
+        for id in [0x0c04, 0x1b4b, 0x1b51, 0x1b62, 0x2b25, 0x2b28, 0x2b29, 0x2b2a, 0x2b2e, 0x2b34, 0x2b35] {
+            assert_eq!(roles.get(&id), Some(&BTreeSet::from(["meter"])), "{id:04X}");
+        }
+        for id in [0x1b3f, 0x1ba5, 0x1b82] {
+            assert_eq!(roles.get(&id), Some(&BTreeSet::from(["lights"])), "{id:04X}");
+        }
+        for id in [0x1b48, 0x1b49, 0x1b55, 0x1b6b] {
+            assert_eq!(roles.get(&id), Some(&BTreeSet::from(["keys", "lights"])), "{id:04X}");
+        }
+        assert_eq!(roles.get(&0x1b8e), Some(&BTreeSet::from(["keys", "screen"])));
+        for id in [0x0c02, 0x0c03, 0x0c07, 0x0c08, 0x0c09, 0x0c0a, 0x0c12, 0x0c13, 0x0c15, 0x1c00, 0x1c02, 0x1c11, 0x1d0d] {
+            assert_eq!(roles.get(&id), Some(&BTreeSet::from(["meter"])), "{id:04X}");
+        }
+    }
+
+    #[test]
+    fn firmware_targets_only_have_jobs_owned_by_the_reserved_driver() {
+        let families = Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None);
+        let lights: Arc<dyn Family<dyn LightingDevice>> = families.peripherals.clone();
+        let keys: Arc<dyn Family<dyn KeyDevice>> = families.peripherals.clone();
+        let roles = registrations();
+        for pid in (0..=u16::MAX).filter(|pid| nocue_core::firmware::model(*pid).is_some()) {
+            assert_eq!(roles.get(&pid), Some(&BTreeSet::from(["keys", "lights"])), "{pid:04X}");
+            for job in families.lights.iter().filter(|job| job.products().contains(&pid)) {
+                assert!(Arc::ptr_eq(&lights, job), "unreserved lighting path for {pid:04X}");
+            }
+            for job in families.keys.iter().filter(|job| job.products().contains(&pid)) {
+                assert!(Arc::ptr_eq(&keys, job), "unreserved key path for {pid:04X}");
+            }
+        }
+    }
+
+    /// Reproduce the driver registration comparison without enumerating hardware.
+    #[test]
+    fn usb_registration_report() {
+        for id in nocue_peripheral::SCUF_PRODUCTS {
+            println!("SCUF {:04X} {id:04X} meter", nocue_peripheral::SCUF_VENDOR);
+        }
+        for (id, jobs) in registrations() {
+            println!("USB {id:04X} {}", jobs.into_iter().collect::<Vec<_>>().join(","));
+        }
     }
 }

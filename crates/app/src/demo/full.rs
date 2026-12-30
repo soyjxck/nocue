@@ -31,6 +31,7 @@ pub const HUB_SCREEN: &str = "link-lcd:DEMO";
 pub const BLOCK_SCREEN: &str = "xc7-lcd:DEMO";
 pub const KEYBOARD: &str = "k70-rgb-pro:DEMO";
 pub const MOUSE: &str = "dark-core-rgb-pro:DEMO";
+pub const KATAR: &str = "mouse:DEMO-XT";
 pub const HEADSET: &str = "virtuoso-rgb-xt:DEMO";
 pub const POWER: &str = "hx1000i:DEMO";
 /// Only there in the case with a cooler that nobody has tried.
@@ -82,7 +83,14 @@ pub fn config() -> NoCueConfig {
         // Nobody has confirmed these two yet, and the owner has agreed to both.
         devices: [
             (HUB.to_string(), DeviceConfig { control: Some(true), ..Default::default() }),
-            (CASE.to_string(), DeviceConfig { control: Some(true), ..named(Some("Case fans"), &[&front[..], &lit[..]].concat()) }),
+            (
+                CASE.to_string(),
+                DeviceConfig {
+                    control: Some(true),
+                    options: [("case.port".into(), choice("port2"))].into(),
+                    ..named(Some("Case fans"), &[&front[..], &lit[..]].concat())
+                },
+            ),
             (MOUSE.to_string(), mouse),
         ]
         .into(),
@@ -131,15 +139,28 @@ pub fn measure(second: f64, case: Case, config: &NoCueConfig, duty: &mut [f64]) 
             Some(tenths(value + 0.3 * wave(90.0, 0.0))),
         );
     }
+    let output = (412.0 + 20.0 * wave(61.0, 0.0)).round();
+    let rail = 12.06 + 0.01 * wave(7.0, 0.0);
     for (id, name, kind, value) in [
-        ("power", "Power from the wall", SensorKind::Power, 412.0 + 20.0 * wave(61.0, 0.0)),
-        ("vrm", "VRM", SensorKind::Temperature, 46.0),
-        ("case", "Inside", SensorKind::Temperature, 38.0),
-        ("fan", "Fan", SensorKind::Speed, 0.0),
-        ("12v", "12 V rail", SensorKind::Voltage, 12.06 + 0.01 * wave(7.0, 0.0)),
-        ("12v.current", "12 V rail current", SensorKind::Current, 31.4 + 1.5 * wave(61.0, 0.0)),
-        ("5v", "5 V rail", SensorKind::Voltage, 5.02),
-        ("3v3", "3.3 V rail", SensorKind::Voltage, 3.31),
+        ("voltage.in", "Input voltage", SensorKind::Voltage, 230.0),
+        ("current.in", "Input current", SensorKind::Current, output / 0.92 / 230.0),
+        ("temperature.vrm", "VRM temperature", SensorKind::Temperature, 46.0),
+        ("temperature.case", "PSU case temperature", SensorKind::Temperature, 38.0),
+        ("fan.rpm", "Fan speed", SensorKind::Speed, 0.0),
+        ("power.out", "Total output power", SensorKind::Power, output),
+        ("power.rated", "Rated power", SensorKind::Power, 1000.0),
+        ("load", "Output load", SensorKind::Load, output / 10.0),
+        ("power.in.estimated", "Estimated input power", SensorKind::Power, output / 0.92),
+        ("efficiency.estimated", "Estimated efficiency", SensorKind::Load, 92.0),
+        ("12v.voltage", "+12 V voltage", SensorKind::Voltage, rail),
+        ("12v.current", "+12 V current", SensorKind::Current, (output - 33.0) / rail),
+        ("12v.power", "+12 V power", SensorKind::Power, output - 33.0),
+        ("5v.voltage", "+5 V voltage", SensorKind::Voltage, 5.02),
+        ("5v.current", "+5 V current", SensorKind::Current, 4.0),
+        ("5v.power", "+5 V power", SensorKind::Power, 20.0),
+        ("3v3.voltage", "+3.3 V voltage", SensorKind::Voltage, 3.31),
+        ("3v3.current", "+3.3 V current", SensorKind::Current, 3.9),
+        ("3v3.power", "+3.3 V power", SensorKind::Power, 13.0),
     ] {
         let value = if kind == SensorKind::Temperature || kind == SensorKind::Power { value.round() } else { value };
         add(format!("{POWER}/{id}"), name, kind, Some(value));
@@ -213,7 +234,7 @@ pub fn measure(second: f64, case: Case, config: &NoCueConfig, duty: &mut [f64]) 
         sensors.retain(|s| !is_theirs(&s.id));
         values.retain(|id, _| !is_theirs(id));
     }
-    SystemState {
+    let mut state = SystemState {
         cooling: status,
         active_profile_id: profile.id,
         channels,
@@ -223,7 +244,24 @@ pub fn measure(second: f64, case: Case, config: &NoCueConfig, duty: &mut [f64]) 
         alerts: alerts(case),
         strangers: vec![Stranger { kind: Some(DeviceKind::Accessory), name: "MM700 RGB".into() }],
         ..Default::default()
+    };
+    if matches!(case, Case::FirmwareMouse | Case::FirmwarePaused) {
+        let target = nocue_core::firmware::FirmwareTarget { id: KATAR.into(), pid: 0x1BAC, version: "1.5.22".into() };
+        if case == Case::FirmwareMouse {
+            state.devices.push(DeviceState {
+                id: target.id.clone(),
+                kind: DeviceKind::Mouse,
+                name: "KATAR PRO XT".into(),
+                firmware: Some(target.version.clone()),
+                zones: Zones::default().add("wheel", "Scroll wheel", LedShape::Dot, 1).0,
+                ..super::service::device()
+            });
+            state.firmware.targets.push(target);
+        } else {
+            state.firmware.paused = Some(target);
+        }
     }
+    state
 }
 
 fn alerts(case: Case) -> Vec<Alert> {
@@ -263,8 +301,16 @@ fn devices(case: Case, config: &NoCueConfig, status: CoolingStatus) -> Vec<Devic
     // A fan of the hub and the lights in it have the same key.
     let hub = Zones::default().add(&link_key(0), "H150i", Ring, 20);
     let hub = (1..=9).fold(hub, |zones, i| zones.add(&link_key(i), "QX RGB", Ring, 34)).add("chain-10", "XD5 RGB ELITE", Ring, 22);
-    let case_lights =
-        Zones::default().many(3, "port1.", "Port 1, LL RGB fan", Ring, 16).many(2, "port2.", "Port 2, RGB LED strip", Strip, 10);
+    let case_port = config.devices.get(CASE).and_then(|d| d.options.get("case.port"));
+    let panel = |zones: Zones, port| {
+        if case_port == Some(&choice(port)) {
+            zones.add("case.logo", "1000D logo", Dot, 4).add("case.panel", "1000D front panel", Strip, 18)
+        } else {
+            zones
+        }
+    };
+    let case_lights = panel(Zones::default(), "port1").many(3, "port1.", "Port 1, LL RGB fan", Ring, 16);
+    let case_lights = panel(case_lights, "port2").many(2, "port2.", "Port 2, RGB LED strip", Strip, 10);
     let node =
         Zones::default().many(4, "port1.", "Port 1, RGB LED strip", Strip, 10).many(2, "port2.", "Port 2, LS100 strip (450 mm)", Strip, 27);
     let mouse = Zones::default().add("logo", "Logo", Dot, 1).add("wheel", "Scroll wheel", Dot, 1);
@@ -300,10 +346,10 @@ fn devices(case: Case, config: &NoCueConfig, status: CoolingStatus) -> Vec<Devic
             ..device(
                 DeviceKind::Cooler,
                 CASE,
-                "Commander PRO",
+                "OBSIDIAN 1000D",
                 "0.9.212",
                 case_lights.0,
-                [port(1, "ll", 3), port(2, "strip", 2), fans()].concat(),
+                [vec![case_option()], port(1, "ll", 3), port(2, "strip", 2), fans()].concat(),
             )
         },
         device(DeviceKind::Lights, NODE, "Lighting Node PRO", "0.10.4", node.0, [port(1, "strip", 4), port(2, "ls100", 2)].concat()),
@@ -334,10 +380,22 @@ fn devices(case: Case, config: &NoCueConfig, status: CoolingStatus) -> Vec<Devic
         ),
         device(DeviceKind::Screen, BLOCK_SCREEN, "XC7 RGB Elite LCD", "1.0.8", vec![], vec![]),
         device(DeviceKind::Accessory, BLOCK_SCREEN, "XC7 RGB Elite LCD", "1.0.8", vec![], vec![]),
-        device(DeviceKind::Keyboard, KEYBOARD, "K70 RGB PRO", "1.13.67", vec![keyboard], keyboard_options()),
+        DeviceState {
+            keys: [("mute", "Mute", nocue_core::key::Press::Mute), ("play", "Play or pause", nocue_core::key::Press::PlayPause)]
+                .into_iter()
+                .map(|(id, name, usual)| nocue_core::key::KeyInfo {
+                    id: id.into(),
+                    name: name.into(),
+                    usual: Some(usual),
+                    is_dial: false,
+                    place: None,
+                })
+                .collect(),
+            ..device(DeviceKind::Keyboard, KEYBOARD, "K70 RGB PRO", "1.13.67", vec![keyboard], keyboard_options())
+        },
         device(DeviceKind::Mouse, MOUSE, "Dark Core RGB PRO", "4.7.23", mouse.0, mouse_options()),
         device(DeviceKind::Headset, HEADSET, "Virtuoso RGB Wireless XT", "5.12.112", headset.0, headset_options()),
-        device(DeviceKind::PowerSupply, POWER, "HX1000i", "", vec![], power_options()),
+        device(DeviceKind::PowerSupply, POWER, "HX1000i", "", vec![], vec![]),
     ];
     if case == Case::NewCooler {
         all.push(device(DeviceKind::Cooler, NEW, "H100i RGB PRO XT", "", vec![], vec![]));
@@ -445,12 +503,9 @@ fn headset_options() -> Vec<DeviceOption> {
     ]
 }
 
-fn power_options() -> Vec<DeviceOption> {
-    let modes = [("own", "By itself"), ("fixed", "At one speed")];
-    vec![
-        option("fan", "Fan", "Runs", choices(&modes), choice("own")),
-        option("fan.speed", "Fan", "Speed", number(40, 100, 1, "%"), OptionValue::Number(50)),
-    ]
+fn case_option() -> DeviceOption {
+    let ports = [("none", "Not connected"), ("port1", "RGB port 1 (factory wiring)"), ("port2", "RGB port 2")];
+    DeviceOption { reopens: true, ..option("case.port", "Case lighting", "1000D logo and front panel", choices(&ports), choice("none")) }
 }
 
 /// An American keyboard with 108 keys, in hundredths of a key.
@@ -491,7 +546,10 @@ mod tests {
     fn it_is_what_it_says() {
         let state = measure(0.0, Case::Normal, &config(), &mut [f64::NAN; FANS + 1]);
         assert_eq!((state.channels.len(), state.devices.len()), (FANS + 1, 12));
-        assert_eq!(state.devices.iter().map(|d| d.zones.len()).sum::<usize>(), 39);
+        assert_eq!(state.devices.iter().map(|d| d.zones.len()).sum::<usize>(), 41);
+        let case = state.devices.iter().find(|d| d.id == CASE).unwrap();
+        let front: Vec<_> = case.zones.iter().filter(|z| z.id.starts_with("case.")).map(|z| (z.id.as_str(), z.count)).collect();
+        assert_eq!(front, [("case.logo", 4), ("case.panel", 18)]);
         for device in &state.devices {
             let mut next = 0;
             for zone in &device.zones {

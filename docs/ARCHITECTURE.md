@@ -1,17 +1,17 @@
 # Architecture
 
-This document describes the service, app and supporting libraries. For the features exposed in the 0.2.1 desktop app, see the [preview limits](../README.md#scenes-and-preview-limits) and [hardware list](COMPATIBILITY.md). The session and key libraries are exercised by the simulated PC. The desktop app does not yet connect them to Windows events.
+This document describes noCUE 0.2.2. For desktop features, see the [preview limits](../README.md#scenes-and-preview-limits) and [hardware list](COMPATIBILITY.md). The current desktop app forwards service events directly to the per-user session for key assignments, recordings and scene triggers.
 
 noCUE replaces iCUE: for every Corsair device that somebody has found out how to talk to. Goals, in order: never let the PC overheat, never damage hardware, then be small, quick and
 pleasant.
 
-Everything is written in Rust. No .NET, no web view, and nothing to install besides noCUE itself (and PawnIO, for two optional features).
+The app and service use Rust. The optional [dashboard](INTEGRATIONS.md) runs in a separate browser. It uses HTML, CSS and JavaScript embedded in the desktop app. PawnIO is optional. The service uses existing Windows driver bindings for USB devices.
 
 | Crate (`crates/`) | Job | Unsafe code |
 |---|---|---|
 | `core` | Contracts: plain data and traits. No logic, no I/O. Only the lead changes it | forbidden |
 | `engine` | Logic with no I/O: curves, cooling safety, lighting effects, settings rules. Also the iCUE importer | forbidden |
-| `hid` | Windows HID access, and the mutex that programs for Corsair devices share | Windows calls only |
+| `hid` | Windows HID, WinUSB and serial access, and the mutex that programs for Corsair devices share | Windows calls only |
 | `custody` | Who looks after each cooler: tells them apart, listens whether another program controls one, takes one over, and hands it back. The same for every family | forbidden |
 | `bragi` | The protocol of nearly half of all Corsair products | forbidden |
 | `cooler`, `link`, `nodes`, `hydro` | Coolers and fan controllers: Commander Core, XT and DUO; iCUE LINK; Lighting Nodes and COMMANDER PRO; Hydro Platinum and its relatives | forbidden |
@@ -24,12 +24,18 @@ Everything is written in Rust. No .NET, no web view, and nothing to install besi
 | `service` | The service program: connects the parts above. Written by the lead | forbidden |
 | `known` | The names of all Corsair devices, also of those that noCUE cannot control yet | forbidden |
 | `hands` | Presses what extra keys, buttons and dials are told to, in the session of the user | Windows calls only |
-| `user` | What the app does for its user without a window: which programs are in front, backups, recordings. Holds `hands` | Windows calls only |
+| `user` | Windows scene triggers, key assignments through `hands`, backups and recordings | Windows calls only |
 | `app` | Window (Slint) and tray icon. Never touches hardware: talks to the service through `ServiceClient` | Windows calls only |
 | `fakes` | Simulated devices for tests | forbidden |
 
 Crates know each other only through the traits in `core`, so each one builds and is tested alone, against fakes. `service` and `app` put them together.
 JSON is camelCase, with enum names in camelCase and colours as `#RRGGBB`. How to write a driver is in [DRIVERS.md](DRIVERS.md).
+
+**Local integrations.** The app can open two independent loopback listeners for the current session. Dashboard controls use narrowly scoped pipe requests. OpenRGB frames expire in the service after three seconds and never replace the saved lighting configuration. Neither listener is active by default.
+
+**Updates.** The desktop app checks the official GitHub release feed through WinHTTP on a worker thread when asked or when daily checks are enabled. The app requires one installer and one 64-byte detached signature on the same release, checks both SHA-256 digests and uses Windows CNG to verify the installer with the embedded noCUE P-256 public key. It rechecks the file while holding it open against writes and deletion, then compares the version resource to the release tag before launching Setup. Only the existing installer can replace the app and service. Setup keeps responsibility for the cooling handover. A user selecting Quit can start a prepared update in Automatic mode. Closing to the tray, Windows shutdown and signing out leave Setup alone.
+
+**[Device firmware](FIRMWARE.md).** The peripheral driver can reserve a supported wired device for the owner's browser. All roles share the same driver and reservation. A protected record survives service restarts independently of settings. The service verifies the active console session, identity, runtime mode and firmware. Only the desktop can open Corsair’s fixed URL after a successful pause. The browser handles permission and any firmware writes. The in-app installer defers while a device is paused or the service cannot confirm its status.
 
 **Every device has threads of its own.** A family of drivers finds what is plugged in, and the host starts a loop for each cooler (once a second, highest priority), for each device with lights (up to 30
 frames a second), for each screen, and for each device with keys that report. A failure in one never stops another. Whatever only tells something, such as a power supply, is read once a second

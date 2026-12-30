@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read-only HXi and RMi monitoring. The PSU stays in charge of its fan and protection.
+//! Read-only HXi, RMi and AXi monitoring. The PSU stays in charge of its fan and protection.
 //! The AXi dongle (1C00) exposes a serial port, outside the HID transport.
 #![forbid(unsafe_code)]
 
+mod axi;
 mod data;
 mod protocol;
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
+
+pub use axi::AxiFamily;
 
 use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, Measured, MeterDevice},

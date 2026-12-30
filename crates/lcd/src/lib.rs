@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Protocol ported from OpenLinkHub by Nikola Jurkovic, GPL-3.0-or-later: https://github.com/jurkovic-nikola/OpenLinkHub
-//! Driver for Corsair's round 480 x 480 screens.
+//! Drivers for Corsair's round 480 x 480 screens and the iCUE NEXUS status strip.
 //!
 //! A picture is one JPEG cut into 1024-byte output reports: `02 05`, a byte that hardly matters, last-packet flag, u16 packet number, u16
 //! length, then up to 1016 bytes of the JPEG. Settings are feature reports: `03`, command, value, `01`.
@@ -14,15 +14,20 @@
 //!   not do so with every movement of a slider.
 //! - *Stored*, and never sent: `02 06` and `03 1C`, a picture for when no program runs, and `03 1B`, whether that one is shown.
 //!
-//! Two other devices look like relatives and are not. The NEXUS (1B8E) takes the same packets, with `40` as the third byte, but it is a
-//! touch bar of 640 x 48: it needs faces of its own shape and somebody in the user's session who does what a touch asks for. The XENEON
-//! EDGE (1D0D) is a monitor of 2560 x 720 and needs a window. What it takes over HID (brightness, contrast, colours) stays stored in it.
+//! The NEXUS (1B8E) takes raw RGBA in the same packets with `40` as the third byte. Its separate, opt-in family sends only a status page
+//! and the two handback commands. A separate opt-in listener handles its touch reports. The XENEON EDGE (1D0D) is a monitor.
+//! Its dashboard preference is local to noCUE. No settings are sent to the monitor.
 #![forbid(unsafe_code)]
 
 mod block;
+mod edge;
 mod model;
+mod nexus;
 mod screen;
 mod wire;
+
+pub use edge::EdgeFamily;
+pub use nexus::NexusFamily;
 
 use std::{
     collections::HashMap,
@@ -45,7 +50,7 @@ use crate::{
 
 const CORSAIR: u16 = 0x1B1C;
 
-/// All screens. The XC7 is a whole water block, so it is also there for `Family<dyn LightingDevice>` and `Family<dyn MeterDevice>`, with the
+/// Round screens. The XC7 is a whole water block, so it is also there for `Family<dyn LightingDevice>` and `Family<dyn MeterDevice>`, with the
 /// same id. All three can be open at once.
 pub struct LcdFamily {
     hid: Arc<dyn HidSystem>,

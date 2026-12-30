@@ -325,7 +325,7 @@ fn answer(
                 }
                 (Response::Done, None)
             }
-            Ok((request, file)) => handle(shared, request, file),
+            Ok((request, file)) => handle(shared, session, request, file),
             Err(refusal) => (Response::Error(refusal.into()), None),
         };
         let (text, file) = match serde_json::to_vec(&response) {
@@ -373,11 +373,11 @@ fn receive(shared: &Shared, reader: &mut Reader) -> io::Result<Received> {
     }
 }
 
-fn handle(shared: &Shared, request: Request, file: Option<Vec<u8>>) -> Reply {
+fn handle(shared: &Shared, session: Option<u32>, request: Request, file: Option<Vec<u8>>) -> Reply {
     if shared.closing.is_set() {
         return (Response::Error(FAILED.into()), None);
     }
-    catch_unwind(AssertUnwindSafe(|| shared.handler.handle(request, file))).unwrap_or_else(|_| {
+    catch_unwind(AssertUnwindSafe(|| shared.handler.handle_from(session, request, file))).unwrap_or_else(|_| {
         shared.log.problem("A request from the app ended in an internal error.");
         (Response::Error(FAILED.into()), None)
     })

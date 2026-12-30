@@ -64,6 +64,20 @@ impl Chain {
         for c in &self.channels {
             reading.channels.push(ChannelReading { index: c.index, rpm: s.as_ref().ok().and_then(|r| rpm(r, c.index)), duty: None });
         }
+        // A PSU's fan may stop normally. Keep its tachometer out of both the motor
+        // list and the controller's stalled-fan checks, even at zero RPM.
+        if let Ok(records) = s {
+            for i in self.items.iter().filter(|item| item.model.role == Role::Supply) {
+                if let Some(value) = rpm(records, i.index).filter(|&v| v != 1) {
+                    reading.others.push(Measured {
+                        id: format!("{}-fan-rpm", i.key),
+                        name: format!("{} fan speed", i.name),
+                        kind: SensorKind::Speed,
+                        value: f64::from(value),
+                    });
+                }
+            }
+        }
         if let Ok(records) = t {
             let mut missing = false;
             let mut hottest = None;
@@ -80,6 +94,9 @@ impl Chain {
                     missing |= coolant;
                     continue;
                 };
+                if i.model.role == Role::Supply && temp <= 10 {
+                    continue;
+                }
                 let value = f64::from(temp) / 10.0;
                 if coolant {
                     hottest = Some(hottest.map_or(value, |v: f64| v.max(value)));

@@ -2,6 +2,8 @@
 // OpenLinkHub src/devices/{virtuosorgbXTWU,hs80rgbW,hs80maxW,hs55W,virtuosomaxW,voidV2W}/
 // matching .go files, updateStats, getMicrophoneStatus, configureHeadset, setSleepTimer, configureWheels,
 // setupMicIndicatorStatus and writeColor (GPL-3.0-or-later).
+// OpenLinkHub src/devices/{hs80maxW,hs80maxdongle,virtuosoWU,voidV2W}/ matching .go files,
+// getDeviceFirmware (GPL-3.0-or-later).
 use crate::{
     battery, flag,
     model::{Model, Series},
@@ -27,6 +29,13 @@ fn confirmed(wire: &Wire, id: u16, limit: &Limit) -> DeviceResult<u32> {
         return Err(DeviceError::bad_reply("The headset sent conflicting settings. Try again."));
     }
     Ok(value)
+}
+
+// Headsets and newer dongles use report bytes 4 to 6. Require matching replies as
+// for other GETs because the property ID is missing from the reply.
+pub(crate) fn firmware(wire: &Wire, limit: &Limit) -> DeviceResult<Option<String>> {
+    let [major, minor, patch, _] = confirmed(wire, 0x13, limit)?.to_le_bytes();
+    Ok((!matches!(major, 0 | 255) && minor != 255 && patch != 255).then(|| format!("{major}.{minor}.{patch}")))
 }
 
 fn optional<T>(result: DeviceResult<T>, limit: &Limit) -> DeviceResult<Option<T>> {
@@ -213,7 +222,7 @@ pub(crate) fn change(model: Model, device: &Arc<SharedDevice>, id: &str, value: 
 }
 
 // Passing. The last colour on HS80 and XT belongs to the red mute indicator.
-pub(crate) fn frame(model: Model, wire: &Wire, frame: &[Rgb], limit: &Limit) -> DeviceResult<()> {
+pub(crate) fn frame(model: Model, wire: &Wire, frame: &[Rgb], show_mic: bool, limit: &Limit) -> DeviceResult<()> {
     let mut colors = frame.to_vec();
     if matches!(model.series, Series::Xt | Series::Hs80 | Series::Hs80Max)
         && let Some(id) = model.mic()
@@ -221,6 +230,7 @@ pub(crate) fn frame(model: Model, wire: &Wire, frame: &[Rgb], limit: &Limit) -> 
     {
         match confirmed(wire, id, limit)? {
             1 => *mic = Rgb::new(255, 0, 0),
+            0 if !show_mic => *mic = Rgb::BLACK,
             0 => {}
             _ => return Err(DeviceError::bad_reply("The headset did not report whether the microphone is muted.")),
         }

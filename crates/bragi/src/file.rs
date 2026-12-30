@@ -14,6 +14,9 @@ use std::{
     time::Duration,
 };
 
+mod actuation;
+pub use actuation::Actuation;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WriteClass {
     Passing,
@@ -121,8 +124,8 @@ impl Call<'_> {
     fn access<T>(&self, file: File, measurement: bool, operation: impl FnOnce() -> DeviceResult<T>) -> DeviceResult<T> {
         let [lo, hi] = file.id.to_le_bytes();
         let h = file.handle as u8;
-        let buttons = file.on(Handle::One) == File::BUTTONS;
-        if h != 1 && !(buttons && h == 2) {
+        let keyboard = file.on(Handle::One) == File::BUTTONS || file.is_actuation();
+        if h != 1 && !(keyboard && h == 2) {
             return Err(DeviceError::not_allowed("This file cannot use the selected handle."));
         }
         let busy = || DeviceError::not_allowed("This file handle is already used for lighting.");
@@ -130,8 +133,8 @@ impl Call<'_> {
         if stream.is_some_and(|(_, epoch)| epoch == self.wire.route.generation.load(Ordering::Acquire)) {
             return Err(busy());
         }
-        let close = || if buttons { self.command(&[5, 1, h]) } else { self.command(&[5, 1, h, lo, hi]) };
-        if !buttons {
+        let close = || if keyboard { self.command(&[5, 1, h]) } else { self.command(&[5, 1, h, lo, hi]) };
+        if !keyboard {
             close()?;
         }
         self.command(&[0xd, h, lo, hi])?;

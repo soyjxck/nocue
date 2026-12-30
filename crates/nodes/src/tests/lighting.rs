@@ -43,6 +43,86 @@ fn all_standalone_models_are_silent_until_configured() {
 }
 
 #[test]
+fn stock_spec_omega_sends_the_front_strip_and_two_hd_fans_to_separate_ports() {
+    let rig = Rig::new(0x1d04);
+    let mut cfg = options(1, "spec-omega", 1);
+    cfg.extend(options(2, "hd", 2));
+    let lamp = rig.lamp(&cfg);
+    assert_eq!(lamp.led_count(), 54);
+    assert!(lamp.zones().iter().map(|z| (z.id.as_str(), z.offset, z.count, z.shape)).eq([
+        ("port1.1", 0, 30, LedShape::Strip),
+        ("port2.1", 30, 12, LedShape::Ring),
+        ("port2.2", 42, 12, LedShape::Ring),
+    ]));
+    let front = lamp.options().into_iter().find(|o| o.id == "port1.kind").unwrap();
+    let OptionKind::Choice(choices) = front.kind else { panic!() };
+    assert_eq!(choices[1].id, "spec-omega");
+    let mut frame = [Rgb::BLACK; 54];
+    frame[..30].fill(Rgb::WHITE);
+    lamp.show(&frame, &limit()).unwrap();
+    let packets = rig.first().sent();
+    assert_eq!(packets[1], [vec![0x32, 0, 0, 30, 0], vec![255; 30]].concat());
+    assert_eq!(packets[6], [vec![0x32, 1, 0, 24, 0], vec![0; 24]].concat());
+    lamp.release(&limit()).unwrap();
+    assert_eq!(*rig.hid.controller.software.lock().unwrap(), [false; 2]);
+    assert_eq!(Rig::new(0x0c0b).lamp(&cfg).led_count(), 24);
+}
+
+#[test]
+fn obsidian_logo_and_panel_precede_the_accessory_chain_on_either_port() {
+    for port in [1, 2] {
+        let rig = Rig::new(0x1d00);
+        let mut cfg = options(port, "strip", 1);
+        cfg.extend(options(3 - port, "hd", 1));
+        let value = OptionValue::Choice(format!("port{port}"));
+        cfg.insert("case.port".into(), value.clone());
+        let dev = rig.cooler(&cfg);
+        let case = dev.options().into_iter().find(|o| o.id == "case.port").unwrap();
+        assert!(case.kind.fits(&case.usual) && case.reopens && !case.is_kept);
+        assert_eq!(case.value, value);
+        let lamp = dev.clone().lights().unwrap();
+        assert_eq!(lamp.led_count(), 44);
+        let start = if port == 1 { 0 } else { 12 };
+        let id = format!("port{port}.1");
+        assert!(lamp.zones().iter().skip(usize::from(port - 1)).take(3).map(|z| (z.id.as_str(), z.offset, z.count, z.shape)).eq([
+            ("case.logo", start, 4, LedShape::Dot),
+            ("case.panel", start + 4, 18, LedShape::Strip),
+            (id.as_str(), start + 22, 10, LedShape::Strip),
+        ]));
+        rig.first().clear();
+        let mut frame = [Rgb::BLACK; 44];
+        frame[start..start + 4].fill(Rgb::new(1, 0, 0));
+        frame[start + 4..start + 22].fill(Rgb::new(2, 0, 0));
+        frame[start + 22..start + 32].fill(Rgb::new(3, 0, 0));
+        lamp.show(&frame, &limit()).unwrap();
+        let red = [vec![0x32, port - 1, 0, 32, 0], vec![1; 4], vec![2; 18], vec![3; 10]].concat();
+        assert!(rig.first().sent().contains(&red));
+        assert!(dev.read(&limit()).unwrap().probe.is_some());
+        dev.set_mode(nocue_core::device::DeviceMode::Onboard, &limit()).unwrap();
+        assert_eq!(*rig.hid.controller.software.lock().unwrap(), [false; 2]);
+    }
+}
+
+#[test]
+fn obsidian_panel_reserves_its_own_port_budget_and_never_affects_other_models() {
+    let mut cfg = options(1, "ql", 6);
+    cfg.extend(options(2, "ql", 6));
+    cfg.insert("case.port".into(), OptionValue::Choice("port1".into()));
+    let dev = Rig::new(0x1d00).cooler(&cfg);
+    let count = dev.options().into_iter().find(|o| o.id == "port1.count").unwrap();
+    assert!(matches!(count.kind, OptionKind::Number { max: 5, .. }));
+    assert_eq!(count.value, OptionValue::Number(0));
+    assert_eq!(dev.lights().unwrap().led_count(), 22 + 204);
+    let plain = Rig::new(0x0c10).cooler(&cfg);
+    assert!(!plain.options().iter().any(|o| o.id == "case.port"));
+    assert_eq!(plain.lights().unwrap().led_count(), 408);
+    for invalid in [OptionValue::Choice("none".into()), OptionValue::Choice("port3".into()), OptionValue::Number(1)] {
+        cfg.insert("case.port".into(), invalid);
+        assert_eq!(Rig::new(0x1d00).cooler(&cfg).lights().unwrap().led_count(), 408);
+    }
+}
+
+#[test]
 fn one_zone_per_piece_and_every_piece_has_the_right_size() {
     for (kind, leds) in [
         ("hd", 12),

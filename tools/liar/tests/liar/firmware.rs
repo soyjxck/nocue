@@ -156,9 +156,28 @@ impl Firmware for Sim {
             Kind::Hydro => vec![self.hydro(q)],
             Kind::Node | Kind::Pro => vec![self.nodes(q)],
             Kind::Psu => vec![self.psu(q)],
+            Kind::Peripheral if model.sabre_v2() => {
+                let check = |bytes: &[u8]| bytes.iter().fold(0x55u8, |sum, &byte| sum.wrapping_sub(byte));
+                assert_eq!(b.len(), 17);
+                assert_eq!(check(b), 0);
+                assert!(b[6..16].iter().all(|&byte| byte == 0));
+                let mut response = b.to_vec();
+                match b[..6] {
+                    [8, 3, 0, 0, 0, 0] if matches!(model.pid, 0x2b2a | 0x2b34 | 0x2b35) => {
+                        response[5..7].copy_from_slice(&[4, 1]);
+                    }
+                    [8, 4, 0, 0, 0, 0] => response[5..10].copy_from_slice(&[4, 75, 0, 0x0f, 0xa0]),
+                    // Invalid field checksums must disable settings without disabling battery readings.
+                    [8, 8, 0, 0, 0 | 2 | 4 | 10 | 0xab | 0xad | 0xaf | 0xb1, 2] | [8, 8, 0, 0, 12 | 16 | 20 | 24 | 28, 4] => {}
+                    _ => panic!("unexpected SABRE command {b:x?}"),
+                }
+                response[16] = check(&response[..16]);
+                vec![response]
+            }
             Kind::Headset => match b {
                 [0xc9, 0x64, ..] => vec![vec![0x64, 0, 63, if model.receiver { 177 } else { 16 }, 5]],
                 [0xc9, 0x65, ..] => vec![vec![0x65, 0, 0, 0, 0]],
+                [0xc9, 0x66, ..] => vec![vec![0x66, 3, 1, 2, 4]],
                 [0xcb, 1, 5, 0xff | 0x30, ..]
                 | [0xcb, 3, 0x1c, _, 0x16, _, 0x17, _, ..]
                 | [0xcb, 6, 0x1c, _, 0x1d, _, 0x16, _, 0x18, _, 0x17, _, 0x19, _, ..] => vec![],
@@ -193,6 +212,12 @@ impl Firmware for Sim {
     }
 
     fn get_feature(&mut self, r: &mut [u8], _: Duration) -> DeviceResult<()> {
+        if self.model.kind == Kind::Legacy {
+            r[1] = 0x0e;
+            r[2] = self.page as u8;
+            r[5] = if self.page == 0x51 { 2 } else { 3 };
+            return Ok(());
+        }
         assert_eq!(self.model.kind, Kind::Lcd);
         match r[0] {
             5 => r[6..14].copy_from_slice(b"0.1.0.21"),
@@ -202,6 +227,12 @@ impl Firmware for Sim {
         Ok(())
     }
     fn set_feature(&mut self, q: &[u8], _: Duration) -> DeviceResult<()> {
+        if self.model.kind == Kind::Legacy {
+            assert!(matches!(self.model.pid, 0x1b4b | 0x1b51));
+            assert!(matches!(q, [0, 0x0e, 0x50 | 0x51, ..]) && q[3..].iter().all(|&v| v == 0));
+            self.page = q[2].into();
+            return Ok(());
+        }
         assert_eq!(self.model.kind, Kind::Lcd);
         assert!(matches!(q, [3, 0x0b | 0x0c | 0x1d | 0x1e, _, 1, ..]) && q[4..].iter().all(|&v| v == 0));
         Ok(())

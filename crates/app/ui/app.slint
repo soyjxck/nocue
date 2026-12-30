@@ -36,7 +36,7 @@ component Sidebar inherits Rectangle {
         { page: Page.scenes, name: "Scenes", icon: Icons.scenes },
         { page: Page.devices, name: "Devices", icon: Icons.devices },
         { page: Page.sensors, name: "Sensors", icon: Icons.sensors },
-        { page: Page.settings, name: "Settings", icon: Icons.settings },
+        { page: Page.settings, name: SettingsData.has-update ? "Settings •" : "Settings", icon: Icons.settings },
     ];
     property <int> current: ShellData.page == Page.home ? 0 : ShellData.page == Page.cooling ? 1 : ShellData.page == Page.lighting ? 2 : ShellData.page == Page.screen ? 3 : ShellData.page == Page.scenes ? 4 : ShellData.page == Page.devices ? 5 : ShellData.page == Page.sensors ? 6 : 7;
     /// Where the pages begin: below the mark, as long as there is room for it.

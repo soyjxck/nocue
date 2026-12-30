@@ -170,6 +170,16 @@ impl Device for Display {
     }
 }
 impl ScreenDevice for Display {
+    fn show_status(
+        &self,
+        _: &nocue_core::sensor::SensorSnapshot,
+        _: nocue_core::screen::WallClock,
+        fahrenheit: bool,
+        _: &Limit,
+    ) -> DeviceResult<()> {
+        self.frames.push(if fahrenheit { "status-f" } else { "status-c" });
+        Ok(())
+    }
     fn size(&self) -> (u32, u32) {
         (480, 480)
     }
@@ -193,8 +203,11 @@ impl ScreenDevice for Display {
         Ok(())
     }
 }
-struct DisplayPlug(Arc<Display>);
+struct DisplayPlug(Arc<Display>, bool);
 impl Family<dyn ScreenDevice> for DisplayPlug {
+    fn is_status_display(&self) -> bool {
+        self.1
+    }
     fn name(&self) -> &str {
         "Screen"
     }
@@ -240,7 +253,7 @@ impl MediaLoader for Picture {
 }
 fn display(r: &Rig, stall: Option<Stop>, store: Arc<Store>) -> Arc<Display> {
     let d = Arc::new(Display { board: r.board.clone(), frames: Trace::default(), stall });
-    let mut screens = screens(r, vec![Arc::new(DisplayPlug(d.clone()))], store);
+    let mut screens = screens(r, vec![Arc::new(DisplayPlug(d.clone(), false))], store);
     assert!(r.host.worker("fake screen", move |run| screens.work(run)).is_ok());
     d
 }
@@ -384,6 +397,27 @@ fn a_separate_light_disconnect_reopens_only_that_family() {
 }
 
 #[test]
+fn a_status_display_is_independent_of_the_pump_screen() {
+    let mut r = Rig::new();
+    {
+        let mut settings = lock(&r.hub.settings);
+        let config = Arc::make_mut(&mut settings.config);
+        config.screen.enabled = false;
+        config.general.fahrenheit = true;
+    }
+    let d = Arc::new(Display { board: r.board.clone(), frames: Trace::default(), stall: None });
+    let mut screens = screens(&r, vec![Arc::new(DisplayPlug(d.clone(), true))], Arc::default());
+    assert!(r.host.worker("status display", move |run| screens.work(run)).is_ok());
+    r.start();
+    until(|| d.frames.has("status-f"));
+    assert!(lock(&r.hub.screens).values().any(|d| d.kind == nocue_core::state::DeviceKind::Accessory));
+    assert!(r.host.halt(Reason::Stop));
+    until(|| d.frames.has("dispose"));
+    assert!(!d.frames.has("frame") && !d.frames.has("brightness"));
+    d.frames.tail(&["release", "dispose"]);
+}
+
+#[test]
 fn a_disabled_screen_never_connects() {
     let mut r = Rig::new();
     Arc::make_mut(&mut lock(&r.hub.settings).config).screen.enabled = false;
@@ -431,8 +465,9 @@ fn the_pipe_guard_is_dropped_after_cooling_is_confirmed() {
     let trace = r.trace.clone();
     let display = Arc::new(Display { board: r.board.clone(), frames: Trace::default(), stall: None });
     let parts = crate::Parts {
+        firmware: None,
         lights: vec![],
-        screens: vec![Arc::new(DisplayPlug(display))],
+        screens: vec![Arc::new(DisplayPlug(display, false))],
         meters: vec![],
         keys: vec![],
         sensors: || vec![Box::new(Source)],

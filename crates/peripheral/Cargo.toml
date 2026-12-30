@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 nocue-core.workspace = true
+nocue-known.workspace = true
 nocue-hid.workspace = true
 nocue-bragi.workspace = true
 

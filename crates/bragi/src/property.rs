@@ -4,6 +4,7 @@
 // OpenLinkHub src/devices/k60rgbpro/k60rgbpro.go setBrightnessLevel; darkstarW/darkstarW.go setGestures;
 // nightswordv2W/nightswordv2W.go setSurfaceSelection, setMotionSync, setRippleControl (GPL-3.0-or-later).
 // OpenLinkHub src/devices/virtuosomaxW/virtuosomaxW.go setupMicIndicatorStatus (GPL-3.0-or-later).
+// OpenLinkHub src/devices/k70max/k70max.go setupFlashTap (GPL-3.0-or-later), one byte per selected key.
 use crate::{Call, Wire, WriteClass, wire::Check};
 use nocue_core::{
     device::{DeviceError, DeviceMode, DeviceResult},
@@ -32,7 +33,7 @@ impl<const N: usize> Property<N> {
             | 0x44..=0x47 | 0x4a | 0x52 | 0x78 | 0x8e | 0xa6 | 0xb0 | 0xb7..=0xbf
             | 0xc4 | 0xc5 | 0xd1..=0xd4 | 0xd7 | 0xe1 | 0xfb | 0xfc | 0x0113 | 0x0114
         );
-        if !(1..=8).contains(&N) || !known {
+        if !(1..=8).contains(&N) || !(known || N == 1 && matches!(id, 0xfe | 0xff)) {
             return Err(DeviceError::not_allowed("This property cannot be changed."));
         }
         Ok(Self { id, class: Some(WriteClass::Kept) })

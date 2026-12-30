@@ -154,6 +154,9 @@ impl Ui {
         let now = app.core.now();
         let next = app.next_wake();
         let wants_to_quit = app.open.as_ref().is_some_and(|open| open.shell.wants_to_quit);
+        if wants_to_quit {
+            app.core.updates.explicit_quit();
+        }
         drop(app);
 
         match next {
@@ -312,12 +315,25 @@ impl Ui {
             let link = link.clone();
             move |id| link.act(move |app| app.core.session.choose_scene(Some(id.as_str()).filter(|id| !id.is_empty())))
         });
-        icon.on_quit(quit);
+        icon.on_quit(move || {
+            link.act(|app| {
+                app.core.updates.explicit_quit();
+                quit();
+            })
+        });
         let tray = TrayIcon { icon, profiles: Rows::default(), scenes: Rows::default(), shown: None };
         tray.icon.show()?;
         self.tray.replace(Some(tray));
         self.settle();
         Ok(())
+    }
+
+    pub fn update_on_exit(&self) -> Result<(), String> {
+        let app = self.app.borrow();
+        if crate::firmware::install_block(&app.core).is_some() {
+            return Ok(());
+        }
+        app.core.updates.on_exit()
     }
 
     fn show_tray(&self, app: &App) {
@@ -612,6 +628,9 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
 
     let devices = window.global::<DevicesData>();
     on_app!(devices,
+        on_check_firmware() => |app| crate::firmware::ask(app, crate::firmware::Action::Check);
+        on_resume_firmware() => |app| crate::firmware::ask(app, crate::firmware::Action::Resume);
+        on_clear_pause() => |app| crate::firmware::ask(app, crate::firmware::Action::Clear);
         on_undo() => |app| app.undo();
         on_fix(i, other) => |app| {
             let fix = app.open.as_ref().zip(place(i)).map(|(open, i)| open.devices.fix(i, other)).unwrap_or_default();
@@ -621,8 +640,10 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_open_cooling() => |app| app.open_from_device(Page::Cooling);
         on_open_lighting() => |app| app.open_from_device(Page::Lighting);
         on_open_screen() => |app| app.open_from_device(Page::Screen);
+        on_assign(action) => |app| crate::keys::assign(app, &action);
     );
     wire!(devices, devices:
+        on_select_key(key) => |page, _cx| page.keys.select(key.into());
         on_edit_groups() => |page, cx| page.edit_groups(cx);
         on_open(id) => |page, cx| page.open(cx, &id);
         on_back() => |page, cx| page.back(cx);
@@ -678,8 +699,17 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     on_app!(window.global::<WhoseData>(), on_choose(id) => |app| app.choose_whose(&id); on_follow() => |app| app.same_as_usual(););
 
     let settings = window.global::<SettingsData>();
+    on_app!(settings,
+        on_check_updates() => |app| crate::updates::Updates::check(&mut app.core,true);
+        on_install_update() => |app| crate::updates::Updates::install(app);
+        on_choose_update_mode(id) => |app| crate::updates::Updates::change(&mut app.core,Some(id.as_str()),None);
+        on_set_update_previews(on) => |app| crate::updates::Updates::change(&mut app.core,None,Some(on));
+    );
     on_app!(settings, on_quit() => |app| if let Some(open) = &mut app.open { open.shell.wants_to_quit = true };);
     wire!(settings, settings:
+        on_set_recording(on) => |page, cx| page.record(cx,on);
+        on_set_web_enabled(on) => |page, cx| page.connect(cx, crate::integrations::Kind::Web, on);
+        on_set_rgb_enabled(on) => |page, cx| page.connect(cx, crate::integrations::Kind::Rgb, on);
         on_choose_unit(id) => |page, cx| page.choose_unit(cx, &id);
         on_set_starts_with_windows(on) => |page, cx| page.set_starts_with_windows(cx, on);
         on_test_warning() => |page, cx| page.test_warning(cx);

@@ -4,6 +4,7 @@ use nocue_core::{
     color::Rgb,
     device::{ChannelKind, CoolerRescue, Duties, Family, Fault, Handback, Which},
     option::{OptionValue, Options},
+    sensor::SensorKind,
 };
 use nocue_fakes::{Bragi, Fault as Trouble, Format, Plug, World, info};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -151,6 +152,156 @@ fn exact_header_and_speed_file_skip_supply_and_unpopulated_slots() {
     assert_eq!(rig.plug.firmware.lock().unwrap().main().writes.last().unwrap().1, [7, 0, 2, 1, 0, 20, 0, 3, 0, 50, 0]);
 }
 
+fn rails(values: [u16; 3]) -> Vec<u8> {
+    let mut reply = vec![0, 0, 3, 0];
+    for value in values {
+        reply.extend([0, 0]);
+        reply.extend(value.to_le_bytes());
+    }
+    reply
+}
+
+#[test]
+fn link_supplies_only_report_sensors_even_when_the_fan_is_stopped() {
+    for (variant, name) in [(0, "HX1000i"), (1, "HX1200i"), (2, "HX1500i")] {
+        let mut items = [(0, 0, ""); 25];
+        items[0] = (7, 0, "pump");
+        items[24] = (11, variant, "supply");
+        let rig = Rig::new(&items);
+        {
+            let mut fw = rig.plug.firmware.lock().unwrap();
+            let psu = fw.target(25);
+            psu.mode = 2; // Already answering. The driver must never set this mode.
+            psu.files.insert(0x28, rails([3300, 5000, 12000]));
+            psu.files.insert(0x29, rails([200, 100, 1000]));
+            let tach = fw.main().files.get_mut(&0x17).unwrap();
+            tach[79..81].copy_from_slice(&0u16.to_le_bytes());
+        }
+        let dev = rig.connect();
+        let r = dev.read(&limit()).unwrap();
+        assert_eq!(r.coolant, Some(30.0));
+        assert_eq!(r.probe, None);
+        assert_eq!(r.channels.len(), 1);
+        assert_eq!(r.channels[0].rpm, Some(2000));
+        let sensor = |suffix: &str, kind, value| {
+            let m = r.others.iter().find(|m| m.id.ends_with(suffix)).unwrap();
+            assert!(m.name.starts_with(name));
+            assert!(!m.id.contains("supply"));
+            assert_eq!((m.kind, m.value), (kind, value));
+        };
+        sensor("-temperature", SensorKind::Temperature, 30.0);
+        sensor("-fan-rpm", SensorKind::Speed, 0.0);
+        sensor("-rail-1-voltage", SensorKind::Voltage, 3.3);
+        sensor("-rail-2-current", SensorKind::Current, 1.0);
+        sensor("-rail-3-voltage", SensorKind::Voltage, 12.0);
+        sensor("-estimated-output", SensorKind::Power, 131.6);
+        assert_eq!(r.others.len(), 9);
+        assert_eq!(dev.set_duties(&[(1, 80), (25, 60)].into(), &limit()).unwrap_err().fault, Fault::NotAllowed);
+        dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        dev.close();
+        let traffic: Vec<_> = rig.plug.reports().into_iter().filter(|q| q[1] != 0).collect();
+        let expected: Vec<_> = [0x28, 0x29]
+            .into_iter()
+            .flat_map(|file| {
+                [
+                    report(&[0, 25, 1, 5, 1, 1, file]),
+                    report(&[0, 25, 1, 13, 1, file]),
+                    report(&[0, 25, 1, 8, 1, file]),
+                    report(&[0, 25, 1, 5, 1, 1, file]),
+                ]
+            })
+            .collect();
+        assert_eq!(traffic, expected);
+    }
+}
+
+#[test]
+fn incomplete_or_invalid_rails_never_hide_cooling_or_invent_power() {
+    let rig = Rig::new(&[(7, 0, "pump"), (11, 1, "supply")]);
+    let dev = rig.connect();
+    let good = rails([3300, 5000, 12000]);
+    for (volts, amps) in [
+        (vec![0, 0, 4], rails([200, 0, 100])),
+        (rails([12000, 5000, 3300]), rails([200, 0, 100])),
+        (good.clone(), vec![0, 0, 2, 0, 0, 0, 3, 0]),
+        (good.clone(), rails([0, 0, u16::MAX])),
+        (good.clone(), good.clone()),
+        (good.clone(), rails([200, 100, 0])[..12].to_vec()),
+        (good, rails([0, 0, 0])),
+    ] {
+        {
+            let mut fw = rig.plug.firmware.lock().unwrap();
+            let psu = fw.target(25);
+            psu.mode = 2;
+            psu.files.insert(0x28, volts);
+            psu.files.insert(0x29, amps);
+        }
+        let r = dev.read(&limit()).unwrap();
+        assert_eq!(r.coolant, Some(30.0));
+        assert!(r.broken.is_none());
+        assert_eq!(r.others.len(), 2);
+        assert!(r.others.iter().any(|m| m.kind == SensorKind::Speed && m.value == 2000.0));
+    }
+    // The hub may omit the PSU slot entirely or report invalid data there.
+    for (n, tail) in [(2, vec![]), (3, vec![1, 1, 0]), (3, vec![0, 255, 255])] {
+        rig.file(0x21, [vec![16, 0, n, 1, 0, 0, 0, 44, 1], tail.clone()].concat());
+        rig.file(0x17, [vec![37, 0, n, 1, 0, 0, 0, 208, 7], tail].concat());
+        let r = dev.read(&limit()).unwrap();
+        assert_eq!(r.coolant, Some(30.0));
+        assert!(r.others.is_empty());
+    }
+}
+
+#[test]
+fn short_or_lost_optional_replies_keep_the_completed_cooling_sample() {
+    for (fault, from_end) in [(Trouble::Short(10), 2), (Trouble::Silent, 2), (Trouble::Unplug, 1)] {
+        let rig = Rig::new(&[(7, 0, "pump"), (11, 1, "supply")]);
+        {
+            let mut fw = rig.plug.firmware.lock().unwrap();
+            let psu = fw.target(25);
+            psu.mode = 2;
+            psu.files.insert(0x28, rails([3300, 5000, 12000]));
+            psu.files.insert(0x29, rails([200, 100, 1000]));
+        }
+        let dev = rig.connect();
+        dev.read(&limit()).unwrap();
+        rig.plug.clear();
+        assert_eq!(dev.read(&limit()).unwrap().others.len(), 9);
+        let packets = rig.plug.reports();
+        assert_eq!(packets[packets.len() - from_end][1], 25);
+        for _ in 0..packets.len() - from_end {
+            rig.plug.fault(Trouble::Pass);
+        }
+        rig.plug.fault(fault);
+        let r = dev.read(&limit()).unwrap();
+        assert_eq!(r.coolant, Some(30.0));
+        assert_eq!(r.channels[0].rpm, Some(2000));
+        assert_eq!(r.others.len(), 2);
+        assert_eq!(r.broken.as_ref().is_some_and(DeviceError::is_lost), matches!(fault, Trouble::Unplug));
+    }
+}
+
+#[test]
+fn skip_optional_supply_reads_on_urgent_or_ambiguous_samples() {
+    let rig = Rig::new(&[(7, 0, "pump"), (11, 2, "supply")]);
+    let dev = rig.connect();
+    let r = dev.read(&Limit::time_only(Duration::from_millis(200))).unwrap();
+    assert_eq!(r.coolant, Some(30.0));
+    rig.file(0x21, vec![16, 0, 3, 1, 0, 0, 0, 8, 2, 0, 44, 1]);
+    assert_eq!(dev.read(&limit()).unwrap().coolant, Some(52.0));
+    rig.file(0x21, vec![16, 0, 3, 1, 0, 0, 1, 0, 0, 0, 44, 1]);
+    assert_eq!(dev.read(&limit()).unwrap().coolant, None);
+    rig.file(0x21, vec![16, 0, 3, 1, 0, 0, 0, 44, 1, 0, 44, 1]);
+    rig.file(0x17, vec![37, 0, 3, 1, 0, 0, 0, 0, 0, 0, 1, 3]);
+    assert_eq!(dev.read(&limit()).unwrap().channels[0].rpm, Some(0));
+    assert!(rig.plug.reports().iter().all(|q| q[1] == 0));
+
+    let rig = Rig::new(&[(11, 0, "one"), (11, 1, "two")]);
+    let read = rig.connect().read(&limit()).unwrap();
+    assert_eq!(read.others.len(), 4);
+    assert!(rig.plug.reports().iter().all(|q| q[1] == 0));
+}
+
 #[test]
 fn channel_keys_follow_devices_and_a_moved_pump_never_gets_the_old_fan_duty() {
     let rig = Rig::new(&[(1, 0, "fan"), (7, 0, "pump")]);
@@ -167,6 +318,66 @@ fn channel_keys_follow_devices_and_a_moved_pump_never_gets_the_old_fan_duty() {
     assert_eq!(new.channels()[1].key, fan);
     assert_eq!(new.channels()[0].key, pump);
     assert_eq!(new.channels()[0].kind, ChannelKind::Pump);
+}
+
+#[test]
+fn a_stopped_hot_pump_at_every_chain_position_cannot_be_mistaken_for_a_fan() {
+    for (major, count) in [(1, 14usize), (4, 24)] {
+        let ids: Vec<_> = (0..count).map(|n| format!("fan-{n}")).collect();
+        for pump in 0..count {
+            let mut items: Vec<_> = ids.iter().map(|id| (15, 0, id.as_str())).collect();
+            items[pump] = (17, 2, "titan");
+            let rig = Rig::new(&items);
+            let offset = 3 + 3 * (pump + 1); // The first record belongs to the hub.
+            {
+                let mut fw = rig.plug.firmware.lock().unwrap();
+                let hub = fw.main();
+                hub.properties.insert(0x13, vec![major, 1, 0, 0]);
+                hub.files.get_mut(&0x21).unwrap()[offset..offset + 3].copy_from_slice(&[0, 88, 2]);
+                hub.files.get_mut(&0x17).unwrap()[offset..offset + 3].fill(0);
+            }
+            let dev = rig.connect();
+            let sample = dev.read(&limit()).unwrap();
+            assert_eq!(sample.coolant, Some(60.0));
+            assert_eq!(sample.channels.len(), count);
+            for (slot, channel) in sample.channels.iter().enumerate() {
+                assert_eq!(channel.index, slot as u8 + 1);
+                assert_eq!(channel.rpm, Some(if slot == pump { 0 } else { 2000 }));
+            }
+            let key = dev.channels()[pump].key.clone();
+            assert_eq!(dev.channels()[pump].kind, ChannelKind::Pump);
+            let mut duties: Duties = (1..=count as u8).map(|index| (index, 25)).collect();
+            assert_eq!(dev.set_duties(&duties, &limit()).unwrap_err().fault, Fault::NotAllowed);
+            duties.insert(pump as u8 + 1, 100);
+
+            // Simulate re-enumeration between the reading and the write. The stale
+            // map would now address a pump with the old fan's 25% command.
+            let moved = (pump + 1) % count;
+            items.swap(pump, moved);
+            rig.file(0x36, inventory(&items));
+            assert!(dev.set_duties(&duties, &limit()).unwrap_err().is_lost());
+            assert_eq!(rig.plug.firmware.lock().unwrap().main().writes.len(), 1);
+            dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+            dev.close();
+            let reopened = rig.connect();
+            assert_eq!(reopened.channels()[moved].key, key);
+            assert_eq!(reopened.channels()[moved].kind, ChannelKind::Pump);
+            assert_eq!(reopened.set_duties(&duties, &limit()).unwrap_err().fault, Fault::NotAllowed);
+            reopened.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+            reopened.close();
+            let mut fw = rig.plug.firmware.lock().unwrap();
+            let hub = fw.main();
+            assert_eq!(hub.mode, 1);
+            assert_eq!(hub.writes.len(), 2);
+            for (file, data) in &hub.writes {
+                assert_eq!(*file, 0x18);
+                assert_eq!(&data[..3], [7, 0, count as u8]);
+                let (commands, trailing) = data[3..].as_chunks::<4>();
+                assert!(trailing.is_empty());
+                assert!(commands.iter().enumerate().all(|(i, d)| *d == [i as u8 + 1, 0, 100, 0]));
+            }
+        }
+    }
 }
 
 #[test]
@@ -240,6 +451,108 @@ fn adapter_option_writes_only_changed_tables_once_and_keeps_neighbours() {
     assert_eq!(fw.main().commits, 1);
     assert_eq!(fw.main().files[&0x1e], [13, 0, 3, 0, 1, 7, 1, 1]);
     assert_eq!(fw.main().files[&0x1d], [12, 0, 3, 8, 0, 8, 0, 196, 0]);
+}
+
+#[test]
+fn named_case_adapters_preserve_the_existing_layout_until_selected() {
+    for (variant, name, choice, command, total, parts) in [
+        (
+            2,
+            "5000T",
+            "5000t.1",
+            28,
+            204,
+            &[("top-left", 32), ("front-left", 38), ("bottom-left", 32), ("bottom-right", 32), ("front-right", 38), ("top-right", 32)][..],
+        ),
+        (1, "9000D", "9000d.1", 1, 22, &[("logo", 4), ("io", 18)][..]),
+    ] {
+        let rig = Rig::new(&[(1, 0, "before"), (5, variant, "case"), (2, 0, "after")]);
+        let initial = rig.connect();
+        let port = initial.options().remove(0);
+        assert!(port.group.contains(name));
+        assert!(initial.clone().lights().is_none());
+        assert_eq!(rig.plug.firmware.lock().unwrap().main().kept_writes, 0);
+        initial.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        initial.close();
+
+        let mut saved = Options::from([(port.id.clone(), OptionValue::Choice(choice.into()))]);
+        let whole = rig.open(&saved).unwrap();
+        let zones = whole.options().remove(1);
+        assert_eq!(zones.group, port.group);
+        assert!(zones.reopens && !zones.is_kept);
+        assert_eq!(zones.value, OptionValue::Switch(false));
+        let key = port.id.strip_suffix(".lights").unwrap();
+        assert_eq!(zones.id, format!("{key}.zones"));
+        let light = whole.clone().lights().unwrap();
+        assert_eq!(light.zones().len(), 3);
+        assert_eq!(light.zones()[1].id, key);
+        assert_eq!(light.zones()[1].count, total);
+        assert_eq!(light.led_count(), 34 + total + 18);
+        whole.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        whole.close();
+
+        saved.insert(zones.id, OptionValue::Switch(true));
+        let split = rig.open(&saved).unwrap();
+        let light = split.clone().lights().unwrap();
+        assert_eq!(light.led_count(), 34 + total + 18);
+        assert_eq!(light.zones().len(), parts.len() + 2);
+        let mut offset = 34;
+        for (zone, &(suffix, size)) in light.zones()[1..].iter().zip(parts) {
+            assert_eq!(zone.id, format!("{key}-{suffix}"));
+            assert!(zone.name.starts_with(name));
+            assert_eq!((zone.offset, zone.count), (offset, size));
+            offset += size;
+        }
+        assert_eq!(light.zones().last().unwrap().offset, 34 + total);
+        // With the larger case we pass the 238 LED threshold. Zone boundaries
+        // must not reset the per-port power budget or shift the following fan.
+        rig.plug.clear();
+        light.show(&vec![Rgb::WHITE; light.led_count()], &limit()).unwrap();
+        let first = rig.plug.reports().into_iter().find(|q| q[3] == 6).unwrap();
+        assert_eq!(first[11], if total == 204 { 168 } else { 255 });
+        split.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        split.close();
+        let mut fw = rig.plug.firmware.lock().unwrap();
+        assert_eq!(fw.main().kept_writes, 2);
+        assert_eq!(fw.main().commits, 1);
+        assert_eq!(fw.main().files[&0x1e], [13, 0, 4, 0, 1, 7, 1, command, 1, 7]);
+        assert_eq!(fw.main().files[&0x1d], [12, 0, 4, 8, 0, 8, 0, total as u8, 0, 8, 0]);
+    }
+}
+
+#[test]
+fn one_hub_can_light_a_case_and_monitor_a_supply_without_any_motor_channels() {
+    let mut items = [(0, 0, ""); 25];
+    items[0] = (5, 1, "case");
+    items[24] = (11, 1, "psu");
+    let rig = Rig::new(&items);
+    // Only the hub and case have positions in the lighting tables. Address 25 is reserved.
+    rig.file(0x1d, vec![12, 0, 2, 0, 0, 0, 0]);
+    rig.file(0x1e, vec![13, 0, 2, 0, 0]);
+    {
+        let mut fw = rig.plug.firmware.lock().unwrap();
+        let psu = fw.target(25);
+        psu.mode = 2;
+        psu.files.insert(0x28, rails([3300, 5000, 12000]));
+        psu.files.insert(0x29, rails([200, 100, 1000]));
+    }
+    let initial = rig.connect();
+    let port = initial.options().remove(0).id;
+    initial.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+    initial.close();
+    let zones = format!("{}.zones", port.strip_suffix(".lights").unwrap());
+    let saved = Options::from([(port, OptionValue::Choice("9000d.1".into())), (zones, OptionValue::Switch(true))]);
+    let hub = rig.open(&saved).unwrap();
+    assert!(hub.channels().is_empty());
+    let lights = hub.clone().lights().unwrap();
+    assert_eq!(lights.zones().iter().map(|z| z.count).collect::<Vec<_>>(), [4, 18]);
+    lights.show(&[Rgb::WHITE; 22], &limit()).unwrap();
+    let report = hub.read(&limit()).unwrap();
+    assert!(report.channels.is_empty() && report.coolant.is_none());
+    assert!(report.others.iter().any(|s| s.name == "HX1200i estimated output" && s.value == 131.6));
+    assert!(rig.plug.reports().iter().all(|q| !q.starts_with(&[0, 0, 1, 13, 1, 0x18])));
+    hub.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+    hub.close();
 }
 
 #[test]

@@ -2,13 +2,14 @@
 // OpenLinkHub src/devices/virtuosorgbXTWU/virtuosorgbXTWU.go transfer, headsetdongle/headsetdongle.go
 // transferToDevice (GPL-3.0-or-later). Wired SE target verified in HeadsetControl USB test data.
 use crate::{
-    Handle, Headset, Role, Transport, gone, lock,
-    model::{MODELS, Model},
+    Handle, Headset, Role, Transport, events, gone, lock,
+    model::{MODELS, Model, Series},
 };
 use nocue_bragi::{SharedDevice, SoftwareMode, Wire, Wrapping};
 use nocue_core::{
     device::{DeviceError, DeviceIdentity, DeviceResult, Family, Found, LightingDevice, MeterDevice},
-    hid::{HidInfo, HidSystem},
+    hid::{HidConnection, HidInfo, HidSystem},
+    key::KeyDevice,
     limit::Limit,
     option::Options,
 };
@@ -116,6 +117,10 @@ impl HeadsetFamily {
         }
         limit.check()?;
         let hid = self.hid.open(info)?;
+        if hid.info() != info {
+            hid.close();
+            return Err(gone());
+        }
         limit.check()?;
         let transport = if model.bragi() {
             // Cable on SE 0A3D answers on 09. The other USB drivers address themselves.
@@ -130,6 +135,7 @@ impl HeadsetFamily {
             transport,
             stream: Mutex::default(),
             lights_open: AtomicBool::new(false),
+            keys_open: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             generation: AtomicU64::new(u64::from(!model.wireless())),
         });
@@ -151,22 +157,84 @@ impl HeadsetFamily {
         if role != Role::Receiver && generation % 2 == 0 {
             return Ok(None);
         }
+        let firmware = dev.firmware(role, generation, limit)?;
         if role == Role::Lights && dev.lights_open.swap(true, Ordering::AcqRel) {
             return Err(DeviceError::not_allowed("The headset lights are already in use."));
         }
         let handle = Arc::new(Handle {
-            identity: DeviceIdentity { id: seen.found.id, name: seen.found.name, firmware: None, is_tested: false },
+            identity: DeviceIdentity { id: seen.found.id, name: seen.found.name, firmware, is_tested: false },
             role,
             headset: Mutex::new(Some(dev.clone())),
             generation,
             zones: if role == Role::Lights { dev.model.zones() } else { vec![] },
             options: Mutex::default(),
+            events: if role == Role::Meter && matches!(dev.model.series, Series::Virtuoso | Series::Se) {
+                self.listener(&seen.info, limit).ok().flatten()
+            } else {
+                None
+            },
+            mic_observed: AtomicBool::new(false),
         });
         handle.configure(&dev, options, limit)?;
         Ok(Some(handle))
     }
     fn list(&self, role: Role) -> DeviceResult<Vec<Found>> {
         Ok(self.scan(role)?.into_iter().map(|s| s.found).collect())
+    }
+
+    fn listener(&self, main: &HidInfo, limit: &Limit) -> DeviceResult<Option<Box<dyn HidConnection>>> {
+        limit.check()?;
+        let list = self.hid.enumerate(CORSAIR)?;
+        let Some(info) = events::matching(main, &list) else { return Ok(None) };
+        limit.check()?;
+        let hid = self.hid.open(info)?;
+        if hid.info() != info {
+            hid.close();
+            return Err(gone());
+        }
+        if let Err(e) = limit.check().and_then(|_| hid.discard_input()) {
+            hid.close();
+            return Err(e);
+        }
+        Ok(Some(hid))
+    }
+}
+
+impl Family<dyn KeyDevice> for HeadsetFamily {
+    fn name(&self) -> &str {
+        "Headset wheel"
+    }
+    fn products(&self) -> Vec<u16> {
+        MODELS.iter().filter(|m| events::mask(**m).is_some()).map(|m| m.usb).collect()
+    }
+    fn find(&self) -> DeviceResult<Vec<Found>> {
+        let children = self.scan(Role::Meter)?;
+        if !children.iter().any(|s| events::mask(s.model).is_some()) {
+            return Ok(vec![]);
+        }
+        let list = self.hid.enumerate(CORSAIR)?;
+        Ok(children
+            .into_iter()
+            .filter(|s| events::mask(s.model).is_some() && events::matching(&s.info, &list).is_some())
+            .map(|s| s.found)
+            .collect())
+    }
+    fn open(&self, id: &str, _: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn KeyDevice>>> {
+        limit.check()?;
+        let Some(seen) = self.scan(Role::Meter)?.into_iter().find(|s| s.found.id == id) else { return Ok(None) };
+        let Some(mask) = events::mask(seen.model) else { return Ok(None) };
+        let Some(dev) = self.existing(&seen.info.path) else { return Ok(None) };
+        let generation = dev.generation.load(Ordering::Acquire);
+        if generation % 2 == 0 {
+            return Ok(None);
+        }
+        let Some(hid) = self.listener(&seen.info, limit)? else { return Ok(None) };
+        if dev.keys_open.swap(true, Ordering::AcqRel) {
+            hid.close();
+            return Err(DeviceError::not_allowed("The headset wheel is already in use."));
+        }
+        let identity = DeviceIdentity { id: seen.found.id, name: seen.found.name, firmware: None, is_tested: false };
+        Ok(Some(Arc::new(events::Scroll::new(identity, dev, generation, mask, hid))))
     }
 }
 impl Family<dyn LightingDevice> for HeadsetFamily {

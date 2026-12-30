@@ -222,7 +222,7 @@ fn an_evening() {
     eventually("the mouse is lit", || radio.mode(1) == 2);
     board.turn(1);
     eventually("louder", || host.pressed.lock().unwrap().contains(&Press::VolumeUp));
-    // Behind the receiver, a keyboard is only asked for its battery.
+    // Behind the receiver, the keyboard's battery and available settings belong to its meter.
     assert_eq!(radio.mode(2), 1);
 
     // The user sets something, once for all.

@@ -197,6 +197,7 @@ impl Lamp {
         let zones = dev.zones();
         let still = effects.is_still(config, id, zones);
         effects.render(config, id, zones, sensors, now, &mut self.frame);
+        lock(&hub.stream).apply(id, zones, config, now, &mut self.frame);
         if let Some((zone, start)) = lock(&hub.flash).clone() {
             let elapsed = now.saturating_sub(start);
             if elapsed < ms(3000) {
@@ -252,7 +253,10 @@ impl Lamp {
         if lamps.get(&self.id) != self.report.as_ref() {
             match &self.report {
                 Some(report) => _ = lamps.insert(self.id.clone(), report.clone()),
-                None => _ = lamps.remove(&self.id),
+                None => {
+                    lamps.remove(&self.id);
+                    lock(&ctx.hub.stream).forget(&self.id);
+                }
             }
         }
     }
@@ -276,6 +280,47 @@ impl Lamp {
         }
         self.close(false, hub);
         lock(&hub.lamps).remove(&self.id);
+        lock(&hub.stream).forget(&self.id);
+    }
+}
+
+/// Small leases let lighting return to the saved effect even if the client crashes.
+#[derive(Default)]
+pub(crate) struct Stream {
+    frames: BTreeMap<(String, String), (Duration, Vec<Rgb>)>,
+}
+
+impl Stream {
+    pub fn push(&mut self, device: String, zone: String, pixels: Vec<Rgb>, now: Duration) -> bool {
+        self.frames.retain(|_, (until, _)| *until > now);
+        let key = (device, zone);
+        if self.frames.len() >= 256 && !self.frames.contains_key(&key) {
+            return false;
+        }
+        self.frames.insert(key, (now.saturating_add(ms(3000)), pixels));
+        true
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        self.frames.retain(|(device, _), _| device != id);
+    }
+
+    pub fn apply(&self, id: &str, zones: &[nocue_core::device::LedZone], config: &LightingConfig, now: Duration, out: &mut [Rgb]) {
+        if !config.enabled || self.frames.is_empty() {
+            return;
+        }
+        let brightness = f64::from(config.brightness.min(100)) / 100.;
+        for ((device, name), (until, pixels)) in &self.frames {
+            if device == id
+                && *until > now
+                && let Some(z) = zones.iter().find(|z| &z.id == name && z.count == pixels.len())
+                && let Some(dst) = out.get_mut(z.offset..z.offset.saturating_add(z.count))
+            {
+                for (target, pixel) in dst.iter_mut().zip(pixels) {
+                    *target = pixel.scale(brightness);
+                }
+            }
+        }
     }
 }
 

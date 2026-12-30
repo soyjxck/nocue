@@ -74,7 +74,7 @@ pub(crate) struct Controls {
 impl Controls {
     pub fn new(input: Box<dyn HidConnection>, model: Model, status: &Info, map: &Map, limit: &Limit) -> DeviceResult<Self> {
         if let Block::KeyboardControls(kb) = model.block
-            && (status.layout > 2 || matches!(kb, Keyboard::K55 | Keyboard::Rapid) && status.iso)
+            && (status.layout > 1 || matches!(kb, Keyboard::K55 | Keyboard::Rapid) && status.iso)
         {
             return Err(DeviceError::bad_reply("This keyboard layout has no verified button map."));
         }

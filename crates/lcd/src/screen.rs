@@ -12,6 +12,20 @@ use crate::{model::Model, wire::Wire};
 const HEADER: usize = 8;
 const CHUNK: usize = crate::wire::PACKET - HEADER;
 
+/// Both display types use this envelope. A picture always starts at zero, even after an interrupted frame.
+/// As in iCUE, flag the last packet even when it is exactly full.
+pub(crate) fn packets(data: &[u8], mark: u8) -> impl Iterator<Item = [u8; crate::wire::PACKET]> + '_ {
+    let chunks = data.chunks(CHUNK);
+    let count = chunks.len();
+    chunks.enumerate().map(move |(index, chunk)| {
+        let [low, high] = (chunk.len() as u16).to_le_bytes();
+        let mut packet = [0; crate::wire::PACKET];
+        packet[..HEADER].copy_from_slice(&[0x02, 0x05, mark, u8::from(index + 1 == count), index as u8, 0x00, low, high]);
+        packet[HEADER..HEADER + chunk.len()].copy_from_slice(chunk);
+        packet
+    })
+}
+
 const PICTURE_TIME: Duration = Duration::from_secs(2);
 
 // What it can be set to.
@@ -89,17 +103,7 @@ impl ScreenDevice for Lcd {
         }
         let limit = limit.at_most(PICTURE_TIME);
         let turn = self.wire.turn(&limit)?;
-        // Every call starts at packet 0, so a picture that was cut short is never continued by the next one.
-        let chunks = jpeg.chunks(CHUNK);
-        let last = chunks.len() - 1;
-        for (index, chunk) in chunks.enumerate() {
-            let [low, high] = (chunk.len() as u16).to_le_bytes();
-            // The reference flags the first packet that is not full, so it never ends a JPEG that fills its last one exactly. iCUE flags the
-            // last one, as this does.
-            let flag = u8::from(index == last);
-            let mut packet = [0; crate::wire::PACKET];
-            packet[..HEADER].copy_from_slice(&[0x02, 0x05, self.model.mark, flag, index as u8, 0x00, low, high]);
-            packet[HEADER..HEADER + chunk.len()].copy_from_slice(chunk);
+        for packet in packets(jpeg, self.model.mark) {
             self.wire.write(&turn, &packet, &limit)?;
         }
         Ok(())

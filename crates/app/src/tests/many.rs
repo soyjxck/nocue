@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A PC full of devices: several controllers and screens, forty lights, and everything that can be set on a device. And coolers that
+//! A PC full of devices: several controllers and screens, over forty lights, and everything that can be set on a device. And coolers that
 //! noCUE has to ask about first.
 
 use std::sync::Arc;
@@ -74,6 +74,8 @@ fn home_shows_the_warmest_coolant_and_every_controller() {
     // What isn't a cooler is there with the one thing worth knowing.
     let chips: Vec<_> = home.get_chips().iter().map(|c| c.name.to_string()).collect();
     assert_eq!(chips, ["HX1000i", "Dark Core RGB PRO", "Virtuoso RGB Wireless XT"]);
+    let watts = s.service.state().values[&format!("{POWER}/power.out")];
+    assert_eq!(home.get_chips().row_data(0).unwrap().value, format!("{watts} W"));
 
     // A click leads to everything about that controller.
     home.invoke_open_group(CASE.into());
@@ -189,7 +191,7 @@ fn rules_for_fans_that_are_gone_are_shown_and_can_be_forgotten() {
 // Lighting
 
 #[test]
-fn forty_lights_are_never_more_than_two_clicks_away() {
+fn all_lights_are_never_more_than_two_clicks_away() {
     let s = on(Case::Normal, Page::Lighting);
     let lighting = s.data::<LightingData>();
     let devices: Vec<_> = on_stage(&s).into_iter().map(|d| (d.name.to_string(), d.detail.to_string(), d.has_own_effect)).collect();
@@ -369,6 +371,7 @@ fn every_device_is_there_with_the_one_thing_worth_knowing() {
     let by_name = |name: &str| all.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("no {name}"));
     assert!(by_name("iCUE LINK System Hub").detail.starts_with("Coolant: 3"), "{}", by_name("iCUE LINK System Hub").detail);
     assert_eq!(by_name("iCUE LINK LCD").detail, "On iCUE LINK System Hub");
+    assert!(by_name("HX1000i").detail.ends_with(" W output"));
     let fans = by_name("Case fans");
     assert!(fans.detail == "Fan 5 isn't turning" && fans.needs_attention && fans.spoken.contains("firmware 0.9.212"), "{fans:?}");
     let drawn: Vec<_> = all.iter().filter(|d| !d.has_picture).map(|d| d.name.as_str()).collect();
@@ -404,8 +407,20 @@ fn the_page_of_a_device_says_everything_about_it() {
     assert!(data.get_is_open() && data.get_is_untested());
     assert_eq!((data.get_name().as_str(), data.get_facts().as_str()), ("HX1000i", "Power supply  ·  Connected"));
     let readings: Vec<_> = data.get_readings().iter().map(|r| r.spoken.to_string()).collect();
-    assert!(readings.contains(&"5 V rail: 5.02 V".into()) && readings.contains(&"VRM: 46 °C".into()), "{readings:?}");
+    assert!(readings.contains(&"Fan speed: 0 RPM".into()) && readings.contains(&"VRM temperature: 46 °C".into()), "{readings:?}");
+    assert_eq!((readings.len(), data.get_rails().row_count(), data.get_options().row_count()), (5, 3, 0));
+    let supply = data.get_supply();
+    let output = s.service.state().values[&format!("{POWER}/power.out")];
+    assert_eq!(supply.rating, "1,000 W");
+    assert_eq!(supply.load, format!("{:.0}%", output / 10.0));
+    assert!(supply.estimates.contains("at the wall") && supply.estimates.contains("92% efficiency"));
+    let five = data.get_rails().row_data(1).unwrap();
+    assert_eq!(
+        (five.name.as_str(), five.voltage.as_str(), five.current.as_str(), five.power.as_str()),
+        ("+5 V", "5.02 V", "4.0 A", "20 W")
+    );
     open(&s, HUB_SCREEN);
+    assert!(data.get_supply().output.is_empty() && data.get_rails().row_count() == 0);
     assert_eq!(data.get_facts(), "Screen  ·  Firmware 1.3.0  ·  Connected through iCUE LINK System Hub");
     assert!(data.get_has_screen() && !data.get_is_untested() && !data.get_has_cooling() && !data.get_has_control());
     data.invoke_open_screen();
@@ -455,6 +470,37 @@ fn a_device_can_be_opened_and_left_with_the_keyboard() {
 }
 
 #[test]
+fn shortcuts_stay_on_the_selected_button_and_can_be_removed() {
+    let s = on(Case::Normal, Page::Devices);
+    let (data, question) = (s.data::<DevicesData>(), s.data::<QuestionData>());
+    open(&s, KEYBOARD);
+    assert!(data.get_can_assign());
+    data.invoke_assign("custom".into());
+    question.invoke_entry_edited("Ctrl+Ctrl".into());
+    assert!(!question.get_can_accept());
+    question.invoke_entry_edited("Ctrl+C, 200ms, Ctrl+V".into());
+    assert!(question.get_can_accept());
+    question.invoke_accepted();
+    s.catch_up();
+    assert_eq!(data.get_key_detail(), "Ctrl+C, 200ms, Ctrl+V");
+    data.invoke_select_key("play".into());
+    s.catch_up();
+    assert_eq!(chosen(&data.get_assignments()).as_deref(), Some("Original action"));
+    data.invoke_assign("next".into());
+    s.catch_up();
+    assert_eq!(chosen(&data.get_assignments()).as_deref(), Some("Next track"));
+    data.invoke_select_key("mute".into());
+    s.catch_up();
+    assert_eq!(data.get_key_detail(), "Ctrl+C, 200ms, Ctrl+V");
+    data.invoke_assign("usual".into());
+    s.catch_up();
+    assert_eq!(chosen(&data.get_assignments()).as_deref(), Some("Original action"));
+    open(&s, HUB);
+    assert_eq!(data.get_keys().items.row_count(), 0);
+    assert!(!data.get_can_assign());
+}
+
+#[test]
 fn a_device_and_its_fans_can_be_renamed() {
     let s = on(Case::Normal, Page::Devices);
     let (data, question) = (s.data::<DevicesData>(), s.data::<QuestionData>());
@@ -486,6 +532,29 @@ fn a_device_and_its_fans_can_be_renamed() {
     assert_eq!(stored(&s, HUB), DeviceConfig { control: Some(true), ..Default::default() });
     data.invoke_undo();
     assert_eq!(stored(&s, HUB).name.as_deref(), Some("Radiators"));
+}
+
+#[test]
+fn case_lighting_follows_the_chosen_port_without_changing_the_fans() {
+    let s = on(Case::Normal, Page::Devices);
+    let data = s.data::<DevicesData>();
+    open(&s, CASE);
+    assert!(data.get_case_help().contains("1000D"));
+    assert_eq!(data.get_case_options().row_count(), 1);
+    assert_eq!(data.get_case_options().row_data(0).unwrap().id, "case.port");
+    let front = || data.get_parts().iter().any(|p| p.name == "1000D front panel" && p.can_flash);
+    assert!(front());
+    let fans = s.service.config().cooling.clone();
+    data.invoke_choose("case.port".into(), "none".into());
+    s.pass(1);
+    assert!(!front());
+    data.invoke_choose("case.port".into(), "port1".into());
+    s.pass(1);
+    assert!(front());
+    assert_eq!(stored(&s, CASE).options["case.port"], OptionValue::Choice("port1".into()));
+    assert_eq!(s.service.config().cooling, fans);
+    open(&s, KEYBOARD);
+    assert!(data.get_case_help().is_empty() && data.get_case_options().row_count() == 0);
 }
 
 #[test]

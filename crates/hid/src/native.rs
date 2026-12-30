@@ -43,6 +43,7 @@ use windows::{
 };
 
 use crate::hid::io_error;
+pub(crate) mod usb;
 
 fn failure(error: Error) -> DeviceError {
     io_error(error.code().0 & 0xffff)
@@ -76,10 +77,14 @@ pub(super) fn paths() -> DeviceResult<Vec<String>> {
     Ok(list.split(|&c| c == 0).filter(|path| !path.is_empty()).map(String::from_utf16_lossy).collect())
 }
 
-pub(super) fn attributes(file: &File) -> Option<(u16, u16)> {
+pub(super) fn attributes(file: &File) -> Option<(u16, u16, u16)> {
     let mut attr = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
     // SAFETY: the borrowed file remains open and the SDK's sized output is writable.
-    (unsafe { HidD_GetAttributes(HANDLE(file.as_raw_handle()), &mut attr) } != 0).then_some((attr.VendorID, attr.ProductID))
+    (unsafe { HidD_GetAttributes(HANDLE(file.as_raw_handle()), &mut attr) } != 0).then_some((
+        attr.VendorID,
+        attr.ProductID,
+        attr.VersionNumber,
+    ))
 }
 
 pub(super) fn details(file: &File) -> (HIDP_CAPS, Option<String>) {
@@ -184,6 +189,7 @@ impl SharedMutex {
 }
 
 pub(super) enum Operation<'a> {
+    Usb(&'a usb::Interface, usb::Command<'a>),
     Read(&'a mut [u8]),
     Write(&'a [u8]),
     GetFeature(&'a mut [u8]),
@@ -242,6 +248,7 @@ pub(super) fn transfer(file: &File, operation: Operation<'_>, limit: &Limit, clo
     // including on unwind, and never exposes a pending operation to safe code.
     let submitted = unsafe {
         match &mut pending.operation {
+            Operation::Usb(interface, command) => interface.submit(command, ov),
             Operation::Read(buf) => ReadFile(h, Some(buf), None, Some(ov)),
             Operation::Write(buf) => WriteFile(h, Some(buf), None, Some(ov)),
             Operation::SetFeature(buf) => {

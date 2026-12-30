@@ -29,6 +29,11 @@ impl HidInfo {
 
 /// An open HID device. Every call ends within its limit. After `close`, calls fail with `ConnectionLost`.
 pub trait HidConnection: Send + Sync {
+    /// USB bcdDevice if the HID device descriptor supplies one.
+    fn usb_version(&self) -> Option<u16> {
+        None
+    }
+
     fn info(&self) -> &HidInfo;
     fn write(&self, report: &[u8], limit: &Limit) -> DeviceResult<()>;
 
@@ -44,5 +49,18 @@ pub trait HidConnection: Send + Sync {
 
 pub trait HidSystem: Send + Sync {
     fn enumerate(&self, vendor_id: u16) -> DeviceResult<Vec<HidInfo>>;
+    /// Refresh descriptors when a firmware transition may have reused a Windows path.
+    fn enumerate_fresh(&self, vendor_id: u16) -> DeviceResult<Vec<HidInfo>> {
+        self.enumerate(vendor_id)
+    }
     fn open(&self, device: &HidInfo) -> DeviceResult<Box<dyn HidConnection>>;
+    /// Match the descriptor of the handle that will actually receive the request.
+    fn open_verified(&self, device: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
+        let connection = self.open(device)?;
+        if device.serial.is_none() || connection.info() != device {
+            connection.close();
+            return Err(crate::device::DeviceError::lost("The USB device changed. Check the connection and try again."));
+        }
+        Ok(connection)
+    }
 }

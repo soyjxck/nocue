@@ -287,7 +287,7 @@ impl Cooling {
         {
             let _ = dev.set_duties(&self.full, &Limit::new(LAST, stop));
         }
-        self.release();
+        self.release_for_run(stop);
         self.leave_alone(stop);
         if self.is_over(stop) {
             return;
@@ -316,7 +316,7 @@ impl Cooling {
         let pending = self.hub.consent.pending(&self.id);
         if self.device.is_some() {
             self.hub.log.event(&format!("{} is no longer controlled by noCUE.", self.name));
-            self.release();
+            self.release_for_run(stop);
             // If the last command failed before relinquishing the seat, a check while still seated
             // would spare our own handle and could retire the recovery record too early.
             self.close();
@@ -459,7 +459,7 @@ impl Cooling {
         }
         if change.reopens {
             self.hub.log.event(&format!("{} starts again with other settings.", self.name));
-            self.release();
+            self.release_for_run(stop);
             self.leave_alone(stop);
             self.close();
             self.retry.reset();
@@ -899,12 +899,22 @@ impl Cooling {
         self.hub.publish(&self.id, SystemState { devices: vec![device], ..Default::default() }, readings);
     }
 
+    /// The watchdog has just verified that we are alone, independently of the run.
+    pub fn release(&self) {
+        self.release_with(&Limit::time_only(LAST));
+    }
+
+    pub fn release_for_run(&self, stop: &Stop) {
+        self.release_with(&Limit::new(LAST, stop).cleanup(LAST));
+    }
+
     /// Hands the cooler back through the handle that is open anyway. That is quick, and works even if Windows has nothing left for another
     /// one. Nobody relies on it: every cooler is asked again after that.
-    pub fn release(&self) {
+    fn release_with(&self, limit: &Limit) {
         lock(&self.hub.lights).remove(&self.id);
-        if let Some(dev) = &self.device
-            && let Err(e) = dev.set_mode(DeviceMode::Onboard, &Limit::time_only(LAST))
+        if !limit.is_stopped()
+            && let Some(dev) = &self.device
+            && let Err(e) = dev.set_mode(DeviceMode::Onboard, limit)
         {
             self.hub.log.problem(&format!("{} did not confirm onboard mode {:?} - {e}", self.name, e.fault));
         }

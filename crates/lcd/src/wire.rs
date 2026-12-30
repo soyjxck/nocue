@@ -70,6 +70,9 @@ impl Wire {
 
     /// One output report that begins with these bytes.
     pub fn write(&self, _: &Turn<'_>, begin: &[u8], limit: &Limit) -> DeviceResult<()> {
+        if begin.len() == self.hid.info().output_len {
+            return self.exchange(limit, |limit| self.hid.write(begin, limit));
+        }
         let mut packet = vec![0; self.hid.info().output_len.max(PACKET)];
         packet[..begin.len()].copy_from_slice(begin);
         self.exchange(limit, |limit| self.hid.write(&packet, limit))

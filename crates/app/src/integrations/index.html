@@ -1,0 +1,58 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#10141b">
+  <title>noCUE · Dashboard</title>
+  <link rel="icon" href="/icon.ico">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img alt="" src="/icon.ico" width="36" height="36">noCUE</div>
+    <div id="status" role="status">Connecting…</div>
+    <time id="clock"></time>
+    <button type="button" id="expand">Full screen</button>
+  </header>
+  <aside id="alert" role="alert" hidden></aside>
+  <main>
+    <div class="tools">
+      <select id="layout" aria-label="Dashboard layout">
+        <option value="auto">Follow XENEON EDGE</option>
+        <option value="system">System</option>
+        <option value="cooling">Cooling</option>
+        <option value="performance">Performance</option>
+        <option value="custom">Custom</option>
+      </select>
+      <button type="button" id="units">°C</button>
+      <select id="scene" aria-label="Scene" hidden></select>
+      <button type="button" id="details" aria-expanded="false">Controls and readings</button>
+    </div>
+    <div id="grid" aria-label="Live readings"></div>
+    <div id="more" hidden>
+      <section id="controls" hidden>
+        <h2>Default settings</h2>
+        <p>Active scenes and individual light zones can override these settings.</p>
+        <label>Cooling profile<select id="profile"></select></label>
+        <label>Lights<select id="lights"><option value="true">On</option><option value="false">Off</option></select></label>
+        <label>Effect<select id="effect"></select></label>
+        <label>Brightness<input type="range" id="brightness" min="0" max="100"><output id="level" for="brightness"></output></label>
+      </section>
+      <section><h2>Fans and pumps</h2><div id="channels"></div></section>
+      <section><h2>Devices</h2><div id="devices"></div></section>
+      <section><h2>Sensors</h2><div id="sensors"></div></section>
+    </div>
+  </main>
+  <template id="tile">
+    <article>
+      <h2></h2><select aria-label="Reading" hidden></select>
+      <div class="value"><strong>—</strong><small></small></div>
+      <svg viewBox="0 0 300 65" preserveAspectRatio="none" aria-hidden="true"><polyline /></svg>
+    </article>
+  </template>
+</body>
+</html>

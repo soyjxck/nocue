@@ -55,6 +55,14 @@ This decides whether a PC overheats, so it comes before everything else.
 - **May two connections be open at once?** The rescue uses one of its own while the first may be stuck. If that can confuse the device, say so to the lead before anything else.
 - noCUE must never leave a cooler worse off than it found it.
 
+## Case lighting and power readings
+
+Case layouts belong to the controller. A case section is a lighting zone, never a new motor channel. Preserve the whole-case zone ID unless the user selects individual sections. For the 1000D, include the logo and panel in the selected port's LED budget before allocating pass-through accessories. For the 5000T, the XT and LINK drivers have different frame layouts. Never use an adapter model hint alone to write a port setting.
+
+USB supplies publish `power.out` in watts. Only a valid output reading gets `power.rated` and `load` (output as a percentage of the rated wattage). Keep `power.in.estimated` and `efficiency.estimated` distinct from measured output. The app uses `12v`, `5v` and `3v3` with the suffixes `.voltage`, `.current` and `.power`. An unavailable value must stay absent.
+
+A LINK supply belongs to the hub. Its sensor IDs use its stable item key and the suffixes `-temperature`, `-fan-rpm`, `-rail-N-voltage`, `-rail-N-current` and `-estimated-output`. Rails 1, 2 and 3 correspond to +3.3 V, +5 V and +12 V. Keep optional PSU queries within their own deadline after sampling the motors and coolant. A missing estimate must never erase a hot coolant sample. A PSU tachometer belongs in the sensor list only, outside motor commands and stall detection.
+
 ## Tests
 
 No driver is tried on a real device by whoever writes it. Each crate has a fake device that behaves like the real one, checks every byte it is sent and refuses what the real one

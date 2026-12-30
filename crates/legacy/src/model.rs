@@ -11,7 +11,6 @@ pub(crate) enum Block {
     Ready,
     KeyboardControls(Keyboard),
     MouseButtons,
-    UnknownProfile,
     UnverifiedEffect,
     Receiver,
     UnknownKeys,
@@ -22,6 +21,7 @@ pub(crate) enum Keyboard {
     K55,
     K68,
     Rapid,
+    Mk2,
     Platinum,
 }
 
@@ -111,7 +111,8 @@ const fn mouse(pid: u16, name: &'static str, kind: MouseKind, dpi: Option<(u16, 
 
 use MouseKind::*;
 // KeyboardControls and MouseButtons also require a separate, unambiguous vendor input collection.
-// OpenRGB classifies 1B38 and 1B48 as MK.2. Its dispatch lacks the SE and red variants of two gated layouts.
+// OpenRGB ReadFirmwareInfo selects the ordinary 144-address lighting path for the two
+// red K68s and 1B82. Only the RGB K68 and original Platinum use the special key setup.
 pub(crate) const MODELS: &[Model] = &[
     row(0x1b3b, "MM800 RGB POLARIS", Mat, Ready, false),
     row(0x0a34, "ST100 RGB", Stand, Ready, false),
@@ -120,23 +121,23 @@ pub(crate) const MODELS: &[Model] = &[
     row(0x1b37, "K65 LUX RGB", Full(Compact), Ready, false),
     row(0x1b39, "K65 RGB RAPIDFIRE", Full(Compact), Ready, false),
     row(0x1b4f, "K68 RGB", Full(Standard), KeyboardControls(Keyboard::K68), true),
-    row(0x1b3f, "K68 (red)", Red(Standard), UnknownKeys, false),
-    row(0x1ba5, "K68 (red, SHADOW)", Red(Standard), UnknownKeys, false),
+    row(0x1b3f, "K68 (red)", Red(Standard), Ready, false),
+    row(0x1ba5, "K68 (red, SHADOW)", Red(Standard), Ready, false),
     row(0x1b36, "K70 LUX", Red(Lux), Ready, true),
     row(0x1b33, "K70 LUX RGB", Full(Lux), Ready, true),
     row(0x1b13, "K70 RGB", Limited(Standard), Ready, true),
     // OpenRGB registers the optomechanical model on FFC2. The FF42 collection belongs to Bragi.
     row(0x1bc6, "K70 RGB PRO Optomechanical", Full(Standard), Ready, false),
     row(0x1b38, "K70 RGB RAPIDFIRE", Full(Standard), KeyboardControls(Keyboard::Rapid), true),
-    row(0x1b49, "K70 RGB MK.2", Full(Mk2), UnknownProfile, true),
-    row(0x1b55, "K70 RGB MK.2 LOW PROFILE", Full(Mk2), UnknownProfile, true),
-    row(0x1b6b, "K70 RGB MK.2 SE", Full(Mk2), UnknownProfile, true),
+    row(0x1b49, "K70 RGB MK.2", Full(Mk2), KeyboardControls(Keyboard::Mk2), true),
+    row(0x1b55, "K70 RGB MK.2 LOW PROFILE", Full(Mk2), KeyboardControls(Keyboard::Mk2), true),
+    row(0x1b6b, "K70 RGB MK.2 SE", Full(Mk2), KeyboardControls(Keyboard::Mk2), true),
     row(0x1b11, "K95 RGB", Limited(K95), Ready, true),
     row(0x1b2d, "K95 RGB PLATINUM", Full(Platinum), KeyboardControls(Keyboard::Platinum), true),
-    row(0x1b82, "K95 RGB PLATINUM SE", Full(Platinum), UnknownKeys, false),
+    row(0x1b82, "K95 RGB PLATINUM SE", Full(Standard), Ready, false),
     row(0x1b20, "STRAFE RGB", Full(Strafe), Ready, true),
     row(0x1b44, "STRAFE (red)", Red(Strafe), Ready, false),
-    row(0x1b48, "STRAFE RGB MK.2", Full(Mk2), UnknownProfile, true),
+    row(0x1b48, "STRAFE RGB MK.2", Full(Mk2), KeyboardControls(Keyboard::Mk2), true),
     mouse(0x1b34, "GLAIVE RGB", Glaive, Some((100, 16000))),
     mouse(0x1b74, "GLAIVE RGB PRO", GlaivePro, Some((100, 18000))),
     mouse(0x1b3c, "HARPOON RGB", Generic, None),

@@ -7,6 +7,7 @@
 
 mod alarms;
 mod end;
+mod firmware;
 mod groups;
 mod many;
 mod pages;
@@ -71,16 +72,16 @@ impl Scene {
 }
 
 /// A folder for the files of one test, gone again when it ends.
-struct Folder(PathBuf);
+pub(crate) struct Folder(PathBuf);
 
 impl Folder {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("noCUE.Tests.{name}.{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder for the test");
         Self(folder)
     }
 
-    fn write(&self, name: &str, content: &[u8]) -> PathBuf {
+    pub(crate) fn write(&self, name: &str, content: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, content).expect("a file for the test");
         path

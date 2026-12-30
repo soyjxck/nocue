@@ -247,8 +247,8 @@ impl Model {
         self.settings.iter().find_map(|setting| if let Setting::Brightness(level) = setting { Some(*level) } else { None })
     }
 
-    /// Whether noCUE shows its lights and listens to its keys. A keyboard behind a receiver is only asked for its battery: each colour there would
-    /// be written to its memory.
+    /// Whether noCUE shows its lights and listens to its keys. A keyboard behind a receiver can have individual settings but each
+    /// colour frame would be written to its memory.
     pub fn shines(&self, is_by_cable: bool) -> bool {
         self.waits_for.is_none() && (is_by_cable || self.keyboard().is_none())
     }

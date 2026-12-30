@@ -132,6 +132,7 @@ pub(crate) struct Hub {
     /// For the settings.
     pub changed: Mutex<Vec<Changed>>,
     pub flash: Mutex<Option<(String, Duration)>>,
+    pub stream: Mutex<crate::lighting::Stream>,
     pub blocked: AtomicBool,
     /// Somebody else changes the duties, so perhaps iCUE is there and nobody has noticed.
     pub is_suspicious: AtomicBool,
@@ -165,6 +166,7 @@ impl Hub {
             strangers: Default::default(),
             changed: Default::default(),
             flash: Default::default(),
+            stream: Default::default(),
             blocked: AtomicBool::new(false),
             is_suspicious: AtomicBool::new(false),
             refreshing: Default::default(),

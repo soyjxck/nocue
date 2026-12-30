@@ -352,6 +352,7 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
         Kind::Legacy => {
             legacy = nocue_legacy::LegacyFamily::new(hid);
             scan(&legacy);
+            discover(&l, &legacy, &opts, Role::Meter, &mut devices, None);
             discover(&l, &legacy, &opts, Role::Keys, &mut devices, None);
         }
         Kind::Peripheral => {
@@ -398,7 +399,7 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
         if model.dongle() {
             assert!(devices.iter().any(|r| !r.device().identity().id.starts_with("receiver:")), "receiver missing peripheral {model:?}");
         }
-        if model.pid == 0x2b2e {
+        if matches!(model.pid, 0x2b2e | 0x1b4b | 0x1b51) || model.sabre_v2() {
             assert!(devices.iter().all(|r| matches!(r, Role::Meter(_))));
         }
     }

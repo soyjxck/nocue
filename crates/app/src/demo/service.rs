@@ -32,6 +32,8 @@ const ABSENT: &str = "The noCUE service is unavailable. Check that it is running
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
     Normal,
+    FirmwareMouse,
+    FirmwarePaused,
     SmallCooler,
     IcueRunning,
     TooHot,
@@ -226,9 +228,16 @@ impl ServiceClient for DemoService {
                 inside.media.retain(|(item, _)| item.id != id);
                 Response::Done
             }
-            Request::Identify { .. } | Request::CloseIcue | Request::Hands(_) => Response::Done,
+            Request::PauseFirmware(_) | Request::ResumeFirmware(_) | Request::ClearFirmwarePause(_) => {
+                Response::Error("Firmware updates are off in the demo.".into())
+            }
+            Request::StreamZone { .. } | Request::Identify { .. } | Request::CloseIcue | Request::Hands(_) => Response::Done,
             Request::SetCooling(cooling) => {
                 config.cooling = cooling;
+                inside.store(config)
+            }
+            Request::Adjust(change) => {
+                change.apply(&mut config);
                 inside.store(config)
             }
             Request::SetLighting(lighting) => {

@@ -31,6 +31,8 @@ fn captured_rmi_sample_and_page_order() {
         ("fan.rpm", 968.0),
         ("voltage.in", 230.0),
         ("power.out", 140.0),
+        ("power.rated", 1000.0),
+        ("load", 14.0),
         ("12v.voltage", 11.984375),
         ("12v.current", 10.75),
         ("12v.power", 124.0),
@@ -46,6 +48,8 @@ fn captured_rmi_sample_and_page_order() {
     assert_eq!(find(&readings, "current.in"), None);
     assert_eq!(find(&readings, "power.in.estimated"), Some(159.0));
     assert_eq!(find(&readings, "efficiency.estimated"), Some(88.0));
+    assert!(readings.iter().any(|m| m.id == "load" && m.kind == SensorKind::Load));
+    assert!(readings.iter().any(|m| m.id == "power.rated" && m.kind == SensorKind::Power));
     assert!(readings.iter().any(|m| m.kind == SensorKind::Current));
     let mut expected = vec![[0xfe, 3, 0], [3, 0x88, 0], [3, 0x89, 0], [3, 0x8d, 0], [3, 0x8e, 0], [3, 0x90, 0], [3, 0xee, 0]];
     for page in 0..=2 {
@@ -74,10 +78,46 @@ fn all_fifteen_hid_models_and_only_their_own_curves() {
         assert!(!dev.identity().is_tested);
         let values = dev.read(&limit()).unwrap();
         assert_eq!(find(&values, "power.out"), Some(140.0));
+        assert_eq!(find(&values, "power.rated"), Some(model.watts));
+        assert_eq!(find(&values, "load"), Some(14_000.0 / model.watts));
         let expected = !matches!(model.pid, 0x1c03 | 0x1c04 | 0x1c09 | 0x1c1f);
         for id in ["power.in.estimated", "efficiency.estimated"] {
             assert_eq!(find(&values, id).is_some(), expected);
         }
+    }
+}
+
+#[test]
+fn load_needs_only_valid_output_and_preserves_peaks_above_the_rating() {
+    let rig = Rig::new(0x1c03); // HX550i, no efficiency curve.
+    let dev = rig.open().unwrap();
+    for (watts, load) in [(0_u16, Some(0.0)), (550, Some(100.0)), (660, Some(120.0)), (825, Some(150.0)), (826, None)] {
+        rig.shared.intercept(move |_, command, r| match command {
+            [3, 0x88, 0] => r[2] = 0,
+            [3, 0xee, 0] => r[3..5].copy_from_slice(&watts.to_le_bytes()),
+            _ => {}
+        });
+        let readings = dev.read(&limit()).unwrap();
+        assert_eq!(find(&readings, "voltage.in"), None);
+        assert_eq!(find(&readings, "power.in.estimated"), None);
+        assert_eq!(find(&readings, "load"), load);
+        assert_eq!(find(&readings, "power.rated"), load.map(|_| 550.0));
+    }
+}
+
+#[test]
+fn missing_total_never_falls_back_to_the_sum_of_the_rails() {
+    let rig = Rig::new(0x1c0d);
+    let dev = rig.open().unwrap();
+    rig.shared.intercept(|_, command, r| {
+        if command == [3, 0xee, 0] {
+            r[2] = 0;
+        }
+    });
+    let readings = dev.read(&limit()).unwrap();
+    assert_eq!(find(&readings, "12v.power"), Some(124.0));
+    for id in ["power.out", "power.rated", "load", "power.in.estimated", "efficiency.estimated"] {
+        assert_eq!(find(&readings, id), None);
     }
 }
 
@@ -98,15 +138,18 @@ fn hxi_curve_matches_liquidctl_and_never_invents_missing_inputs() {
 }
 
 #[test]
-fn ignores_dongle_non_control_interfaces_and_other_vendors() {
+fn ignores_axi_dongle_unverified_axi_models_non_control_interfaces_and_other_vendors() {
     let rig = Rig::new(0x1c0d);
     let mut infos = rig.hid.infos.lock().unwrap();
     let mut other = infos[0].clone();
     other.serial = None;
     other.product_id = 0x1c06;
     infos.push(other.clone());
-    other.product_id = 0x1c00;
-    infos.push(other.clone());
+    for pid in [0x1c00, 0x1c02, 0x1c11] {
+        assert!(!rig.family.products().contains(&pid));
+        other.product_id = pid;
+        infos.push(other.clone());
+    }
     other.product_id = 0x1c03;
     other.interface = Some(1);
     infos.push(other.clone());
@@ -160,7 +203,7 @@ fn missing_and_absurd_readings_are_independent_and_zero_rpm_is_real() {
         _ => {}
     });
     let values = dev.read(&limit()).unwrap();
-    for id in ["power.out", "temperature.vrm", "power.in.estimated", "efficiency.estimated", "5v.current"] {
+    for id in ["power.out", "power.rated", "load", "temperature.vrm", "power.in.estimated", "efficiency.estimated", "5v.current"] {
         assert_eq!(find(&values, id), None);
     }
     assert_eq!(find(&values, "current.in"), Some(1.0));

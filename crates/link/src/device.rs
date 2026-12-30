@@ -86,7 +86,8 @@ impl CoolingDevice for Hub {
         let mut call = self.wire.call(limit);
         self.chain.verify(&call.discover(File::DEVICES)?)?;
         let stale = last.take().is_none_or(|t| t.elapsed() > Duration::from_secs(2));
-        let result = self.chain.sample(&mut call, stale)?;
+        let mut result = self.chain.sample(&mut call, stale)?;
+        self.chain.read_supply(&self.wire, limit, &mut result);
         *last = Some(Instant::now());
         Ok(result)
     }

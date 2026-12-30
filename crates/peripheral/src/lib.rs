@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Corsair mice, keyboards and mouse mats that speak Bragi, by cable or through a receiver.
+//! Corsair mice, keyboards and mouse mats by cable or through a receiver. The SABRE V2 meter uses a separate protocol.
 //!
 //! One family for everything that they do: their lights, their keys and their battery are opened one by one, but share one connection (`unit`).
 //! What a model has is in the tables `mice` and `keyboards`. Whoever hangs on a receiver is only found while the receiver itself is open, as a
@@ -11,11 +11,14 @@
 mod board;
 mod ear;
 mod face;
+mod firmware;
 mod keyboards;
 mod keys;
 mod mice;
 mod model;
 mod receiver;
+mod sabre;
+mod scuf;
 mod settings;
 mod share;
 mod unit;
@@ -42,6 +45,8 @@ use nocue_core::{
     state::DeviceKind,
 };
 use nocue_hid::SharedMutex;
+
+pub use scuf::{SCUF_PRODUCTS, SCUF_VENDOR, ScufFamily};
 
 use crate::{
     model::{Model, Speech, all, by_product},
@@ -98,9 +103,11 @@ const MAX_SETTINGS: usize = 4096;
 /// Register it for lights, for keys and as a meter.
 pub struct PeripheralFamily {
     hid: Arc<dyn HidSystem>,
+    firmware: Option<Arc<firmware::Gate>>,
     pace: Pace,
     units: Places<Unit>,
     receivers: Places<Receiver>,
+    sabres: Places<sabre::Meter>,
     /// When a kept setting was last put back without the user having touched it, by the ids of the device and the setting.
     restored: Mutex<HashMap<(String, String), Vec<Instant>>>,
 }
@@ -136,6 +143,7 @@ enum What {
     Cable { info: HidInfo, events: Option<HidInfo>, model: &'static Model },
     Radio { receiver: Arc<Receiver>, number: u8, model: &'static Model },
     Receiver { info: HidInfo, events: Option<HidInfo>, dongle: &'static Dongle },
+    Sabre { info: HidInfo, model: &'static sabre::Model },
 }
 
 impl What {
@@ -143,7 +151,7 @@ impl What {
         match self {
             Self::Cable { model, .. } => role.fits(model, true),
             Self::Radio { model, .. } => role.fits(model, false),
-            Self::Receiver { .. } => false,
+            Self::Receiver { .. } | Self::Sabre { .. } => false,
         }
     }
 
@@ -158,16 +166,36 @@ impl PeripheralFamily {
     }
 
     fn with_pace(hid: Arc<dyn HidSystem>, pace: Pace) -> Self {
-        Self { hid, pace, units: Places(Mutex::default()), receivers: Places(Mutex::default()), restored: Mutex::default() }
+        Self {
+            hid,
+            firmware: None,
+            pace,
+            units: Places(Mutex::default()),
+            receivers: Places(Mutex::default()),
+            sabres: Places(Mutex::default()),
+            restored: Mutex::default(),
+        }
     }
 
     /// Everything that is there now, always in the same order. Sends nothing.
     fn scan(&self) -> DeviceResult<Vec<Spot>> {
         let mut all = self.hid.enumerate(CORSAIR)?;
-        all.retain(|info| info.vendor_id == CORSAIR && info.usage_page == BRAGI);
+        all.retain(|info| info.vendor_id == CORSAIR);
+        let mut spots = Vec::new();
+        for info in all.iter().filter(|info| sabre::is_command_port(info)) {
+            let Some(model) = sabre::model(info.product_id) else { continue };
+            if all.iter().any(|other| other.path != info.path && is_same(info, other) && sabre::is_command_port(other)) {
+                continue;
+            }
+            let key = sensible(info.serial.as_deref()).unwrap_or_else(|| info.place());
+            let id = format!("sabre:{:04X}-{key}", info.product_id);
+            let found = Found { id, name: model.name.into(), is_tested: false, parent: None };
+            let what = What::Sabre { info: info.clone(), model };
+            spots.push(Spot { found, origin: info.path.clone(), place: place(info), what });
+        }
+        all.retain(|info| info.usage_page == BRAGI);
         all.sort_by(|a, b| a.path.cmp(&b.path));
         let of = |usage: u16| all.iter().filter(move |info| info.usage == usage);
-        let mut spots = Vec::new();
         for info in of(QUESTIONS) {
             // If a device has this collection twice, the first one counts.
             if of(QUESTIONS).any(|other| is_same(info, other) && other.interface < info.interface) {
@@ -236,6 +264,9 @@ impl PeripheralFamily {
         for receiver in self.receivers.all().iter().filter(|receiver| !is_there(&receiver.origin)) {
             receiver.end();
         }
+        for meter in self.sabres.all().iter().filter(|meter| !is_there(meter.origin())) {
+            meter.close();
+        }
     }
 
     fn open_job(&self, role: Role, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<Share>>> {
@@ -261,6 +292,9 @@ impl PeripheralFamily {
         if is_new || share.has_options() {
             self.restore(&unit, options, limit)?;
         }
+        if let Some(gate) = &self.firmware {
+            gate.remember(&unit)?;
+        }
         Ok(Some(Arc::new(share)))
     }
 
@@ -275,6 +309,10 @@ impl PeripheralFamily {
                     Speech::Session { number, .. } => Wrapping::Session { target: 0, session: number },
                 };
                 let wire = Wire::new(hid.open(&info)?, wrapping, own_mutex())?;
+                if self.firmware.is_some() && nocue_core::firmware::model(info.product_id).is_some() {
+                    // Never restore settings or enter software mode on an unknown runtime.
+                    wire.call(limit).mode()?;
+                }
                 Unit::open(Parts { id, origin, model, link: Link::Cable { events }, wire, hid, pace }, limit)?
             }
             What::Radio { receiver, number, model } => {
@@ -286,7 +324,7 @@ impl PeripheralFamily {
                 }
                 unit
             }
-            What::Receiver { .. } => return Ok(None),
+            What::Receiver { .. } | What::Sabre { .. } => return Ok(None),
         };
         Ok(unit.join().then_some(unit))
     }
@@ -348,9 +386,23 @@ impl PeripheralFamily {
     }
 
     fn products_of(role: Role) -> Vec<u16> {
-        // One that waits for something does not count, although its battery is shown.
-        let is_ready = |model: &&Model| model.waits_for.is_none() && role.fits(model, true);
-        all().filter(is_ready).flat_map(|model| model.products).copied().collect()
+        all().filter(|model| role.fits(model, true)).flat_map(|model| model.products).copied().collect()
+    }
+
+    fn open_sabre(&self, id: &str, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
+        let place = self.sabres.of(id);
+        let mut held = lock_within(&place, limit)?;
+        let Some(spot) = self.scan()?.into_iter().find(|spot| spot.found.id == id) else { return Ok(None) };
+        let What::Sabre { info, model } = spot.what else { return Ok(None) };
+        if let Some(old) = held.upgrade() {
+            if old.is_open() && old.origin() == info.path {
+                return Ok(Some(old));
+            }
+            old.close();
+        }
+        let meter = Arc::new(sabre::Meter::new(spot.found, self.hid.open(&info)?, model));
+        *held = Arc::downgrade(&meter);
+        Ok(Some(meter))
     }
 }
 
@@ -398,16 +450,19 @@ impl Family<dyn MeterDevice> for PeripheralFamily {
 
     fn products(&self) -> Vec<u16> {
         let receivers = DONGLES.iter().flat_map(|dongle| dongle.products).copied();
-        Self::products_of(Role::Meter).into_iter().chain(receivers).collect()
+        Self::products_of(Role::Meter).into_iter().chain(receivers).chain(sabre::MODELS.iter().map(|model| model.product)).collect()
     }
 
     fn find(&self) -> DeviceResult<Vec<Found>> {
-        self.find_all(|what| matches!(what, What::Receiver { .. }) || what.fits(Role::Meter))
+        self.find_all(|what| matches!(what, What::Receiver { .. } | What::Sabre { .. }) || what.fits(Role::Meter))
     }
 
     fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
         if id.starts_with("receiver:") {
             return Ok(self.open_receiver(id, options, limit)?.map(|receiver| receiver as Arc<dyn MeterDevice>));
+        }
+        if id.starts_with("sabre:") {
+            return self.open_sabre(id, limit);
         }
         Ok(self.open_job(Role::Meter, id, options, limit)?.map(|share| share as Arc<dyn MeterDevice>))
     }

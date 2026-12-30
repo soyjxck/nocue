@@ -6,7 +6,7 @@
   #define Licenses "..\artifacts\package\licenses.txt"
 #endif
 #ifndef ProductVersion
-  #define ProductVersion "0.2.1"
+  #define ProductVersion "0.2.2"
 #endif
 #define PawnHash "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
 #define ServiceHash GetSHA256OfFile(Stage + "\nocue-service.exe")
@@ -15,6 +15,8 @@
 AppId={{2581D9D9-62EF-4A8E-A8C0-4BC33A3A079E}
 AppName=noCUE
 AppVersion={#ProductVersion}
+VersionInfoVersion={#ProductVersion}
+VersionInfoProductVersion={#ProductVersion}
 AppPublisher=noCUE contributors
 DefaultDirName={commonpf64}\noCUE
 UsePreviousAppDir=no
@@ -136,7 +138,11 @@ end;
 function Stage(Source, Name, Hash: String): String;
 begin
   Result := ExpandConstant('{app}\') + Name;
+#if Ver >= EncodeVer(6, 4, 0)
+  if CopyFile(ExpandConstant('{tmp}\') + Source, Result, False) then
+#else
   if FileCopy(ExpandConstant('{tmp}\') + Source, Result, False) then
+#endif
     if CompareText(GetSHA256OfFile(Result), Hash) = 0 then
       Exit;
   DeleteFile(Result);

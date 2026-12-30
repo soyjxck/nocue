@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use nocue_core::{device::Fault, limit::Stop, option::OptionValue};
+use std::{sync::Mutex, time::Duration};
+
+fn limit() -> Limit {
+    Limit::time_only(Duration::from_secs(2))
+}
+
+#[derive(Default)]
+struct Board {
+    sent: Vec<Vec<u8>>,
+    wrong: Option<(usize, usize, u8)>,
+    size: Option<usize>,
+    stop: Option<Stop>,
+    closes: usize,
+}
+
+struct System(Vec<UsbInfo>, Arc<Mutex<Board>>);
+struct Port(u16, Arc<Mutex<Board>>);
+
+impl UsbSystem for System {
+    fn enumerate(&self) -> DeviceResult<Vec<UsbInfo>> {
+        Ok(self.0.clone())
+    }
+    fn open(&self, info: &UsbInfo, limit: &Limit) -> DeviceResult<Box<dyn UsbConnection>> {
+        limit.check()?;
+        assert!(self.0.contains(info));
+        Ok(Box::new(Port(info.product_id, self.1.clone())))
+    }
+}
+
+impl UsbConnection for Port {
+    fn exchange(&self, request: &[u8], reply: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
+        limit.check()?;
+        let mut board = self.1.lock().unwrap();
+        board.sent.push(request.to_vec());
+        let n = match (self.0, request) {
+            (0x0c02 | 0x0c03 | 0x0c07..=0x0c0a, [0x20, padding @ ..]) => {
+                assert_eq!(padding, vec![0; if self.0 < 0x0c08 { 31 } else { 0 }]);
+                reply[..2].copy_from_slice(&1100u16.to_be_bytes());
+                reply[8..11].copy_from_slice(&[8, 0, 33]);
+                reply[14] = 6;
+                reply[23..27].copy_from_slice(&[1, 2, 3, 4]);
+                32
+            }
+            (0x0c12 | 0x0c13 | 0x0c15, _) => {
+                let data = match request {
+                    [0xaa] => vec![1, 2, 3, 4],
+                    [0xa9] => vec![33, 6, 0],
+                    [0x41, fan @ 0..=2] => vec![*fan, 4, 76 + fan],
+                    [0x31] => vec![8, 0],
+                    _ => panic!("forbidden PRO operation"),
+                };
+                reply[..3].copy_from_slice(&[request[0], 0x12, 0x34]);
+                reply[3..3 + data.len()].copy_from_slice(&data);
+                3 + data.len()
+            }
+            _ => panic!("forbidden 690LC operation"),
+        };
+        if let Some((index, at, byte)) = board.wrong
+            && index == board.sent.len()
+        {
+            reply[at] = byte;
+        }
+        if let Some(stop) = &board.stop {
+            stop.request();
+        }
+        Ok(board.size.unwrap_or(n))
+    }
+    fn close(&self) {
+        self.1.lock().unwrap().closes += 1;
+    }
+}
+
+fn rig(pids: &[u16]) -> (AsetekFamily, Arc<Mutex<Board>>) {
+    let infos =
+        pids.iter().map(|&product_id| UsbInfo { product_id, path: "private".into(), place: format!("{product_id:04X}@abcd") }).collect();
+    let board = Arc::new(Mutex::new(Board::default()));
+    (AsetekFamily::new(Arc::new(System(infos, board.clone()))), board)
+}
+
+fn open(family: &AsetekFamily) -> DeviceResult<Arc<dyn MeterDevice>> {
+    let found = family.find()?.remove(0);
+    let options = Options::from([("pump".into(), OptionValue::Number(60))]);
+    family.open(&found.id, &options, &limit()).map(Option::unwrap)
+}
+
+#[test]
+fn nine_models_report_their_own_channels_without_taking_control() {
+    let pids = [0x0c02, 0x0c03, 0x0c07, 0x0c08, 0x0c09, 0x0c0a, 0x0c12, 0x0c13, 0x0c15];
+    for pid in pids {
+        let (family, board) = rig(&[pid, 0x0c04, 0x0c16, 0x1c00]);
+        assert_eq!(family.products(), pids);
+        let found = family.find().unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].is_tested);
+        assert!(board.lock().unwrap().sent.is_empty());
+        let dev = open(&family).unwrap();
+        assert_eq!(dev.kind(), Some(DeviceKind::Accessory));
+        assert_eq!(dev.identity().firmware.as_deref(), Some("1.2.3.4"));
+        assert!(dev.options().is_empty());
+        let readings = dev.read(&limit()).unwrap();
+        let fans = match pid {
+            0x0c12 => 3,
+            0x0c13 | 0x0c15 => 2,
+            _ => 1,
+        };
+        assert_eq!(readings.len(), 2 + fans);
+        assert_eq!(readings[0].value, 33.6);
+        for (i, reading) in readings.iter().enumerate().skip(1).take(fans) {
+            assert_eq!(reading.id, format!("fan{i}.rpm"));
+            assert_eq!(reading.value, 1099.0 + i as f64);
+        }
+        assert_eq!(readings.last().unwrap().value, 2048.0);
+        dev.close();
+        assert!(dev.read(&limit()).unwrap_err().is_lost());
+        drop(dev);
+        let board = board.lock().unwrap();
+        assert_eq!(board.closes, 1);
+        assert_eq!(board.sent.len(), if fans == 1 { 2 } else { 3 + fans });
+    }
+    assert!(rig(&[0x0c09, 0x0c09]).0.find().unwrap().is_empty());
+}
+
+#[test]
+fn reject_wrong_lengths_headers_channels_and_bad_sensor_values() {
+    for (pid, at, wrong) in [
+        (0x0c12, 2, (0, 0x41)),
+        (0x0c13, 2, (1, 0)),
+        (0x0c15, 2, (2, 0)),
+        (0x0c12, 3, (3, 1)),
+        (0x0c09, 2, (14, 10)),
+        (0x0c0a, 2, (10, 255)),
+        (0x0c07, 2, (23, 2)),
+    ] {
+        let (family, board) = rig(&[pid]);
+        board.lock().unwrap().wrong = Some((at, wrong.0, wrong.1));
+        assert_eq!(open(&family).unwrap().read(&limit()).unwrap_err().fault, Fault::BadReply);
+    }
+    for pid in [0x0c08, 0x0c15] {
+        for n in [0, 4, 8, 31, 65] {
+            let (family, board) = rig(&[pid]);
+            board.lock().unwrap().size = Some(n);
+            assert_eq!(open(&family).err().unwrap().fault, Fault::BadReply);
+            assert_eq!(board.lock().unwrap().closes, 1);
+        }
+    }
+    let (family, board) = rig(&[0x0c09]);
+    board.lock().unwrap().wrong = Some((2, 8, 0xff));
+    let list = open(&family).unwrap().read(&limit()).unwrap();
+    assert_eq!(list.len(), 2);
+}
+
+#[test]
+fn a_stop_during_a_sample_ends_traffic() {
+    let (family, board) = rig(&[0x0c12]);
+    let dev = open(&family).unwrap();
+    let stop = Stop::new();
+    board.lock().unwrap().stop = Some(stop.clone());
+    assert_eq!(dev.read(&Limit::new(Duration::from_secs(1), &stop)).unwrap_err().fault, Fault::Stopped);
+    assert_eq!(board.lock().unwrap().sent.len(), 2);
+}

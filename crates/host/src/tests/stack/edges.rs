@@ -392,6 +392,32 @@ fn a_cooler_that_answers_without_a_single_value_is_not_silent() {
     assert!(s.has_alert("pump-silent") && !s.has_alert("pump-stopped") && s.is_left());
 }
 
+/// The driver accepts a setup command, then stalls until iCUE owns the controller.
+/// Returning from that command must not start a fresh sequence of mode commands.
+#[test]
+fn a_stalled_setup_stays_silent_after_the_supervisor_yields_to_icue() {
+    let mut s = Stack::new();
+    let gate = Gate::new();
+    let hold = gate.clone();
+    *lock(&s.wire.hid.filter) = Some(Arc::new(move |h, q, _| {
+        if !h.is_foreign() && q[2] == 13 {
+            hold.pass();
+        }
+    }));
+    s.start();
+    assert!(gate.inside.wait(SECOND * 2));
+    let run = s.host.active().unwrap();
+    let icue = s.icue();
+    let before = s.sent();
+    let handoff = poll(&s);
+    let cancelled = run.stop.wait(SECOND * 2);
+    gate.open.request();
+    assert!(cancelled && handoff.join().is_ok());
+    assert_eq!(s.sent(), before, "the old setup must not query or change iCUE's mode");
+    assert!(s.is_left());
+    icue.ends();
+}
+
 /// It took the cooler a moment before noCUE noticed that it is there.
 #[test]
 fn an_icue_that_has_the_cooler_already_does_not_lose_it() {

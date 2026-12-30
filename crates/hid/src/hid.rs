@@ -52,6 +52,37 @@ impl HidSystem for WindowsHid {
         Ok(found)
     }
 
+    fn enumerate_fresh(&self, vendor_id: u16) -> DeviceResult<Vec<HidInfo>> {
+        // A USB reset need not leave the path absent for an entire polling interval.
+        let found = native::paths()?.into_iter().filter_map(|path| inspect(&path, vendor_id)).collect();
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner).1.clear();
+        Ok(found)
+    }
+
+    fn open_verified(&self, device: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
+        let connection = Connection::open(device.clone())?;
+        let matches = {
+            let file = connection.file.lock().unwrap_or_else(PoisonError::into_inner);
+            file.as_ref().is_some_and(|file| {
+                let Some((vid, pid, _)) = native::attributes(file) else { return false };
+                let (caps, serial) = native::details(file);
+                vid == device.vendor_id
+                    && pid == device.product_id
+                    && serial.is_some()
+                    && serial == device.serial
+                    && caps.UsagePage == device.usage_page
+                    && caps.Usage == device.usage
+                    && usize::from(caps.InputReportByteLength) == device.input_len
+                    && usize::from(caps.OutputReportByteLength) == device.output_len
+                    && usize::from(caps.FeatureReportByteLength) == device.feature_len
+            })
+        };
+        if !matches {
+            return Err(DeviceError::lost("The USB device changed. Check the connection and try again."));
+        }
+        Ok(Box::new(connection))
+    }
+
     fn open(&self, device: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
         Ok(Box::new(Connection::open(device.clone())?))
     }
@@ -91,7 +122,7 @@ fn inspect(path: &str, vendor_id: u16) -> Option<HidInfo> {
     let metadata = options().access_mode(0).open(path).ok();
     let attributes = metadata.as_ref().and_then(native::attributes);
     let (vid, product_id) = match attributes {
-        Some(pair) => pair,
+        Some((vendor, product, _)) => (vendor, product),
         None => (vendor?, hex(path, "&pid_", 4)?),
     };
     if vid != vendor_id {
@@ -152,6 +183,12 @@ impl Connection {
 }
 
 impl HidConnection for Connection {
+    fn usb_version(&self) -> Option<u16> {
+        let file = self.file.lock().ok()?.clone()?;
+        let (vid, pid, version) = native::attributes(&file)?;
+        (vid == self.info.vendor_id && pid == self.info.product_id && version != 0).then_some(version)
+    }
+
     fn info(&self) -> &HidInfo {
         &self.info
     }

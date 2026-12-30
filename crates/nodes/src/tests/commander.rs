@@ -135,6 +135,64 @@ fn all_six_fans_four_probes_and_a_signed_temperature() {
 }
 
 #[test]
+fn every_combination_of_empty_dc_and_pwm_ports_keeps_pump_protection_and_readback() {
+    for pid in [0x0c10, 0x1d00] {
+        for mut code in 0..3u16.pow(6) {
+            // Enumerate all 729 six-port maps. Give the last occupied port the pump
+            // role, so a gap in the wiring can never move its protection to another fan.
+            let map: [u8; 6] = std::array::from_fn(|_| {
+                let kind = (code % 3) as u8;
+                code /= 3;
+                kind
+            });
+            let rig = Rig::new(pid);
+            *rig.hid.controller.fans.lock().unwrap() = map;
+            let mut options = Options::from([("exitDuty".into(), OptionValue::Number(65))]);
+            let mut requested = Duties::new();
+            let mut after = [30; 6];
+            let mut running = after;
+            let pump = map.iter().rposition(|&kind| kind != 0);
+            for (slot, kind) in map.into_iter().enumerate() {
+                if kind == 0 {
+                    continue;
+                }
+                let port = slot as u8 + 1;
+                let is_pump = Some(slot) == pump;
+                let role = if is_pump { "pump" } else { "fan" };
+                options.insert(format!("fan{port}.kind"), OptionValue::Choice(role.into()));
+                running[slot] = if is_pump { 50 } else { port * 7 };
+                after[slot] = if is_pump { 100 } else { 65 };
+                requested.insert(port, running[slot]);
+            }
+            let dev = rig.cooler(&options);
+            assert_eq!(rig.held(), map.map(|kind| if kind == 0 { 30 } else { 100 }));
+            if let Some(slot) = pump {
+                let mut invalid = requested.clone();
+                invalid.insert(slot as u8 + 1, 49);
+                rig.first().clear();
+                assert_eq!(dev.set_duties(&invalid, &limit()).unwrap_err().fault, Fault::NotAllowed);
+                assert!(rig.first().sent().is_empty());
+            }
+            assert_eq!(dev.set_duties(&requested, &limit()).unwrap(), requested);
+            assert_eq!(rig.held(), running, "{pid:04x} {map:?}");
+            let sample = dev.read(&limit()).unwrap();
+            assert!(sample.broken.is_none());
+            assert_eq!(sample.channels.len(), requested.len());
+            for (channel, (&port, &duty)) in sample.channels.iter().zip(&requested) {
+                let slot = usize::from(port - 1);
+                assert_eq!(channel.index, port);
+                assert_eq!(channel.rpm, Some([940, 939, 987, 0, 1570, 4000][slot]));
+                assert_eq!(channel.duty, (map[slot] == 2).then_some(duty));
+            }
+            dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+            assert_eq!(dev.mode(&limit()).unwrap(), DeviceMode::Onboard);
+            assert_eq!(rig.held(), after, "{pid:04x} {map:?}");
+            dev.close();
+        }
+    }
+}
+
+#[test]
 fn disconnected_ports_keep_their_numbers_and_invalid_requests_send_nothing() {
     let rig = Rig::new(0x0c10);
     *rig.hid.controller.fans.lock().unwrap() = [0, 1, 0, 0, 0, 2];

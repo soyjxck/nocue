@@ -3,7 +3,11 @@ use super::*;
 use nocue_core::key::{KeyChange, KeyEvent, Press};
 use std::{collections::BTreeSet, time::Instant};
 
-const CONTROLS: &[u16] = &[0x1b3d, 0x1b4f, 0x1b38, 0x1b2d, 0x1b34, 0x1b74, 0x1b75, 0x1b5d, 0x1b2e, 0x1b5a, 0x1b5c, 0x1b1e, 0x1b3e, 0x1b8b];
+const MK2: &[u16] = &[0x1b49, 0x1b55, 0x1b6b, 0x1b48];
+const CONTROLS: &[u16] = &[
+    0x1b3d, 0x1b4f, 0x1b38, 0x1b49, 0x1b55, 0x1b6b, 0x1b2d, 0x1b48, 0x1b34, 0x1b74, 0x1b75, 0x1b5d, 0x1b2e, 0x1b5a, 0x1b5c, 0x1b1e, 0x1b3e,
+    0x1b8b,
+];
 
 struct Buttons;
 impl Firmware for Buttons {
@@ -140,7 +144,7 @@ fn products_and_discovery_require_the_right_companion() {
     let lights = Family::<dyn LightingDevice>::products(&family);
     let buttons = Family::<dyn KeyDevice>::products(&family);
     assert_eq!(buttons, CONTROLS);
-    assert_eq!(lights.len(), CONTROLS.len() + 12);
+    assert_eq!(lights.len(), CONTROLS.len() + 15);
     for m in MODELS {
         let rig = Rig::new(m.pid);
         assert_eq!(Family::<dyn LightingDevice>::find(&rig.family).unwrap().len(), usize::from(lights.contains(&m.pid)));
@@ -202,6 +206,7 @@ fn each_model_shares_one_pair_of_handles_and_restores_every_button() {
             0x1b3d | 0x1b2d => 120,
             0x1b38 => 112,
             0x1b4f => 113,
+            _ if MK2.contains(&pid) => 114,
             0x1b34 | 0x1b75 => 6,
             0x1b74 | 0x1b5d => 7,
             0x1b2e | 0x1b5a => 8,
@@ -212,7 +217,7 @@ fn each_model_shares_one_pair_of_handles_and_restores_every_button() {
         for (address, mode) in assignments {
             let expected = match (pid, address) {
                 (0x1b1e | 0x1b3e | 0x1b8b, 9..=20) | (0x1b2e | 0x1b5a | 0x1b5c, 8) => 0x40,
-                (_, 71) => 0xc1,
+                (_, 71) if !MK2.contains(&pid) => 0xc1,
                 _ => 0xc0,
             };
             assert_eq!(mode, expected);
@@ -326,11 +331,12 @@ fn the_driver_handles_dpi_and_sniper_even_when_no_app_is_listening() {
 
 #[test]
 fn brightness_lock_and_profile_are_local_and_typing_is_never_reported() {
-    for &(pid, step) in &[(0x1b3d, 20), (0x1b4f, 33), (0x1b38, 33), (0x1b2d, 20)] {
+    for (pid, step) in [(0x1b3d, 20), (0x1b4f, 33), (0x1b38, 33), (0x1b2d, 20)].into_iter().chain(MK2.iter().map(|&pid| (pid, 33))) {
         let rig = Rig::new(pid);
         let light = rig.light();
         let keys = rig.keys();
-        let brightness = if pid == 0x1b2d { "brightness1" } else { "brightness" };
+        let profiles = pid == 0x1b2d || MK2.contains(&pid);
+        let brightness = if profiles { "brightness1" } else { "brightness" };
         assert!(keys.keys().iter().all(|key| key.usual.is_none()));
         assert!(keys.take_keys(&BTreeSet::from(["a".into()]), &limit()).is_err());
         paint(&*light);
@@ -343,7 +349,7 @@ fn brightness_lock_and_profile_are_local_and_typing_is_never_reported() {
         rig.press(&[71]);
         rig.press(&[]);
         soon(|| val(&*light, brightness) == OptionValue::Number(step));
-        if pid == 0x1b2d {
+        if profiles {
             rig.press(&[70]);
             rig.press(&[]);
             soon(|| val(&*light, "profile") == OptionValue::Number(2));
@@ -360,7 +366,7 @@ fn brightness_lock_and_profile_are_local_and_typing_is_never_reported() {
         assert_eq!(lock(&rig.device.firmware).assignments[&130], 0x40);
         rig.press(&[4, 130]);
         rig.press(&[]);
-        if matches!(pid, 0x1b38 | 0x1b2d) {
+        if pid == 0x1b38 || profiles {
             event(&*keys, "volume.up", KeyChange::Clicked);
         } else {
             event(&*keys, "volume.up", KeyChange::Down);
@@ -534,7 +540,7 @@ fn a_short_key_poll_cannot_leave_an_incomplete_assignment() {
 
 #[test]
 fn only_verified_layouts_have_assignments() {
-    for pid in [0x1b3d, 0x1b38, 0x1b4f, 0x1b2d] {
+    for pid in [0x1b3d, 0x1b38, 0x1b4f, 0x1b2d].into_iter().chain(MK2.iter().copied()) {
         let rig = Rig::new(pid);
         lock(&rig.device.firmware).sim.iso = true;
         if matches!(pid, 0x1b3d | 0x1b38) {
@@ -550,6 +556,43 @@ fn only_verified_layouts_have_assignments() {
             assert_eq!(board.assignments[&49], 0xc0);
             assert_eq!(board.assignments[&81], 0xc0);
             assert!(!board.assignments.contains_key(&80));
+        }
+    }
+}
+
+#[test]
+fn mk2_keeps_the_profile_button_and_omits_platinum_macro_keys() {
+    for &pid in MK2 {
+        let rig = Rig::new(pid);
+        let keys = rig.keys();
+        let light = rig.light();
+        paint(&*light);
+        assert!(Map::new(model(pid), false).slots.ends_with(&[47, 59]));
+        assert!(keys.keys().iter().any(|key| key.id == "profile" && key.place.is_some()));
+        let assignments = lock(&rig.device.firmware).assignments.clone();
+        for bit in [70, 71, 96] {
+            assert_eq!(assignments[&bit], 0xc0);
+        }
+        assert!(assignments.range(120..=125).next().is_none());
+        for profile in [2, 3, 1] {
+            rig.press(&[70]);
+            rig.press(&[70]);
+            rig.press(&[]);
+            soon(|| val(&*light, "profile") == OptionValue::Number(profile));
+        }
+    }
+}
+
+#[test]
+fn unsupported_keyboard_maps_do_not_take_control() {
+    for layout in 2..=4 {
+        for pid in [0x1b4f, 0x1b2d].into_iter().chain(MK2.iter().copied()) {
+            let rig = Rig::new(pid);
+            rig.device.fault(Damage::Wrong { at: 24, byte: layout });
+            let err = Family::<dyn LightingDevice>::open(&rig.family, "legacy:mock", &Options::new(), &limit()).err().unwrap();
+            assert_eq!(err.fault, Fault::BadReply);
+            assert!(rig.own());
+            assert_eq!(rig.device.reports(), [padded(&[0xe, 1])]);
         }
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenLinkHub src/devices/lsh/lsh.go getSupportedDevice, getDevices, getDeviceData,
 // and database/external/lsh.json (GPL-3.0-or-later).
+// OpenRGB Controllers/CorsairICueLinkController/CorsairICueLinkProtocol.h (GPL-2.0-or-later).
 use nocue_core::device::{ChannelKind, DeviceError, DeviceResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +60,11 @@ pub(super) const MODELS: &[Model] = &[
     model(2, &[0], "LX RGB", 18, Fan),
     model(3, &[0], "RX RGB MAX", 8, Fan),
     model(4, &[0], "RX MAX", 0, Fan),
-    model(5, &[0, 1, 2], "LINK Adapter", 0, Adapter),
+    // OpenRGB identifies these cases, but OpenLinkHub treats all three as configurable
+    // adapters. The model is a hint only. Never infer or write a port layout from it.
+    model(5, &[0], "LINK Adapter", 0, Adapter),
+    model(5, &[1], "LINK Adapter (9000D)", 0, Adapter),
+    model(5, &[2], "LINK Adapter (5000T)", 0, Adapter),
     // These are cover markers in getDevices, not additional motors or colour channels.
     model(6, &[0], "Pump LCD", 0, Cover),
     model(7, &[0, 4], "H100i", 20, Aio),

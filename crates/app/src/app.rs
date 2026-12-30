@@ -46,6 +46,10 @@ pub struct Clock {
 
 /// What stays for as long as the tray icon does.
 pub struct Core {
+    pub firmware: crate::firmware::Firmware,
+    pub updates: crate::updates::Updates,
+    pub integrations: crate::integrations::Integrations,
+    pub keys: keys::Assignments,
     pub parts: AppParts,
     pub desk: Arc<dyn Desk>,
     pub session: Session,
@@ -66,6 +70,21 @@ impl Core {
     /// Goes out the way a real warning does, only that nobody weighs whether it is worth a word.
     pub fn test_warning(&mut self) {
         self.orders.push(Order::Show(advice::test()));
+    }
+
+    pub fn announce_update(&mut self, version: &str, automatic: bool) {
+        let text = if automatic {
+            "Open Settings to install now. When the download is ready, choosing Quit will also open Setup."
+        } else {
+            "Open Settings to download and install it."
+        };
+        self.orders.push(Order::Show(advice::Message {
+            mood: advice::Mood::Notice,
+            code: "update".into(),
+            title: format!("noCUE {version} is available"),
+            text: text.into(),
+            ..Default::default()
+        }));
     }
 }
 
@@ -144,7 +163,21 @@ impl App {
         let now = (clock.now)();
         let (session, alarms) = (Session::new(now), Alarms::new(now));
         Self {
-            core: Core { parts, desk, session, mail, clock, looks, alarms, orders: Vec::new(), is_telling: false },
+            core: Core {
+                firmware: Default::default(),
+                updates: Default::default(),
+                integrations: Default::default(),
+                parts,
+                desk,
+                session,
+                mail,
+                clock,
+                looks,
+                alarms,
+                keys: keys::Assignments::default(),
+                orders: Vec::new(),
+                is_telling: false,
+            },
             open: None,
             is_watched: false,
         }
@@ -159,10 +192,8 @@ impl App {
     page!(scenes, ScenesPage);
 
     pub fn on_event(&mut self, event: ServiceEvent) {
-        if let ServiceEvent::Key(news) = &event {
-            keys::reported(news);
-            return;
-        }
+        self.core.firmware.hear(&event);
+        self.core.integrations.update(&event);
         let is_new_connection = matches!(event, ServiceEvent::Connected);
         self.core.session.on_event(event, self.core.now());
         if is_new_connection {
@@ -347,6 +378,7 @@ impl App {
 
     /// Sends what is due. The answers come back by mail.
     pub fn send(&mut self) {
+        crate::updates::Updates::poll(&mut self.core);
         self.devices(DevicesPage::send_held);
         let now = self.core.now();
         for (ticket, request) in self.core.session.poll(now) {
@@ -430,13 +462,14 @@ impl App {
         let now = self.core.now();
         let shell = self.open.as_mut().and_then(|open| open.shell.next_wake(now));
         let held = self.open.as_ref().and_then(|open| open.devices.next_wake());
-        [self.core.session.next_wake(), self.core.alarms.next_wake(), shell, held].into_iter().flatten().min()
+        [self.core.session.next_wake(), self.core.alarms.next_wake(), shell, held, self.core.updates.due].into_iter().flatten().min()
     }
 
     /// Puts everything on the visible page up to date. Slint compares, and draws again only what changed.
     pub fn show(&mut self) {
         let Some(open) = &mut self.open else { return };
         let Open { window, shell, preview, stills, home, cooling, lighting, screen, devices, readings, settings, scenes, whose } = open;
+        window.global::<nocue_window::SettingsData>().set_has_update(self.core.updates.available());
         let cx = &mut Cx { core: &mut self.core, shell, preview };
         match cx.shell.page {
             Page::Home => home.show(cx.core, stills, window),

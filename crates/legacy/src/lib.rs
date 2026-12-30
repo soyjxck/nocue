@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod bindings;
+mod dark_core;
 mod keys;
 mod layout;
 mod lights;

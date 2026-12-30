@@ -28,6 +28,9 @@ use nocue_core::{
 use nocue_ipc::Client;
 use nocue_user::{Backup, Parts, User};
 
+#[path = "whole/recovery.rs"]
+mod recovery;
+
 const COOLER: &str = "commander-core:ABC123";
 /// Nobody has tried this model.
 const UNTRIED: &str = "commander-core:SECOND";

@@ -924,6 +924,22 @@ fn diagnostics_hold_no_names() {
 }
 
 #[test]
+fn demo_settings_do_not_contact_github_start_servers_or_record() {
+    let s = on(Case::Normal, Page::Settings);
+    let data = s.data::<SettingsData>();
+    assert!(!data.get_can_update() && !data.get_can_connect() && !data.get_can_record());
+    data.invoke_choose_update_mode("auto".into());
+    data.invoke_check_updates();
+    data.invoke_install_update();
+    data.invoke_set_recording(true);
+    data.invoke_set_web_enabled(true);
+    data.invoke_set_rgb_enabled(true);
+    assert!(!data.get_has_update() && !data.get_recording());
+    assert!(!data.get_web_enabled() && !data.get_rgb_enabled());
+    assert!(s.ui.with(|app| app.core.updates.due.is_none()));
+}
+
+#[test]
 fn quitting_is_only_a_wish_until_the_app_ends() {
     let s = on(Case::Normal, Page::Settings);
     s.data::<SettingsData>().invoke_quit();

@@ -108,7 +108,10 @@ impl Names<'_> {
                 // It is called after its model, as the fan is.
                 format!("{name}{}", info.name.strip_prefix(&channel.name).unwrap_or(" temperature"))
             }
-            (name, _) if info.kind == SensorKind::Speed => format!("{} speed", name.as_deref().unwrap_or(&info.name)),
+            (name, _) if info.kind == SensorKind::Speed => {
+                let part = name.as_deref().unwrap_or(&info.name);
+                if part.ends_with(" speed") { part.into() } else { format!("{part} speed") }
+            }
             _ => info.name.clone(),
         }
     }

@@ -112,6 +112,8 @@ pub struct DeviceState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemState {
+    #[serde(skip_serializing_if = "crate::firmware::FirmwareState::is_empty")]
+    pub firmware: crate::firmware::FirmwareState,
     pub cooling: CoolingStatus,
     pub active_profile_id: String,
     /// The scenes that are on, the one on top last.

@@ -2,6 +2,8 @@
 // Ported from OpenLinkHub, src/devices/{slipstream/slipstream,slipstreamV2/slipstreamV2,k65plusWdongle/k65plusWdongle,katarproW/katarproW}.go
 // (getDevices, initAvailableDevices, setDeviceStatus, connectDevice, monitorDevice, backendListener, Stop), by Nikola Jurkovic,
 // GPL-3.0-or-later: https://github.com/jurkovic-nikola/OpenLinkHub
+// K57 numeric USB and property IDs checked against ckb-next, src/daemon/{usb.h,bragi_proto.h},
+// GPL-2.0: https://github.com/ckb-next/ckb-next. No ckb-next code is used.
 //! A receiver, and who is behind it.
 //!
 //! Only the receiver knows who is there, and it has to be asked. So it is a device of its own, and as long as it is open, its family finds what is
@@ -53,6 +55,8 @@ pub(crate) enum List {
     One,
     /// It gives no list, because it only ever has this one.
     Always(&'static Model),
+    /// The original K57 receiver identifies its awake keyboard by properties, without a pairing file.
+    K57,
 }
 
 /// Everything goes to session 2, but for the login, which goes to session 1.
@@ -63,6 +67,7 @@ const ANSWER: Duration = Duration::from_millis(300);
 const MISSES: u32 = 3;
 
 pub(crate) const DONGLES: &[Dongle] = &[
+    Dongle { products: &[0x1B62], name: "K57 RGB WIRELESS receiver", speech: Speech::First, list: List::K57, rates: &[] },
     // slipstream. 1B66 is only known from OpenRGB, which talks to it in the same way.
     Dongle {
         products: &[0x1B65, 0x1B66, 0x1B7F, 0x1B81, 0x1BA6],
@@ -160,7 +165,9 @@ impl Receiver {
         });
         let result = receiver.ask_who_is_there(limit);
         // Without this it still tells the battery of everybody, but nobody would hear the buttons.
-        if let Some(connection) = events.and_then(|info| hid.open(&info).ok()) {
+        if !matches!(dongle.list, List::K57)
+            && let Some(connection) = events.and_then(|info| hid.open(&info).ok())
+        {
             *lock(&receiver.ear) = Ear::start(connection, Arc::downgrade(&receiver) as Weak<dyn Listener>).ok();
         }
         let result = result.and_then(|()| receiver.ask_who_is_awake(limit)).map(|bits| receiver.now_awake(bits, Duration::ZERO));
@@ -305,8 +312,9 @@ impl Receiver {
     }
 
     fn ask_who_is_there(&self, limit: &Limit) -> DeviceResult<()> {
-        let mut found = match self.dongle.list {
+        let found = match self.dongle.list {
             List::Always(model) => vec![(1, model, None)],
+            List::K57 => return Ok(()),
             kind => {
                 // It may well tell this in its own mode. Only if not it is worth taking control.
                 let list = match self.wire.call(limit).paired() {
@@ -319,8 +327,6 @@ impl Receiver {
                 read_list(&list, kind)
             }
         };
-        found.sort_by_key(|(number, ..)| *number);
-        found.dedup_by_key(|(number, ..)| *number);
         let mut changed = Vec::new();
         {
             let mut children = lock(&self.children);
@@ -341,6 +347,9 @@ impl Receiver {
     /// Somebody is awake who was not in the list. Perhaps iCUE has paired it meanwhile. One look for each number is enough, because it may also be
     /// something that noCUE does not know at all.
     fn see_who_is_new(&self, bits: u8, limit: &Limit) -> DeviceResult<()> {
+        if matches!(self.dongle.list, List::K57) {
+            return Ok(());
+        }
         let known = lock(&self.children).iter().fold(1, |bits, child| bits | 1 << child.number);
         let new = bits & !known & !self.strangers.load(SeqCst);
         if new != 0 {
@@ -352,6 +361,9 @@ impl Receiver {
 
     /// One bit for each number.
     fn ask_who_is_awake(&self, limit: &Limit) -> DeviceResult<u8> {
+        if matches!(self.dongle.list, List::K57) {
+            return self.k57_awake(limit);
+        }
         if let Some([bits]) = ask::<1>(&self.wire, 0x36, limit)? {
             return Ok(bits);
         }
@@ -363,6 +375,32 @@ impl Receiver {
                 Err(e) if matches!(e.fault, Fault::ConnectionLost | Fault::Stopped) => return Err(e),
                 Err(_) => {}
             }
+        }
+        Ok(bits)
+    }
+
+    /// Only one keyboard, on whichever target is awake. Never guess its address or trust a wake notification alone.
+    fn k57_awake(&self, limit: &Limit) -> DeviceResult<u8> {
+        let bits = ask::<1>(&self.wire, 0x36, limit)?.map_or(0, |[bits]| bits & !1);
+        if bits == 0 {
+            return Ok(0);
+        }
+        let number = bits.trailing_zeros() as u8;
+        let wire = self.wire_to(number)?;
+        const PRODUCT: u16 = 0x1B6E;
+        if bits.count_ones() != 1
+            || ask::<2>(&wire, 0x11, limit)? != Some(crate::CORSAIR.to_le_bytes())
+            || ask::<2>(&wire, 0x12, limit)? != Some(PRODUCT.to_le_bytes())
+        {
+            // A new or ambiguous identity is different from a keyboard that went to sleep.
+            lock(&self.children).clear();
+            return Ok(0);
+        }
+        let Some(model) = by_product(PRODUCT) else { return Ok(0) };
+        let mut children = lock(&self.children);
+        if !children.iter().any(|child| child.number == number) {
+            children.clear();
+            children.push(Child { number, model, key: None, presence: Presence::Away });
         }
         Ok(bits)
     }
@@ -480,24 +518,45 @@ impl MeterDevice for Receiver {
 /// Number, model and key of everybody in the list whom noCUE knows. It comes from a device, so any of it may be nonsense.
 fn read_list(list: &[u8], kind: List) -> Vec<(u8, &'static Model, Option<String>)> {
     let count = list.get(2).copied().unwrap_or_default();
+    if count > 7 || matches!(kind, List::One) && count != 1 {
+        return Vec::new();
+    }
     let mut rest = list.get(3..).unwrap_or_default();
     let mut found = Vec::new();
-    for _ in 0..count.min(7) {
-        let (product, number, id) = match kind {
+    let mut addresses = 0u8;
+    for _ in 0..count {
+        let (vendor, product, number, id) = match kind {
             List::Many => {
-                let (Some(&[_, _, _, _, low, high, number, len]), Some(after)) = (rest.first_chunk(), rest.get(8..)) else { break };
-                let Some((id, after)) = after.split_at_checked(len.into()) else { break };
+                let (Some(&[v1, v2, _, _, low, high, number, len]), Some(after)) = (rest.first_chunk(), rest.get(8..)) else {
+                    return Vec::new();
+                };
+                let Some((id, after)) = after.split_at_checked(len.into()) else { return Vec::new() };
                 rest = after;
                 // One alone is always number 1, whatever the list says.
-                (u16::from_le_bytes([low, high]), if count == 1 { 1 } else { number }, id)
+                ([v1, v2], u16::from_le_bytes([low, high]), if count == 1 { 1 } else { number }, id)
             }
             List::One => {
-                let (Some(&[_, _, low, high, len]), Some(after)) = (rest.first_chunk(), rest.get(5..)) else { break };
-                (u16::from_le_bytes([low, high]), 1, after.get(..len.into()).unwrap_or_default())
+                let (Some(&[v1, v2, low, high, len]), Some(after)) = (rest.first_chunk(), rest.get(5..)) else { break };
+                let Some(id) = after.get(..len.into()) else { break };
+                let product = u16::from_le_bytes([low, high]);
+                if !matches!(product, 0x2B10 | 0x2B11 | 0x2B23) {
+                    break;
+                }
+                ([v1, v2], product, 1, id)
             }
-            List::Always(_) => break,
+            List::Always(_) | List::K57 => break,
         };
-        if let Some(model) = by_product(product).filter(|model| model.has_battery && (1..=7).contains(&number)) {
+        // A repeated target gives no way to know whose settings would change.
+        if !(1..=7).contains(&number) {
+            continue;
+        }
+        if addresses & (1 << number) != 0 {
+            return Vec::new();
+        }
+        addresses |= 1 << number;
+        if vendor == crate::CORSAIR.to_le_bytes()
+            && let Some(model) = by_product(product).filter(|model| model.has_battery)
+        {
             found.push((number, model, crate::sensible(std::str::from_utf8(id).ok())));
         }
     }
@@ -570,6 +629,13 @@ mod tests {
         let mut long = [vec![1, 0, 1], entry(0x1BF1, 1, b"ABC")].concat();
         long[10] = 200;
         assert!(read_list(&long, List::Many).is_empty());
+        let mut foreign = [vec![1, 0, 1], entry(0x1BAB, 1, b"ABC")].concat();
+        foreign[3] = 0;
+        assert!(read_list(&foreign, List::Many).is_empty());
+        assert!(read_list(&[1, 0, 1, 0x1C, 0x1B, 0x10, 0x2B, 3], List::One).is_empty());
+        assert!(read_list(&[1, 0, 1, 0x1C, 0x1B, 0xAB, 0x1B, 0], List::One).is_empty());
+        let ambiguous = [vec![1, 0, 2], entry(0x1BAB, 1, b"ABC"), entry(0x1BF1, 1, b"XYZ")].concat();
+        assert!(read_list(&ambiguous, List::Many).is_empty());
         for number in [0, 8, 255] {
             let list = [vec![1, 0, 2], entry(0x1BF1, number, b"ABC"), entry(0x1BF1, number, b"ABC")].concat();
             assert!(read_list(&list, List::Many).is_empty());

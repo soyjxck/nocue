@@ -1,0 +1,54 @@
+# Local connections
+
+These features are available in the 0.2.2 preview. Neither listener runs at startup. Enable them separately under **Settings → Local connections** in the Windows app. Keep the app in the tray while you use them. Quitting turns both off. The demo never opens a listening port.
+
+Both listeners bind to the IPv4 loopback address. They have **no password**. Other programs and other signed-in users on this PC can use them while they are on. Only enable them on a PC you trust. Keep them off public networks and do not forward the ports. Hardware access stays with the service.
+
+## Dashboard and XENEON EDGE
+
+1. Enable **Dashboard and API** and open [the dashboard](http://127.0.0.1:6744/) on the same PC. Use the numeric address shown here, including the port.
+2. Choose **System**, **Cooling**, **Performance** or **Custom**. In Custom, choose the reading for each of six tiles. The browser remembers the choices and temperature unit. Graphs cover the last 60 samples while the dashboard is open.
+3. On XENEON EDGE, move the browser to the extended display and choose **Full screen**. At a wide aspect ratio the tiles form one row. **Follow XENEON EDGE** uses the preset selected under **Devices** when available, otherwise System. The screen works as a Windows monitor. noCUE does not change its panel settings.
+4. **Controls and readings** shows pumps, fans, devices, all sensors, the base cooling profile and lighting settings. Choose a scene at the top. An active scene can override the base profile or lighting. A zone with its own effect keeps that effect.
+
+The page includes an app manifest for browsers that offer installation. All assets are local. The dashboard needs the Windows app running and a live service connection. After five seconds without a fresh report the API stops serving old readings. A missing value displays as a dash. A stopped fan can legitimately report zero.
+
+## HTTP and metrics
+
+Use HTTP/1.1 with host `127.0.0.1:6744`. Requests are bounded and each response closes the connection. The dashboard and API share one port. There is no cross-origin browser access. This API uses noCUE's own data model. Existing OpenLinkHub scripts need different endpoints.
+
+| Method and path | Response or action |
+| --- | --- |
+| `GET /api/state` | Cooling state, effective profile, EDGE preset and all of the resources below |
+| `GET /api/devices` | Device names, roles, firmware, connectivity and zone counts |
+| `GET /api/channels` | Fan and pump RPM, duty and target percentages |
+| `GET /api/sensors` | Sensor key, name, kind and numeric value or null. Temperature is in °C. Device-qualified keys are opaque. |
+| `GET /api/alerts` | Severity and alert message |
+| `GET /api/scenes` | Scene IDs, names and active flags |
+| `GET /api/controls` | Available profiles and effects, base profile, lights, effect and brightness |
+| `GET /metrics` | Prometheus text exposition of cooling status, alerts, device counts, up to 128 channels and 512 sensor slots. Slots may change after a reconnect. |
+| `POST /api/scene` | Choose a saved scene by ID or send `{"id":null}` to clear the manual selection |
+| `POST /api/control` | Set exactly one of `profile`, `lights`, `brightness` or `effect` |
+
+For a change, send JSON with `Content-Length` of 1 to 512 bytes, `Content-Type: application/json`, `Origin: http://127.0.0.1:6744` and `X-noCUE: control` or `X-noCUE: scene` matching the endpoint. The headers prevent accidental browser writes. They do not authenticate a local program. Use a listed profile or effect ID, a Boolean for lights and an integer from 0 to 100 for brightness. Selecting a different effect loads its usual colours and speed. No route accepts device reports, keystrokes, files or arbitrary fan duties.
+
+```powershell
+$base = 'http://127.0.0.1:6744'
+Invoke-RestMethod "$base/api/sensors"
+Invoke-RestMethod "$base/api/controls"
+# This saves a new default lighting brightness.
+Invoke-RestMethod "$base/api/control" -Method Post -ContentType 'application/json' -Headers @{
+    Origin = $base
+    'X-noCUE' = 'control'
+} -Body '{"brightness":65}'
+```
+
+For Prometheus, add the target `127.0.0.1:6744` with the usual `/metrics` path. Metrics use ratios for percentages and hertz for clocks. They omit unavailable and non-finite values. For a local spreadsheet instead, enable **Settings → Sensor history → Record to CSV**. This records up to 200 current readings every five seconds in **Documents → noCUE** and resumes at app startup until switched off.
+
+## OpenRGB
+
+Enable **OpenRGB** and connect one OpenRGB SDK client to `127.0.0.1:6743`. If a separate SDK server is using that port, noCUE will report the conflict. Choose noCUE's Direct controllers in the client. Each connected lighting zone becomes a linear controller. Reconnect after adding or removing devices. The bridge accepts complete zone colours and individual LED updates. It does not expose firmware, stored effects, resizing or plugin execution.
+
+The bridge caps a controller at 4,096 LEDs and a connection at 256 zones. The saved brightness and global lights switch still apply. Live colours stay in memory. The service returns to the saved effect within about three seconds of the last update or keepalive, including after an unexpected exit. Identify flashes still take priority.
+
+Protocol tests use simulated devices and in-memory traffic. A physical EDGE, a live OpenRGB client and browser installation remain unverified.

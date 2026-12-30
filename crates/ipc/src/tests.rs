@@ -131,6 +131,13 @@ impl Service {
 }
 
 impl Handler for Service {
+    fn handle_from(&self, session: Option<u32>, request: Request, file: Option<Vec<u8>>) -> Reply {
+        if matches!(request, Request::PauseFirmware(_) | Request::ResumeFirmware(_) | Request::ClearFirmwarePause(_)) && session.is_none() {
+            return (Response::Error("No Windows session on firmware request.".into()), None);
+        }
+        self.handle(request, file)
+    }
+
     fn handle(&self, request: Request, file: Option<Vec<u8>>) -> Reply {
         lock(&self.asked).push(request.clone());
         if let Some(before) = self.before.get() {
@@ -141,6 +148,7 @@ impl Handler for Service {
             Request::Config => self.set(|_| {}),
             Request::SetCooling(value) => self.set(|config| config.cooling = value),
             Request::SetLighting(value) => self.set(|config| config.lighting = value),
+            Request::Adjust(change) => self.set(|config| change.apply(config)),
             Request::SetScreen(value) => self.set(|config| config.screen = value),
             Request::SetGeneral(value) => self.set(|config| config.general = value),
             Request::ListMedia => (Response::Media(lock(&self.pictures).iter().map(|(item, _)| item.clone()).collect()), None),
@@ -160,7 +168,9 @@ impl Handler for Service {
                 lock(&self.pictures).retain(|(item, _)| item.id != id);
                 (Response::Done, None)
             }
-            Request::Identify { .. } | Request::CloseIcue => (Response::Done, None),
+            Request::PauseFirmware(_) | Request::ClearFirmwarePause(_) => (Response::Done, None),
+            Request::ResumeFirmware(_) => (Response::Text("1.7.12".into()), None),
+            Request::StreamZone { .. } | Request::Identify { .. } | Request::CloseIcue => (Response::Done, None),
             Request::Hands(_) | Request::Cued(_) => panic!("the pipe answers this one itself"),
             Request::SetScenes(value) => self.set(|config| config.scenes = value),
             Request::SetGroups(value) => self.set(|config| config.groups = value),
@@ -364,6 +374,7 @@ fn every_request_arrives_and_every_client_hears_the_news() {
     let with_scenes = NoCueConfig { scenes: scenes.clone(), ..all.clone() };
 
     type File = Option<Vec<u8>>;
+    let mouse = nocue_core::firmware::FirmwareTarget { id: "mouse:test-42".into(), pid: 0x1BAC, version: "1.6.26".into() };
     let talk: Vec<(Request, File, Response, File)> = vec![
         (Request::Info, None, Response::Info(ServiceInfo { version: "0.1.0".into(), memory_driver_installed: true }), None),
         (Request::Config, None, Response::Config(NoCueConfig::default()), None),
@@ -381,6 +392,9 @@ fn every_request_arrives_and_every_client_hears_the_news() {
         (Request::DeleteMedia { id: "0".into() }, None, Response::Done, None),
         (Request::Identify { zone: "a/b".into() }, None, Response::Done, None),
         (Request::CloseIcue, None, Response::Done, None),
+        (Request::PauseFirmware(mouse.clone()), None, Response::Done, None),
+        (Request::ResumeFirmware(mouse.clone()), None, Response::Text("1.7.12".into()), None),
+        (Request::ClearFirmwarePause(mouse.clone()), None, Response::Done, None),
         (Request::Diagnostics, None, Response::Text("All is well.".into()), None),
     ];
     let asked: Vec<Request> = talk.iter().map(|(request, ..)| request.clone()).collect();
@@ -392,7 +406,13 @@ fn every_request_arrives_and_every_client_hears_the_news() {
     assert_eq!(*lock(&service.asked), asked);
 
     let alert = Alert::new("coolant-critical", AlertLevel::Critical, "Too hot.");
-    let state = SystemState { cooling: CoolingStatus::Critical, alerts: vec![alert], active_profile_id: "x".into(), ..Default::default() };
+    let state = SystemState {
+        firmware: nocue_core::firmware::FirmwareState { paused: Some(mouse), ..Default::default() },
+        cooling: CoolingStatus::Critical,
+        alerts: vec![alert],
+        active_profile_id: "x".into(),
+        ..Default::default()
+    };
     *lock(&service.state) = Arc::new(state.clone());
     for heard in [&heard, &also_heard] {
         until("the new settings", || heard.last_config().is_some_and(|config| *config == all));

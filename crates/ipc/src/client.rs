@@ -136,7 +136,12 @@ impl ServiceClient for Client {
         }
         let text = serde_json::to_vec(&request).ok().filter(|text| text.len() <= MAX_MESSAGE_BYTES).ok_or(TOO_LARGE)?;
         let answer = match request {
-            Request::AddMedia { .. } | Request::GetMedia { .. } | Request::CloseIcue => self.shared.call_apart(&text, file.as_deref()),
+            Request::AddMedia { .. }
+            | Request::GetMedia { .. }
+            | Request::CloseIcue
+            | Request::PauseFirmware(_)
+            | Request::ClearFirmwarePause(_)
+            | Request::ResumeFirmware(_) => self.shared.call_apart(&text, file.as_deref()),
             _ => self.shared.call(&text),
         };
         match answer? {

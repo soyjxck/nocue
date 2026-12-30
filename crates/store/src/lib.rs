@@ -8,6 +8,7 @@
 
 pub mod allowed;
 mod files;
+mod firmware;
 mod folder;
 mod log;
 mod media;
@@ -21,6 +22,7 @@ mod tests;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+pub use firmware::FileFirmware;
 pub use folder::DataFolder;
 pub use log::FileLog;
 pub use media::FileMedia;

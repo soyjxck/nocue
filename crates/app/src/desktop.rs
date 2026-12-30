@@ -2,6 +2,12 @@
 //! Everything the app asks of Windows itself: one app per user, starting with Windows, its colours and country settings, choosing
 //! and opening files, the clipboard, and what notifications need. The only place in the app with unsafe code.
 
+pub(crate) mod update_http;
+mod update_signature;
+#[cfg(test)]
+pub(crate) use update_signature::TEST_UPDATE_SIGNATURE;
+pub(crate) use update_signature::{check_update_version, verify_update};
+
 use std::{
     cell::RefCell,
     ffi::{OsString, c_void},
@@ -493,6 +499,11 @@ unsafe fn ask_for_pictures(owner: Option<WindowId>) -> windows::core::Result<Vec
     }
 }
 
+/// No service-supplied address, device identifiers or query parameters.
+pub fn open_firmware() -> bool {
+    open(Path::new("https://www.corsair.com/firmware-updater/index.html"))
+}
+
 /// Opens a file in the program Windows has for it. False when that didn't work.
 pub fn open(file: &Path) -> bool {
     let name: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
@@ -506,6 +517,26 @@ pub fn open(file: &Path) -> bool {
         // A number and not really a handle: anything up to 32 is an error.
         result.0 as usize > 32
     }
+}
+
+pub fn update_error(message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
+    // SAFETY: the text and title remain alive for this synchronous Windows dialog.
+    unsafe {
+        let _ = MessageBoxW(None, &HSTRING::from(message), w!("noCUE update"), MB_ICONWARNING | MB_OK);
+    }
+}
+
+pub(crate) fn sha256(bytes: &[u8]) -> Result<[u8; 32], String> {
+    use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut digest = [0; 32];
+    if bytes.len() > 100 * 1024 * 1024 {
+        return Err("The update is too large.".into());
+    }
+    // SAFETY: the OS provides the SHA-256 pseudo-handle. Input fits a ULONG,
+    // the destination is exactly 32 bytes, and the call is synchronous.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut digest) }.ok().map_err(|_| "Windows could not verify the update.")?;
+    Ok(digest)
 }
 
 /// Puts text on the clipboard. False when another program doesn't let go of it.

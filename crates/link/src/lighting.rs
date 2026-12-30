@@ -25,6 +25,45 @@ const ADAPTERS: &[(&str, &str, u16, u8, u8)] = &[
     ("lc100", "LC100 starter kit", 81, 1, 1),
 ];
 
+// OpenLinkHub's LINK adapter profiles 10 and 35, in wire order. OpenRGB lists a
+// different 5000T LED count. Only split the explicitly selected 204-LED profile.
+type Section = (&'static str, &'static str, usize);
+const STRIPS_5000T: &[Section] = &[
+    ("top-left", "5000T top left", 32),
+    ("front-left", "5000T front left", 38),
+    ("bottom-left", "5000T bottom left", 32),
+    ("bottom-right", "5000T bottom right", 32),
+    ("front-right", "5000T front right", 38),
+    ("top-right", "5000T top right", 32),
+];
+const PANELS_9000D: &[Section] = &[("logo", "9000D logo", 4), ("io", "9000D I/O panel", 18)];
+
+fn sections(item: &Item, saved: &Options, options: &mut Vec<DeviceOption>) -> &'static [Section] {
+    if item.model.role != Role::Adapter {
+        return &[];
+    }
+    let Some(OptionValue::Choice(choice)) = saved.get(&format!("{}.lights", item.key)) else { return &[] };
+    let (name, layout) = match choice.as_str() {
+        "5000t.1" => ("Control the six strips separately", STRIPS_5000T),
+        "9000d.1" => ("Control the logo and I/O panel separately", PANELS_9000D),
+        _ => return &[],
+    };
+    // Preserve existing whole-case effects and zone IDs until the user opts in.
+    let id = format!("{}.zones", item.key);
+    let separate = saved.get(&id) == Some(&OptionValue::Switch(true));
+    options.push(DeviceOption {
+        id,
+        name: name.into(),
+        group: format!("{} on channel {}", item.model.name, item.index),
+        kind: OptionKind::Switch,
+        value: OptionValue::Switch(separate),
+        usual: OptionValue::Switch(false),
+        is_kept: false,
+        reopens: true,
+    });
+    if separate { layout } else { &[] }
+}
+
 pub(super) struct Lighting {
     pub zones: Vec<LedZone>,
     pub count: usize,
@@ -133,6 +172,21 @@ impl Lighting {
             ports[usize::from(item.index >= second)] += item.leds;
             if item.lcd {
                 dark.push(offset + 16..offset + 20);
+            }
+            let parts = sections(item, saved, &mut options);
+            if !parts.is_empty() {
+                for &(id, name, count) in parts {
+                    zones.push(LedZone {
+                        id: format!("{}-{id}", item.key),
+                        name: name.into(),
+                        shape: LedShape::Strip,
+                        offset,
+                        count,
+                        places: vec![],
+                    });
+                    offset += count;
+                }
+                continue;
             }
             let shape = if matches!(item.model.role, Role::Adapter | Role::Duo | Role::Lights) { LedShape::Strip } else { LedShape::Ring };
             zones.push(LedZone { id: item.key.clone(), name: item.name.clone(), shape, offset, count, places: vec![] });

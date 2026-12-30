@@ -85,7 +85,8 @@ fn row(session: &Session, sensor: &SensorInfo, name: String) -> SensorRow {
     let scale = match sensor.kind {
         SensorKind::Temperature if hardware::is_coolant(&sensor.id) => COOLANT_SCALE,
         SensorKind::Temperature => CHIP_SCALE,
-        SensorKind::Load | SensorKind::Battery => (0.0, 100.0),
+        SensorKind::Load => (0.0, (highest as f32).max(100.0)),
+        SensorKind::Battery => (0.0, 100.0),
         SensorKind::Voltage => (lowest as f32 * 0.95, highest as f32 * 1.05),
         _ => (0.0, highest as f32 * 1.2),
     };

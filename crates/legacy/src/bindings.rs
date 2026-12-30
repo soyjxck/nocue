@@ -3,6 +3,9 @@
 // setupKeyAssignment and triggerKeyAssignment, with key numbers from the corresponding hardware maps.
 // src/devices/{glaivergb,m65prorgb,ironclaw,nightswordrgb,scimitarrgb,...}/<model>.go
 // loadKeyAssignments, backendListener and writeKeyAssignmentData (GPL-3.0-or-later).
+// MK.2 assignment modes from OpenRGB CorsairPeripheralController.cpp
+// SetupK55AndK95LightingControl (GPL-2.0-or-later). Profile key address 70 and
+// LED 125 cross-checked against ckb-next src/gui/keymap.cpp and src/daemon/keymap.c.
 use crate::{
     layout::Map,
     model::{Block, Format, Keyboard, Model, MouseKind},
@@ -65,7 +68,7 @@ impl Bindings {
         let step = if matches!(kb, K55 | Platinum) { 20 } else { 33 };
         self.add(71, "brightness", "Brightness key", Action::Brightness(step), place(137));
         self.add(96, "lock", "Windows lock key", Action::Lock, place(8));
-        if kb == Platinum {
+        if matches!(kb, Platinum | Mk2) {
             self.add(70, "profile", "Profile key", Action::Profile, place(125));
         }
         if matches!(kb, K55 | Platinum) {
@@ -85,7 +88,7 @@ impl Bindings {
         ] {
             self.add(bit, id, name, Action::Native, place(slot));
             if bit >= 130
-                && matches!(kb, Rapid | Platinum)
+                && matches!(kb, Rapid | Platinum | Mk2)
                 && let Some(key) = self.info.last_mut()
             {
                 key.is_dial = true;
@@ -97,7 +100,7 @@ impl Bindings {
                 49 => !iso,
                 63 | 65 | 66 | 83 | 85 | 111 | 126..=129 | 133..=145 => true,
                 68 => kb == K55,
-                70 => kb != Platinum,
+                70 => !matches!(kb, Platinum | Mk2),
                 71 | 96 => kb == Rapid,
                 80 => iso,
                 81 => !iso,
@@ -106,7 +109,7 @@ impl Bindings {
                 _ => false,
             };
             if !skip {
-                self.table.push((id, if id == 71 { 0xc1 } else { 0xc0 }));
+                self.table.push((id, if id == 71 && kb != Mk2 { 0xc1 } else { 0xc0 }));
             }
         }
     }

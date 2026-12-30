@@ -12,7 +12,7 @@ use windows::Win32::Storage::FileSystem::{
     READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
 };
 
-use crate::{files, log, media, settings, win};
+use crate::{files, firmware, log, media, settings, win};
 
 /// Administrators own it. They and SYSTEM may do everything in it and in all it will ever hold. Nobody else may even look: whoever can open
 /// a file can keep others from opening it, or have Windows make them wait for ever. The app shows the user all of it anyway. Nothing is
@@ -158,5 +158,5 @@ fn hold(path: &Path, more: u32, flags: u32) -> io::Result<File> {
 }
 
 fn is_ours(name: &str) -> bool {
-    settings::FILES.contains(&name) || log::FILES.contains(&name) || name == LOCK || media::is_file(name)
+    settings::FILES.contains(&name) || firmware::FILES.contains(&name) || log::FILES.contains(&name) || name == LOCK || media::is_file(name)
 }

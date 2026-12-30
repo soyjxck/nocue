@@ -239,12 +239,14 @@ impl<M: Model> Coolers<M> {
         let setup = catch_unwind(AssertUnwindSafe(|| self.model.take(voice.clone(), seat.clone(), &situation, limit)))
             .unwrap_or_else(|_| Err(DeviceError::lost("Cooler setup failed.")));
         if setup.is_err() {
-            // Even without an acknowledgement noCUE may have control by now. Whoever asked for the cooler sees to it that it goes back. This is
-            // only the quickest way there, and it must survive the stop that may have ended the setup.
+            // A lost reply may hide a successful takeover. Roll back even on ordinary stop, but once
+            // control has passed to somebody else only the supervisor may decide to rescue this cooler.
             seat.leave();
             let stamp = seat.stamp();
-            let limit = Limit::time_only(EACH);
-            if catch_unwind(AssertUnwindSafe(|| self.model.release(&voice, &limit, false, &|| false))).is_ok_and(|r| r.is_ok()) {
+            let limit = limit.cleanup(EACH);
+            if !limit.is_stopped()
+                && catch_unwind(AssertUnwindSafe(|| self.model.release(&voice, &limit, false, &|| false))).is_ok_and(|r| r.is_ok())
+            {
                 seat.confirm(stamp);
             }
             voice.close();

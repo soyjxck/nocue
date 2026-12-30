@@ -35,6 +35,10 @@ pub trait Desk: Send + Sync {
     fn choose_pictures(&self, owner: Option<WindowId>) -> Vec<PathBuf>;
     fn copy(&self, text: &str) -> bool;
     fn open_licence(&self) -> bool;
+    /// Only the real Windows desktop can open Corsair's fixed HTTPS address.
+    fn open_firmware(&self) -> bool {
+        false
+    }
     /// Shows a notification or takes it back. False when Windows refuses. Nothing in the app depends on it.
     fn notify(&self, order: &Order) -> bool;
     /// Whether the user gets to see notifications.

@@ -14,6 +14,7 @@ use nocue_core::store::{Log, NoLog};
 
 use crate::{DataFolder, lock};
 
+mod firmware;
 mod folder;
 mod log;
 mod media;

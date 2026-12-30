@@ -5,7 +5,7 @@ use crate::{
 };
 use nocue_core::{
     color::Rgb,
-    device::{ChannelKind, CoolerRescue, DeviceMode, Family, Fault, Which},
+    device::{ChannelKind, CoolerRescue, DeviceMode, Duties, Family, Fault, Which},
     limit::Limit,
     option::{OptionValue, Options},
 };
@@ -79,6 +79,70 @@ fn all_models_open_at_full_speed_and_handoff_with_no_unsolicited_writes() {
 }
 
 #[test]
+fn every_fan_population_keeps_its_physical_ports_from_takeover_through_handback() {
+    // The two AIOs have a dedicated pump at zero. XT and DUO start counting fans there instead.
+    for (pid, first, count, status) in [(0x0c32, 1, 6, 7), (0x0c1c, 1, 6, 7), (0x0c2a, 0, 6, 7), (0x0c56, 0, 2, 3)] {
+        for mask in 0u8..(1 << count) {
+            let (family, plug, id) = rig(pid);
+            let mut opts = Options::new();
+            let mut requested = Duties::new();
+            let mut ports = vec![9, 0, first + count];
+            if first == 1 {
+                ports.push(status);
+                requested.insert(0, 91);
+            }
+            for fan in 0..count {
+                let present = mask & (1 << fan) != 0;
+                ports.push(if present { status } else { 0 });
+                if present {
+                    requested.insert(first + fan, 20 + 9 * fan);
+                }
+                if first == 0 {
+                    opts.insert(format!("port{}.kind", fan + 1), OptionValue::Choice("fan".into()));
+                }
+            }
+            {
+                let mut fw = plug.firmware.lock().unwrap();
+                let target = fw.main();
+                target.files.insert(0x1a, ports);
+                let speeds = target.files.get_mut(&0x17).unwrap();
+                for (i, slot) in speeds[3..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    *slot = (900 + i as u16).to_le_bytes();
+                }
+            }
+            let dev = family.open(&id, &opts, &limit()).unwrap().unwrap();
+            assert!(dev.channels().iter().map(|c| c.index).eq(requested.keys().copied()), "{pid:04x}, mask {mask:06b}");
+            assert_eq!(dev.set_duties(&requested, &limit()).unwrap(), requested);
+            let sample = dev.read(&limit()).unwrap();
+            assert!(sample.broken.is_none());
+            assert_eq!(sample.channels.len(), requested.len());
+            for (channel, (&index, &duty)) in sample.channels.iter().zip(&requested) {
+                assert_eq!(channel.index, index);
+                assert_eq!(channel.rpm, Some(900 + u16::from(index)));
+                assert_eq!(channel.duty, (first == 1).then_some(duty));
+            }
+            dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+            dev.close();
+            let mut fw = plug.firmware.lock().unwrap();
+            let target = fw.main();
+            assert_eq!(target.mode, 1);
+            assert_eq!(target.kept_writes, 0);
+            if requested.is_empty() {
+                assert!(target.writes.is_empty());
+            } else {
+                let mut full = vec![7, 0, requested.len() as u8];
+                let mut chosen = full.clone();
+                for (index, duty) in requested {
+                    full.extend([index, 0, 100, 0]);
+                    chosen.extend([index, 0, duty, 0]);
+                }
+                assert_eq!(target.writes, [(0x18, full), (0x18, chosen)], "{pid:04x}, mask {mask:06b}");
+            }
+        }
+    }
+}
+
+#[test]
 fn explicit_fans_can_stop_and_pumps_cannot() {
     for pid in [0x0c2a, 0x0c56] {
         let (family, dev, id) = rig(pid);
@@ -96,6 +160,87 @@ fn explicit_fans_can_stop_and_pumps_cannot() {
         assert_eq!(dev.reports().len(), 4);
         assert!(c.options().iter().all(|o| o.kind.fits(&o.value) && o.reopens));
         c.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+    }
+}
+
+#[test]
+fn detected_5000t_follows_fans_without_changing_the_port_tables() {
+    let (family, plug, id) = rig(0x0c2a);
+    plug.firmware.lock().unwrap().main().files.get_mut(&0x20).unwrap()[3..7].copy_from_slice(&[2, 0, 160, 0]);
+    for choice in [None, Some("auto"), Some("5000t.1")] {
+        let mut opts = Options::new();
+        if let Some(value) = choice {
+            opts.insert("external.device".into(), OptionValue::Choice(value.into()));
+        }
+        let dev = family.open(&id, &opts, &limit()).unwrap().unwrap();
+        let split = dev.options().into_iter().find(|o| o.id == "case.strips").unwrap();
+        assert_eq!(split.value, OptionValue::Switch(false));
+        assert!(split.reopens && !split.is_kept);
+        let lights = dev.clone().lights().unwrap();
+        let case = lights.zones().last().unwrap();
+        assert_eq!((case.id.as_str(), case.name.as_str(), case.offset, case.count), ("external1", "5000T RGB case", 48, 160));
+        let mut frame = [Rgb::BLACK; 208];
+        frame[48..].fill(Rgb::new(1, 2, 3));
+        lights.show(&frame, &limit()).unwrap();
+        dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        dev.close();
+        let mut fw = plug.firmware.lock().unwrap();
+        let t = fw.main();
+        assert_eq!(t.files[&0x22], [vec![0x12, 0], vec![0; 48 * 3], [1, 2, 3].repeat(160)].concat());
+        assert_eq!((t.kept_writes, t.commits), (0, 0));
+    }
+}
+
+#[test]
+fn splitting_the_5000t_preserves_all_six_strip_boundaries_and_never_writes_the_layout_twice() {
+    let (family, plug, id) = rig(0x0c2a);
+    let mut opts: Options = [("external.device".into(), OptionValue::Choice("5000t.1".into()))].into();
+    for split in [false, true, false] {
+        opts.insert("case.strips".into(), OptionValue::Switch(split));
+        let dev = family.open(&id, &opts, &limit()).unwrap().unwrap();
+        let lights = dev.clone().lights().unwrap();
+        assert_eq!(lights.led_count(), 208);
+        if split {
+            assert!(lights.zones().iter().skip(6).map(|z| (z.id.as_str(), z.offset, z.count)).eq([
+                ("case.top1", 48, 25),
+                ("case.side1", 73, 30),
+                ("case.bottom1", 103, 25),
+                ("case.top2", 128, 25),
+                ("case.side2", 153, 30),
+                ("case.bottom2", 183, 25),
+            ]));
+        } else {
+            assert_eq!(lights.zones()[6].id, "external1");
+        }
+        dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        dev.close();
+        let mut fw = plug.firmware.lock().unwrap();
+        let t = fw.main();
+        assert_eq!((t.kept_writes, t.commits), (2, 1));
+    }
+}
+
+#[test]
+fn the_xt_only_detects_a_connected_case_and_respects_other_external_selections() {
+    for (record, choice, external_leds) in [
+        ([0, 0, 160, 0], "auto", 0),
+        ([2, 1, 160, 0], "auto", 0),
+        ([2, 0, 160, 1], "auto", 0),
+        ([2, 0, 159, 0], "auto", 0),
+        ([2, 0, 160, 0], "none", 0),
+        ([2, 0, 160, 0], "ll.2", 32),
+    ] {
+        let (family, plug, id) = rig(0x0c2a);
+        plug.firmware.lock().unwrap().main().files.get_mut(&0x20).unwrap()[3..7].copy_from_slice(&record);
+        let opts =
+            [("external.device".into(), OptionValue::Choice(choice.into())), ("case.strips".into(), OptionValue::Switch(true))].into();
+        let dev = family.open(&id, &opts, &limit()).unwrap().unwrap();
+        assert!(!dev.options().iter().any(|o| o.id == "case.strips"));
+        assert_eq!(dev.clone().lights().unwrap().led_count(), 48 + external_leds);
+        if choice == "auto" {
+            assert_eq!(plug.firmware.lock().unwrap().main().kept_writes, 0);
+        }
+        dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
     }
 }
 

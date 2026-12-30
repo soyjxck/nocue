@@ -30,8 +30,12 @@ Assert-RegularPath (Get-Item -LiteralPath $root -Force)
 $required = @(
     '.gitattributes', '.gitignore', '.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml',
     'LICENSE', 'README.md', 'THIRD-PARTY.md', 'installer/noCUE.iss', 'installer/licenses/taffy.txt',
-    'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1',
+    'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1', 'tools/usb-report.py',
+    'tools/sign-update.ps1', 'tools/verify-update.ps1', 'crates/app/assets/update-key.bin',
+    'tools/firmware_report.py', 'tools/test_firmware_report.py',
     'crates/app/app.manifest', 'crates/app/assets/noCUE.ico', 'crates/app/ui/app.slint',
+    'crates/app/src/integrations/index.html', 'crates/app/src/integrations/dashboard.js',
+    'crates/app/src/integrations/style.css', 'crates/app/src/integrations/manifest.webmanifest', 'docs/images/nocue.svg',
     'crates/app/ui/fonts/HostGrotesk.ttf', 'crates/app/ui/fonts/OFL-HostGrotesk.txt',
     'crates/app/assets/demo/Hills.jpg', 'crates/app/assets/demo/Rings.gif', 'crates/app/assets/demo/Sunset.png',
     'crates/board/README.md', 'crates/board/modules/COPYING', 'crates/screen/DESIGNS.md',
@@ -93,6 +97,11 @@ try {
     try {
         foreach ($name in $public) {
             $bytes = [IO.File]::ReadAllBytes((Join-Path $root $name))
+            # Only an ECS1 P-256 public blob may occupy the key slot in the public source.
+            if ($name -eq 'crates/app/assets/update-key.bin' -and
+                ($bytes.Length -ne 72 -or [BitConverter]::ToString($bytes, 0, 8) -cne '45-43-53-31-20-00-00-00')) {
+                throw 'Expected a 72-byte CNG P-256 public key.'
+            }
             $text = [Text.Encoding]::UTF8.GetString($bytes) -replace '\\+', '/'
             if ($text -match ($private -join '|')) { throw "Check $name for a private path or credential." }
             $entry = $zip.CreateEntry("noCUE-$version/$name")

@@ -76,6 +76,8 @@ pub struct DemoDesk {
     /// What Windows' dialog would return, and how often it was opened.
     pub files: Vec<PathBuf>,
     pub dialogs: AtomicUsize,
+    #[cfg(test)]
+    pub firmware_visits: AtomicUsize,
     /// Windows says no to everything.
     pub refuses: bool,
     pub notifications: Notifications,
@@ -91,6 +93,8 @@ impl Default for DemoDesk {
             starts: AtomicBool::new(true),
             files: Vec::new(),
             dialogs: AtomicUsize::new(0),
+            #[cfg(test)]
+            firmware_visits: AtomicUsize::new(0),
             refuses: false,
             notifications: Notifications::On,
             told: Mutex::default(),
@@ -121,6 +125,12 @@ impl Desk for DemoDesk {
     }
 
     fn open_licence(&self) -> bool {
+        !self.refuses
+    }
+
+    #[cfg(test)]
+    fn open_firmware(&self) -> bool {
+        self.firmware_visits.fetch_add(1, Ordering::Relaxed);
         !self.refuses
     }
 

@@ -8,7 +8,7 @@
 
 Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
-<a href="https://github.com/soyjxck/nocue/releases/download/v0.2.1/noCUE-0.2.1-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.2.1 preview for Windows x64"></a>
+<a href="https://github.com/soyjxck/nocue/releases/download/v0.2.2/noCUE-0.2.2-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.2.2 preview for Windows x64"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
 
@@ -28,11 +28,13 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 [![RGB lighting with 29 effects](https://img.shields.io/badge/RGB-29%20effects-C33E8D)](#lighting-and-lcd)
 [![480 by 480 LCD](https://img.shields.io/badge/LCD-480%20%C3%97%20480-7856C4)](docs/COMPATIBILITY.md#lighting-and-screens)
 [![Five minutes of sensor history](https://img.shields.io/badge/sensor%20history-5%20min-16836C)](#lighting-and-lcd)
-[![Manual and timed scenes](https://img.shields.io/badge/scenes-manual%20%2B%20timed-446CB3)](#scenes-and-preview-limits)
+[![Scenes with app and time triggers](https://img.shields.io/badge/scenes-apps%20%2B%20schedules-446CB3)](#scenes-and-preview-limits)
+[![Optional in-app updates](https://img.shields.io/badge/app%20updates-optional-247A60)](#updates-data-and-feedback)
+[![Browser firmware checks for 14 wired models](https://img.shields.io/badge/firmware-14%20wired%20models-9153B2)](docs/FIRMWARE.md)
 
 ### [Get started](#get-started) · [Supported hardware](docs/COMPATIBILITY.md) · [Cooling and recovery](#cooling-and-recovery)
 
-[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.2.1) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.2.1/SHA256SUMS.txt) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
+[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.2.2) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.2.2/SHA256SUMS.txt) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
 
 </div>
 
@@ -55,7 +57,7 @@ Give your radiator fans a curve based on coolant temperature, let your case fans
 
 1. **Check your hardware.** You need 64-bit Windows 10 build 19041 or newer, or Windows 11, on x64. For USB devices, look for `VID_1B1C` and the four digits after `PID_` in Device Manager → Properties → Details → Hardware Ids. Compare them with the [compatibility tables](docs/COMPATIBILITY.md).
 2. **Quit iCUE from its tray menu** and close other tools controlling the same channels. You can keep iCUE installed. While iCUE is running, noCUE suspends normal control.
-3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.2.1/noCUE-0.2.1-x64.exe).** It installs the desktop app and an automatic Windows service. The preview is unsigned, so Windows may show “Unknown publisher”. The service installation needs administrator approval.
+3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.2.2/noCUE-0.2.2-x64.exe).** It installs the desktop app and an automatic Windows service. The installer has a detached noCUE signature. Windows may show “Unknown publisher” because the preview has no Authenticode certificate. The service installation needs administrator approval.
 4. **Choose the optional components.** Setup can disable iCUE at sign-in. It also offers [PawnIO](https://pawnio.eu/), a separate driver for supported CPU temperature, package power, memory sensors and memory lighting. Installing it requires an internet connection. You can skip it for USB cooling, supported LCDs and USB lighting.
 5. **Open Home and Devices.** Check the coolant reading and the RPM of each connected motor. Commander Core `0C32` is enabled by default. Other supported cooler models ask for permission. Choose **Not now** if you're unsure. You can change this under **Devices → your controller → Who controls it**.
 6. **Keep warnings visible.** In **Settings**, enable **Start with Windows** and **Warnings**, then select **Show a test**. The service can run without the tray app, but the tray app delivers notifications.
@@ -63,10 +65,16 @@ Give your radiator fans a curve based on coolant temperature, let your case fans
 <details>
 <summary>Check the installer download in PowerShell</summary>
 
-Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.2.1/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
+For a manual signature check, download the [installer signature](https://github.com/soyjxck/nocue/releases/download/v0.2.2/noCUE-0.2.2-x64.exe.sig) beside the installer. From a trusted copy of the source, run the following in PowerShell using your download path.
 
 ```powershell
-$file = 'noCUE-0.2.1-x64.exe'
+.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.2.2-x64.exe"
+```
+
+Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.2.2/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
+
+```powershell
+$file = 'noCUE-0.2.2-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
     throw 'The installer does not match this release.'
@@ -85,7 +93,17 @@ if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
 | Lighting Node, LS100 and LT100 | Lighting effects. A lighting port alone cannot regulate motor speed. |
 | Compatible 480 × 480 round LCDs | Sensor displays, clocks, pictures and animation. |
 | Selected Vengeance and Dominator DDR4/DDR5 | Memory lighting and supported sensor readings through PawnIO. |
-| Selected PSUs, headsets, mice, keyboards, mats and receivers | Monitoring, lighting or device settings vary by model, connection and firmware. PSU monitoring is read-only. |
+| [Corsair cases](docs/COMPATIBILITY.md#cases) | Obsidian 1000D, SPEC-OMEGA RGB, 5000T and 9000D AIRFLOW lighting through their controllers. Fan speed control depends on the motor connections. |
+| [HXi and RMi power supplies](docs/COMPATIBILITY.md#power-supplies) | Read-only monitoring over USB. Supported LINK supplies report through their System Hub. |
+| Selected headsets, mice, keyboards, mats and receivers | Monitoring, lighting or device settings vary by model, connection and firmware. |
+
+**New in 0.2.2** · Case lighting setup, a power supply dashboard, AXi, LINK and older Hydro monitoring, NEXUS touch controls, more mouse and keyboard settings, SCUF battery readings and extra button assignments. The [local dashboard, HTTP API, Prometheus metrics and OpenRGB bridge](docs/INTEGRATIONS.md) are optional. These additions have been tested with simulated devices.
+
+Find your model in the [USB product index](docs/USB.md) or see [what OpenLinkHub can do that noCUE still lacks](docs/OPENLINKHUB.md).
+
+| [Obsidian 1000D case lighting](docs/COMPATIBILITY.md#cases) | [HX1000i power monitoring](docs/COMPATIBILITY.md#power-supplies) |
+| :---: | :---: |
+| [![Demo showing the 1000D front-panel port selection and six case fans](docs/images/case.png)](docs/images/case.png) | [![Demo showing 431 W output, 43% load and three output rails](docs/images/power.png)](docs/images/power.png) |
 
 A recognised name alone does not guarantee that a device can be controlled. The [hardware list](docs/COMPATIBILITY.md) covers product IDs, model-specific restrictions, wireless connections and devices deliberately left in hardware mode.
 
@@ -118,7 +136,9 @@ A recognised name alone does not guarantee that a device can be controlled. The 
 
 A scene changes the cooling profile, lighting or display together. For example, create a **Night** scene with Quiet cooling and dimmed lights. Choose it on Home or from the tray, or set a time range. The strip above each editor tells you whether you are editing the active scene or the usual settings. Select **Same as usual** to remove a scene override.
 
-In this preview, manual selection and time ranges work. The editor also shows triggers for programs, locking the PC and switching off displays, but the desktop app does not send those events yet. It can clear existing scene-specific device options but cannot add new ones. Key remapping and macros are unavailable. Features in the source tree can be ahead of the app.
+In addition to manual selection and time ranges, noCUE can watch for the foreground program, running programs, Windows locking and displays switching off. Keep the app in the tray for those triggers. The editor can clear existing scene-specific device options but cannot add new ones.
+
+**Extra buttons and macros** are available on selected devices. Open **Devices → your device → Key assignments**. Choose an extra button or dial, then pick a media or lighting action or enter a shortcut such as `Ctrl+Shift+S`. A sequence such as `Ctrl+C, 200ms, Ctrl+V` plays once. [See supported keys and limits](docs/COMPATIBILITY.md#key-assignments).
 
 ## Cooling and recovery
 
@@ -135,9 +155,13 @@ On stop, sleep or update, the service tries to return control to the cooler. Com
 
 ## Updates, data and feedback
 
-- **Update** by running the new installer over the existing installation. Quit the tray app first, especially on early builds. Keep the app and service on the same version. Setup preserves settings and media.
+- **Device firmware** is under **Devices → select a wired keyboard or mouse → Check with Corsair**. noCUE pauses that device while cooling stays active. Corsair checks and installs firmware in your browser with your approval. When finished, close the tab and choose **Resume control**. See [eligible models and recovery](docs/FIRMWARE.md). The handoff has simulated tests only.
+- **Updating from 0.2.1 or earlier** requires one manual upgrade. Quit the tray app and run the [new installer](https://github.com/soyjxck/nocue/releases) over the existing installation. Setup updates the app and service together and preserves settings and media.
+- **To check for a new version of noCUE**, open **Settings → Updates → Check for updates**. Select **Install** when a newer version appears. **Include previews** is on by default for 0.x builds because the current releases are previews. Turning it off limits checks to stable releases.
+- **Automatic updates are optional.** Manual is the default. Notify checks GitHub daily while the app is running. Automatic also downloads the installer and opens Setup the next time you choose **Quit noCUE** after the download finishes. Closing the window to the tray or signing out does not start Setup. You can install sooner from Settings. Windows still asks for administrator approval.
+- **Downloads** use HTTPS and the official GitHub release. The app requires a matching [noCUE signature](docs/RELEASING.md#update-signatures), file size, SHA-256 and installer version before starting Setup. The verification key is built into noCUE. Preferences and cached downloads live under `%LOCALAPPDATA%\noCUE`. A failed check leaves the installed version alone. Automatic checks retry after an hour if GitHub is unavailable.
 - **Uninstall** through Windows Installed apps. Setup asks whether to keep settings and pictures. PawnIO is installed separately and may be in use by other programs.
-- **Local data** stays under `%ProgramData%\noCUE`, including settings, pictures and service logs. The app communicates with the local service over a Windows named pipe. It has no account system or usage analytics.
+- **Local data** includes service settings, pictures and logs under `%ProgramData%\noCUE`. noCUE stores button assignments separately in `%APPDATA%\noCUE\keys.json` for each Windows account. The app communicates with the local service over a Windows named pipe. It has no account system or usage analytics.
 - **Report a problem** with [a GitHub issue](https://github.com/soyjxck/nocue/issues/new). Include your Windows version, model, USB product ID, connection type, port layout and steps to reproduce. **Settings → Copy diagnostics** prepares a short report. Review it for personal details before posting. Keep serial numbers and private files out of public issues.
 
 ## Build from source

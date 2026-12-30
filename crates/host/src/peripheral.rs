@@ -364,6 +364,10 @@ struct Screen {
 }
 
 impl Screen {
+    fn kind(&self) -> DeviceKind {
+        if self.family.is_status_display() { DeviceKind::Accessory } else { DeviceKind::Screen }
+    }
+
     fn config(&self) -> (ScreenConfig, bool) {
         let settings = lock(&self.hub.settings).config.clone();
         (settings.screen_of(&self.id).clone(), settings.general.fahrenheit)
@@ -372,7 +376,7 @@ impl Screen {
     fn work(&mut self, run: &Run) {
         let mut retry = Retry::default();
         while !run.stop.is_requested() {
-            if !self.config().0.enabled || !retry.ready(self.hub.clock.now()) {
+            if (!self.family.is_status_display() && !self.config().0.enabled) || !retry.ready(self.hub.clock.now()) {
                 run.stop.wait(ms(200));
                 continue;
             }
@@ -395,7 +399,7 @@ impl Screen {
                     self.hub.log.problem(&format!("{} {:?} - {e}", self.name, e.fault));
                 }
                 retry.failed(self.hub.clock.now());
-                let missing = self.hub.missing(DeviceKind::Screen, &self.id, &self.name);
+                let missing = self.hub.missing(self.kind(), &self.id, &self.name);
                 lock(&self.hub.screens).insert(self.id.clone(), missing);
             } else {
                 lock(&self.hub.screens).remove(&self.id);
@@ -411,10 +415,11 @@ impl Screen {
         *opened = self.family.open(&self.id, &options, &Limit::new(ms(3000), &run.stop))?;
         let Some(dev) = opened.clone() else { return Ok(false) };
         self.name.clone_from(&dev.identity().name);
-        let report = || DeviceState { options: dev.options(), ..hub.connected(DeviceKind::Screen, dev.identity(), &[]) };
+        let kind = self.kind();
+        let report = || DeviceState { options: dev.options(), ..hub.connected(kind, dev.identity(), &[]) };
         lock(&hub.screens).insert(self.id.clone(), report());
         hub.log.event(&format!("Screen connected: {}.", self.name));
-        let mut renderer = (self.renderer)();
+        let mut renderer = (!self.family.is_status_display()).then(self.renderer);
         let minimum = period(dev.max_fps(), 60);
         let timer = Timer::new();
         let mut pictures = Pictures::default();
@@ -425,7 +430,7 @@ impl Screen {
         let mut is_first = true;
         while !run.stop.is_requested() {
             let (config, fahrenheit) = self.config();
-            if !config.enabled {
+            if renderer.is_some() && !config.enabled {
                 break;
             }
             let wanted = options_of(&hub, &self.id);
@@ -440,6 +445,13 @@ impl Screen {
                 }
                 lock(&hub.screens).insert(self.id.clone(), report());
             }
+            let Some(renderer) = renderer.as_mut() else {
+                dev.show_status(&hub.sensors().sensors, platform::wall_clock(), fahrenheit, &Limit::new(ms(900), &run.stop))?;
+                retry.reset();
+                due = next(due, SECOND, hub.clock.now());
+                timer.pause(due.saturating_sub(hub.clock.now()), &run.stop, run.event.as_ref());
+                continue;
+            };
             let now = hub.clock.now();
             let needed: Vec<_> = [now, now.saturating_add(AHEAD)]
                 .into_iter()

@@ -336,10 +336,19 @@ fn chips(session: &Session) -> Vec<Chip> {
     let names = session.names();
     let all = devices::sorted(state).into_iter().filter(|(device, _)| device.connected);
     let chip = |device: &DeviceState| {
-        let power = || state.values.get(&format!("{}/power", device.id)).copied().filter(|_| device.kind == DeviceKind::PowerSupply);
+        if let Some(link) = super::power::linked(state, device) {
+            return Some(Chip {
+                id: device.id.as_str().into(),
+                look: nocue_window::DeviceLook::Power,
+                spoken: format!("{} estimated output {}, on {}", link.name, link.output, names.device(&device.id)).into(),
+                name: link.name.into(),
+                value: format!("≈ {}", link.output).into(),
+                needs_attention: device.problem.is_some(),
+            });
+        }
         let (value, is_low) = match battery(session, device) {
             Some(full) => (units::reading("", full, SensorKind::Battery, false), is_nearly_empty(full)),
-            None => (units::reading("", power()?, SensorKind::Power, false), false),
+            None => (super::power::output(state, device)?, false),
         };
         let name = names.device(&device.id);
         let low = if is_low { ", nearly empty" } else { "" };

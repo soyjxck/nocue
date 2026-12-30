@@ -6,6 +6,7 @@
 
 mod bragi;
 mod classic;
+mod events;
 mod family;
 mod model;
 #[cfg(test)]
@@ -13,7 +14,7 @@ mod tests;
 
 pub use family::{HeadsetFamily, ReceiverFamily};
 use model::{Model, Series};
-use nocue_bragi::{Job, Property, SharedDevice};
+use nocue_bragi::{Job, Property, SharedDevice, Wrapping};
 use nocue_core::{
     color::Rgb,
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Fault, LedZone, LightingDevice, Measured, MeterDevice},
@@ -56,6 +57,7 @@ enum Transport {
 struct Stream {
     job: Option<Job>,
     earcups: Option<bool>,
+    firmware: Option<String>,
 }
 
 struct Headset {
@@ -64,6 +66,7 @@ struct Headset {
     stream: Mutex<Stream>,
     closed: AtomicBool,
     lights_open: AtomicBool,
+    keys_open: AtomicBool,
     // Odd while reachable. A stale handle must never act on a newly connected child.
     generation: AtomicU64,
 }
@@ -89,7 +92,7 @@ impl Headset {
         let mut stream = self.turn(limit)?;
         let short = limit.at_most(Duration::from_millis(150));
         let result = match &self.transport {
-            Transport::Classic(hid) => classic::status(&**hid, true, &short).map(|v| v.is_some()),
+            Transport::Classic(hid) => classic::status(&**hid, self.model, &short).map(|v| v.is_some()),
             Transport::Bragi(dev) if self.model.planes() => {
                 dev.wire().call(&short).property(Property::read_only(0x12)).map(|id| u16::from_le_bytes(id) == self.model.radio)
             }
@@ -103,6 +106,7 @@ impl Headset {
         limit.check()?;
         if online != self.online() {
             self.generation.fetch_add(1, Ordering::AcqRel);
+            stream.firmware = None;
             if !online {
                 let _ = self.release(&mut stream, limit);
             }
@@ -112,6 +116,49 @@ impl Headset {
 
     fn online(&self) -> bool {
         self.generation.load(Ordering::Acquire) % 2 == 1
+    }
+
+    /// Read once per headset connection. Firmware is optional and must not consume
+    /// the time needed to check radio presence or read the user's settings.
+    fn firmware(&self, role: Role, generation: u64, limit: &Limit) -> DeviceResult<Option<String>> {
+        let mut stream = self.turn(limit)?;
+        if self.model.series == Series::Hs80Usb
+            && let Transport::Classic(hid) = &self.transport
+        {
+            return Ok(hid.usb_version().and_then(classic::usb_version));
+        }
+        let receiver = role == Role::Receiver;
+        if !receiver {
+            if generation != self.generation.load(Ordering::Acquire) {
+                return Err(gone());
+            }
+            if stream.firmware.is_some() {
+                return Ok(stream.firmware.clone());
+            }
+        }
+        if limit.remaining() < Duration::from_millis(300) {
+            return Ok(None);
+        }
+        let short = limit.at_most(Duration::from_millis(120));
+        let answer = match &self.transport {
+            Transport::Classic(hid) if matches!(self.model.series, Series::Void | Series::Surround) => {
+                classic::firmware(&**hid, receiver, &short)
+            }
+            Transport::Bragi(dev) if !receiver => bragi::firmware(dev.wire(), &short),
+            // Older headsetdongle decodes a different offset for the receiver.
+            // Leave that field blank until its response layout is confirmed.
+            Transport::Bragi(dev) if !self.model.planes() => bragi::firmware(&dev.wire().at(Wrapping::ReportId(0))?, &short),
+            _ => return Ok(None),
+        };
+        limit.check()?;
+        let version = match answer {
+            Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => None,
+            result => result?,
+        };
+        if !receiver {
+            stream.firmware.clone_from(&version);
+        }
+        Ok(version)
     }
 
     fn release(&self, stream: &mut Stream, limit: &Limit) -> DeviceResult<()> {
@@ -164,6 +211,8 @@ struct Handle {
     generation: u64,
     zones: Vec<LedZone>,
     options: Mutex<Vec<DeviceOption>>,
+    events: Option<Box<dyn HidConnection>>,
+    mic_observed: AtomicBool,
 }
 
 impl Handle {
@@ -203,6 +252,18 @@ impl Handle {
                     is_kept: false,
                     reopens: false,
                 });
+                if matches!(dev.model.series, Series::Hs80 | Series::Hs80Max | Series::Xt) {
+                    options.push(DeviceOption {
+                        id: "mic_unmuted_light".into(),
+                        name: "Light the microphone when unmuted".into(),
+                        group: "Headset".into(),
+                        kind: OptionKind::Switch,
+                        value: OptionValue::Switch(true),
+                        usual: OptionValue::Switch(true),
+                        is_kept: false,
+                        reopens: false,
+                    });
+                }
             }
         }
         *lock(&self.options) = options.clone();
@@ -245,7 +306,9 @@ impl Device for Handle {
             if *value == OptionValue::Switch(false) {
                 dev.release(&mut stream, limit)?;
             }
-        } else if let Transport::Bragi(device) = &dev.transport {
+        } else if id != "mic_unmuted_light"
+            && let Transport::Bragi(device) = &dev.transport
+        {
             bragi::change(dev.model, device, id, value, limit)?;
         }
         if let Some(option) = lock(&self.options).iter_mut().find(|o| o.id == id) {
@@ -255,6 +318,9 @@ impl Device for Handle {
     }
     fn close(&self) {
         let Some(dev) = lock(&self.headset).take() else { return };
+        if let Some(events) = &self.events {
+            events.close();
+        }
         match self.role {
             Role::Receiver => dev.shutdown(),
             Role::Lights => {
@@ -284,13 +350,21 @@ impl MeterDevice for Handle {
         let _turn = dev.turn(limit)?;
         self.check(&dev)?;
         match &dev.transport {
-            Transport::Bragi(device) => bragi::readings(dev.model, device.wire(), limit),
-            Transport::Classic(hid) if matches!(dev.model.series, Series::Surround | Series::Hs80Usb) => {
-                // No battery or independent lighting. Check the handle without sending any command.
-                hid.discard_input()?;
-                Ok(vec![])
+            Transport::Bragi(device) => {
+                let mut values = bragi::readings(dev.model, device.wire(), limit)?;
+                // An optional event collection can disappear independently of the command interface.
+                if let Some(hid) = &self.events
+                    && let Ok(Some(change)) = events::microphone(&**hid, false, &self.mic_observed, limit)
+                {
+                    values.push(change);
+                }
+                limit.check()?;
+                Ok(values)
             }
-            Transport::Classic(hid) => classic::status(&**hid, dev.model.wireless(), limit)?.ok_or_else(gone),
+            Transport::Classic(hid) if dev.model.series == Series::Hs80Usb => {
+                Ok(events::microphone(&**hid, true, &self.mic_observed, limit)?.into_iter().collect())
+            }
+            Transport::Classic(hid) => classic::status(&**hid, dev.model, limit)?.ok_or_else(gone),
         }
     }
 }
@@ -330,7 +404,8 @@ impl LightingDevice for Handle {
                 if stream.job.is_none() {
                     stream.job = Some(device.acquire(limit)?);
                 }
-                if let Err(e) = bragi::frame(dev.model, device.wire(), frame, limit) {
+                let show_mic = !lock(&self.options).iter().any(|o| o.id == "mic_unmuted_light" && o.value == OptionValue::Switch(false));
+                if let Err(e) = bragi::frame(dev.model, device.wire(), frame, show_mic, limit) {
                     let _ = dev.release(&mut stream, &cleanup());
                     return Err(e);
                 }

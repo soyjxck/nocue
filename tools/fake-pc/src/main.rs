@@ -115,6 +115,7 @@ fn parts(folder: Option<&Path>) -> Result<Parts, String> {
     let pipe_log = log.clone();
     let plugged = || Arc::new(Plugged(&pc().usb));
     Ok(Parts {
+        firmware: None,
         lights: vec![plugged()],
         screens: vec![plugged()],
         meters: vec![plugged()],

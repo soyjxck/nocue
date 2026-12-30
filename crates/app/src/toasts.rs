@@ -160,6 +160,7 @@ fn note(what: &str, problem: &windows::core::Error) {
 fn target(message: &Message) -> &'static str {
     match message.fix {
         _ if message.code == TEST => TEST,
+        _ if message.code == "update" => "settings",
         Fix::OpenCooling => "cooling",
         Fix::OpenScreen => "screen",
         Fix::None | Fix::CloseIcue | Fix::SaveAgain | Fix::Allow(_) | Fix::Forbid(_) => "home",

@@ -2,7 +2,7 @@
 // Every device there is, and a page for each of them. What can be set on one is drawn from what its driver says, so a new device needs nothing here.
 
 import { Theme, Density, Icons } from "theme.slint";
-import { ShellData, StageData, StageGroup, DevicesData, DeviceRow, OptionLook, OptionRow, Mood } from "data.slint";
+import { ShellData, StageData, StageGroup, DevicesData, DeviceRow, DeviceLook, OptionLook, OptionRow, Mood } from "data.slint";
 import { Words, Soft, Label, Caption, Heading, Title, Icon, IconCell, Dock, Rule, Input, Pressable, Button, IconButton, UndoButton, Switch, Dropdown, NumberField, Slider, Scroller, Tiles, Middle } from "controls.slint";
 import { ColorWell } from "colors.slint";
 import { Plate, Badge, Nothing } from "messages.slint";
@@ -171,7 +171,7 @@ component OptionLine inherits VerticalLayout {
         }
     }
     Row {
-        is-first: root.option.group != "";
+        is-first: root.is-first || root.option.group != "";
         title: root.option.name;
         text: root.option.note;
         HorizontalLayout {
@@ -239,6 +239,98 @@ component OptionLine inherits VerticalLayout {
     }
 }
 
+component RailLine inherits HorizontalLayout {
+    in property <bool> heading;
+    in property <string> name;
+    in property <string> voltage;
+    in property <string> current;
+    in property <string> power;
+    height: Density.compact ? 27px : 32px;
+    property <bool> linked: DevicesData.supply.linked != "";
+    for cell[i] in (root.linked ? [root.name, root.voltage, root.current] : [root.name, root.voltage, root.current, root.power]): Words {
+        width: root.width / (root.linked ? 3 : 4);
+        text: cell;
+        horizontal-alignment: i == 0 ? left : right;
+        color: root.heading ? Theme.soft : Theme.ink;
+        font-size: root.heading ? Theme.label-size : Theme.body-size;
+        font-weight: i == 0 && !root.heading ? 600 : 400;
+    }
+}
+
+component PowerPanel inherits Section {
+    title: DevicesData.supply.linked == "" ? "Power delivered to the PC" : DevicesData.supply.linked + "  ·  Estimated output";
+    VerticalLayout {
+        spacing: 7px;
+        padding-bottom: 6px;
+        HorizontalLayout {
+            spacing: 10px;
+            Words {
+                text: DevicesData.supply.output == "" ? "No output reading" : DevicesData.supply.output;
+                font-size: DevicesData.supply.output == "" ? Theme.lead : Theme.figure;
+                font-weight: 600;
+            }
+            if DevicesData.supply.rating != "": Soft {
+                text: "of " + DevicesData.supply.rating + " rated";
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if DevicesData.supply.load != "": Words {
+                text: DevicesData.supply.load + " load";
+                font-size: Theme.lead;
+                font-weight: 600;
+            }
+        }
+        if DevicesData.supply.load != "": Rectangle {
+            height: 7px;
+            border-radius: 3.5px;
+            background: Theme.well;
+            Rectangle {
+                x: 0;
+                width: parent.width * DevicesData.supply.fraction;
+                border-radius: 3.5px;
+                background: Theme.chosen;
+            }
+        }
+        if DevicesData.supply.estimates != "": Soft {
+            text: "Estimated  ·  " + DevicesData.supply.estimates;
+            wrap: word-wrap;
+        }
+        Soft {
+            text: "Monitoring only. The power supply controls its own fan.";
+            font-size: Theme.label-size;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component FirmwarePanel inherits Section {
+    Row {
+        is-first: true;
+        title: DevicesData.firmware-title;
+        text: DevicesData.firmware-note;
+        result: DevicesData.firmware-status;
+        if DevicesData.firmware-action: VerticalLayout {
+            spacing: 4px;
+            Button {
+                text: DevicesData.firmware-paused ? "Resume control" : "Check with Corsair";
+                primary: DevicesData.firmware-paused;
+                enabled: DevicesData.can-firmware;
+                clicked => {
+                    if DevicesData.firmware-paused {
+                        DevicesData.resume-firmware();
+                    } else {
+                        DevicesData.check-firmware();
+                    }
+                }
+            }
+            if DevicesData.can-clear-pause: Button {
+                text: "Clear pause";
+                quiet: true;
+                clicked => { DevicesData.clear-pause(); }
+            }
+        }
+    }
+}
+
 component DevicePage inherits VerticalLayout {
     in property <length> inner;
     spacing: Density.compact ? 8px : 12px;
@@ -298,6 +390,7 @@ component DevicePage inherits VerticalLayout {
         }
     }
 
+    if DevicesData.firmware-action: FirmwarePanel {}
     if DevicesData.has-picture: Rectangle {
         height: Density.compact ? 124px : 190px;
         DeviceStage { }
@@ -363,6 +456,40 @@ component DevicePage inherits VerticalLayout {
         }
     }
 
+    if DevicesData.look == DeviceLook.power || DevicesData.supply.linked != "": PowerPanel {}
+    if DevicesData.rails.length > 0: Section {
+        RailLine {
+            heading: true;
+            name: "Output rail";
+            voltage: "Voltage";
+            current: "Current";
+            power: "Power";
+        }
+        for rail in DevicesData.rails: VerticalLayout {
+            Rule { height: 1px; }
+            RailLine {
+                name: rail.name;
+                voltage: rail.voltage;
+                current: rail.current;
+                power: rail.power;
+            }
+        }
+    }
+    if DevicesData.case-options.length > 0: Section {
+        title: "Case lighting";
+        VerticalLayout {
+            padding-top: 3px;
+            padding-bottom: 8px;
+            Soft {
+                text: DevicesData.case-help;
+                wrap: word-wrap;
+            }
+        }
+        for setting[i] in DevicesData.case-options: OptionLine {
+            option: setting;
+            is-first: i == 0;
+        }
+    }
     if DevicesData.readings.length > 0: Section {
         title: "Readings";
         Rectangle {
@@ -445,6 +572,42 @@ component DevicePage inherits VerticalLayout {
         }
     }
 
+    if DevicesData.keys.items.length > 0: Section {
+        title: "Key assignments";
+        Row {
+            is-first: true;
+            title: "Button or dial";
+            text: DevicesData.key-help;
+            Dropdown {
+                width: Density.compact ? 190px : 238px;
+                label: "Button or dial";
+                choices: DevicesData.keys;
+                enabled: DevicesData.can-assign;
+                choose(id) => { DevicesData.select-key(id); }
+            }
+        }
+        Row {
+            title: "Action";
+            text: DevicesData.key-detail;
+            HorizontalLayout {
+                spacing: 6px;
+                IconButton {
+                    icon: Icons.pen;
+                    label: "Edit shortcut or macro";
+                    enabled: DevicesData.can-assign;
+                    clicked => { DevicesData.assign("custom"); }
+                }
+                Dropdown {
+                    width: Density.compact ? 190px : 238px;
+                    label: "Action";
+                    choices: DevicesData.assignments;
+                    enabled: DevicesData.can-assign;
+                    choose(id) => { DevicesData.assign(id); }
+                }
+            }
+        }
+    }
+
     if DevicesData.options.length > 0: Section {
         for option[i] in DevicesData.options: OptionLine {
             option: option;
@@ -466,6 +629,7 @@ component DevicePage inherits VerticalLayout {
             }
         }
     }
+    if DevicesData.firmware-title != "" && !DevicesData.firmware-action: FirmwarePanel {}
 }
 
 export component DevicesPage inherits Scroller {
@@ -502,6 +666,7 @@ export component DevicesPage inherits Scroller {
                     clicked => { DevicesData.undo(); }
                 }
             }
+            if DevicesData.firmware-title != "": FirmwarePanel {}
             if DevicesData.devices.length > 0: Shelf {
                 in-sight: root.height - 2 * Theme.edge - Theme.pill - 12px - (DevicesData.strangers == "" ? 0px : 34px);
             }

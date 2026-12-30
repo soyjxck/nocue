@@ -7,6 +7,7 @@ mod hid;
 mod native;
 
 pub use hid::WindowsHid;
+pub use native::usb::WindowsUsb;
 pub use native::{Guard, SharedMutex};
 
 /// Every program that talks to a Corsair cooler holds this for as long as one question and its answer take. iCUE does as well.

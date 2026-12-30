@@ -35,6 +35,44 @@ pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 /// and far smaller. Settings that would not fit cannot be saved.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
+/// Change one part of the base configuration. A dashboard never replaces
+/// someone else's curve, device permissions or per-zone settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Adjustment {
+    Profile(String),
+    Lights(bool),
+    Brightness(u8),
+    Effect(crate::config::EffectKind),
+}
+
+impl Adjustment {
+    pub fn valid(&self, config: &NoCueConfig) -> bool {
+        match self {
+            Self::Profile(id) => {
+                matches!(id.as_str(), "quiet" | "balanced" | "performance" | "max")
+                    || config.cooling.profiles.iter().any(|profile| &profile.id == id)
+            }
+            Self::Brightness(value) => *value <= 100,
+            _ => true,
+        }
+    }
+    pub fn apply(&self, config: &mut NoCueConfig) {
+        if !self.valid(config) {
+            return;
+        }
+        match self {
+            Self::Profile(id) => config.cooling.active_profile_id.clone_from(id),
+            Self::Lights(on) => config.lighting.enabled = *on,
+            Self::Brightness(value) => config.lighting.brightness = *value,
+            Self::Effect(kind) if *kind != config.lighting.effect.kind => {
+                config.lighting.effect = crate::config::EffectSettings::usual(*kind)
+            }
+            Self::Effect(_) => (),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(clippy::large_enum_variant, reason = "there is only ever one at a time")]
@@ -43,6 +81,7 @@ pub enum Request {
     Config,
     SetCooling(CoolingConfig),
     SetLighting(LightingConfig),
+    Adjust(Adjustment),
     /// For every screen that has no settings of its own.
     SetScreen(ScreenConfig),
     /// For one screen. `None` takes its own settings away again.
@@ -82,8 +121,20 @@ pub enum Request {
     Identify {
         zone: String,
     },
+    /// Temporary colours for one connected lighting zone. Expire if the client goes away.
+    StreamZone {
+        device_id: String,
+        zone: String,
+        pixels: Vec<crate::color::Rgb>,
+    },
     /// Ends iCUE's processes so noCUE can use the cooler. Only ever sent from a button the user pressed.
     CloseIcue,
+    /// Release a supported wired device for the owner's browser. Success is Done.
+    PauseFirmware(crate::firmware::FirmwareTarget),
+    /// The owner has closed the updater. Success is Text with the new runtime version.
+    ResumeFirmware(crate::firmware::FirmwareTarget),
+    /// Only for a permanently removed device after a separate confirmation.
+    ClearFirmwarePause(crate::firmware::FirmwareTarget),
     /// Plain text for a bug report, without serial numbers or user names.
     Diagnostics,
     /// From now on this app presses keys, until its connection ends: it gets `ServiceEvent::Key`. These keys are to report. May be sent again with
@@ -115,6 +166,11 @@ pub type Reply = (Response, Option<Vec<u8>>);
 pub trait Handler: Send + Sync {
     /// `file` belongs to `AddMedia`. Must not panic, and must not contain paths or technical details in an error.
     fn handle(&self, request: Request, file: Option<Vec<u8>>) -> Reply;
+
+    /// The pipe obtains the caller's Windows session independently of the request body.
+    fn handle_from(&self, _session: Option<u32>, request: Request, file: Option<Vec<u8>>) -> Reply {
+        self.handle(request, file)
+    }
 
     /// Sent to every client once a second.
     fn state(&self) -> Arc<SystemState>;

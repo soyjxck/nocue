@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-param([string]$Compiler = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
+param(
+    [string]$Compiler = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    [switch]$SignUpdate
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Install Inno Setup 6 or specify -Compiler.' }
@@ -10,6 +13,7 @@ try {
     $workspace = $metadata | ConvertFrom-Json
     $version = ($workspace.packages | Where-Object name -eq 'nocue-service').version
     if ($version -notmatch '^\d+\.\d+\.\d+([.-][\w.-]+)?$') { throw 'Invalid noCUE version.' }
+    if ($SignUpdate) { & "$PSScriptRoot\sign-update.ps1" -Version $version -CheckKeyOnly }
     # The workspace pins +crt-static for this exact target. Cargo serialises access to the build directory.
     $triple = 'x86_64-pc-windows-msvc'
     $stage = Join-Path $workspace.target_directory "$triple\release"
@@ -35,7 +39,15 @@ try {
     if ($LASTEXITCODE) { throw 'Inno Setup compilation failed.' }
     # The source archive comes from this tree, including new files used by the build.
     & "$PSScriptRoot\source.ps1"
-    $checksums = foreach ($name in "noCUE-$version-x64.exe", "noCUE-$version-source.zip") {
+    $installer = "noCUE-$version-x64.exe"
+    $assets = @($installer, "noCUE-$version-source.zip")
+    if ($SignUpdate) {
+        & "$PSScriptRoot\sign-update.ps1" -Version $version
+        $assets += "$installer.sig"
+    } else {
+        Write-Host 'Unsigned local build. For an official release run package.ps1 -SignUpdate.'
+    }
+    $checksums = foreach ($name in $assets) {
         $digest = Get-FileHash -LiteralPath (Join-Path $out $name) -Algorithm SHA256
         "$($digest.Hash.ToLowerInvariant())  $name"
     }

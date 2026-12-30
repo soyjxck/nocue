@@ -43,7 +43,7 @@ use crate::{
     face::{Face, encode, row},
     keys::{self, FN},
     model::{Body, Duty, Job, Key, Model, Mouse, Speech, StepLight},
-    receiver::Receiver,
+    receiver::{List, Receiver},
     settings::{
         self, BRIGHTNESS, DPI_COLOR, DPI_LIGHT, DPI_STEP, LOCKED, NEVER, OWN, Register, SLEEP, SNIPER, SNIPER_COLOR, Settings, ask, keep,
     },
@@ -191,6 +191,12 @@ impl Unit {
         }
         let settings = if is_by_cable || model.keyboard().is_none() {
             Settings::read(model, is_by_cable, shines && problem.is_none(), &wire, limit)?
+        } else if matches!(&link, Link::Radio { receiver, .. } if !matches!(receiver.dongle.list, List::K57)) {
+            // Some firmware only answers battery queries. Do not lose those if optional queries time out.
+            match Settings::wireless_keyboard(model, &wire, &limit.at_most(OWN_TIME)) {
+                Err(e) if e.fault == Fault::Timeout => Settings::nothing(),
+                result => result?,
+            }
         } else {
             Settings::nothing()
         };
@@ -297,6 +303,17 @@ impl Unit {
 
     pub fn is_open(&self) -> bool {
         !self.is_closed.load(SeqCst)
+    }
+
+    pub fn cable_info(&self) -> Option<&HidInfo> {
+        matches!(self.link, Link::Cable { .. }).then(|| self.wire.info())
+    }
+
+    /// Revalidate the live runtime before asking it to give up control.
+    pub fn confirm_firmware(&self, expected: &str, limit: &Limit) -> DeviceResult<bool> {
+        self.check(limit)?;
+        self.wire.call(limit).mode()?;
+        Ok(crate::version(self.wire.call(limit).firmware()?) == expected)
     }
 
     fn check(&self, limit: &Limit) -> DeviceResult<()> {
@@ -460,6 +477,13 @@ impl Unit {
             }
         }
         self.write_due(limit)?;
+        if matches!(wire.info().product_id, 0x1BC0 | 0x2B14 | 0x2B31 | 0x2B0E) && matches!(self.link, Link::Cable { .. }) {
+            let points = match wire.call(&limit.at_most(OWN_TIME)).actuation() {
+                Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => Vec::new(),
+                result => result?,
+            };
+            self.state().settings.actuation(points, &self.face.lights);
+        }
         self.apply_dpi(limit)
     }
 
@@ -512,6 +536,7 @@ impl Unit {
     fn let_go(&self) {
         self.is_ours.store(false, SeqCst);
         let mut state = self.state();
+        state.settings.actuation(Vec::new(), &[]);
         (state.shown, state.flash, state.is_sniping, state.pressed) = (None, None, false, [0; 20]);
         for (_, key) in std::mem::take(&mut state.down) {
             if self.is_reported(&state, key) {
@@ -923,7 +948,29 @@ impl Unit {
         let Some(item) = item.filter(|item| id != LOCKED && item.option.kind.fits(value)) else {
             return Err(DeviceError::not_allowed(format!("The {} does not have that setting, or not that value.", self.model.name)));
         };
+        if let Some(key) = id.strip_prefix("actuation.").and_then(|id| id.parse::<u8>().ok()) {
+            let _control = lock_within(&self.control, limit)?;
+            let OptionValue::Number(n) = value else { return Err(DeviceError::not_allowed("Choose a valid actuation point.")) };
+            let point = u8::try_from(*n).map_err(|_| DeviceError::not_allowed("Choose a valid actuation point."))?;
+            self.wire(limit)?.call(limit).set_actuation(key, point)?;
+            self.state().settings.remember(id, value.clone());
+            return Ok(());
+        }
         if let Some(register) = item.register {
+            if self.model.keyboard().is_some() && matches!(self.link, Link::Radio { .. }) {
+                // This keyboard never enters software mode. There is no later opportunity to send a queued change.
+                if !self.is_awake() {
+                    return Err(DeviceError::not_allowed("Wake the keyboard and try again."));
+                }
+                let _control = lock_within(&self.control, limit)?;
+                let wire = self.wire(limit)?;
+                settings::write(register, value, wire, limit)?;
+                if settings::read(register, wire, limit)?.as_ref() != Some(value) {
+                    return Err(DeviceError::bad_reply("The keyboard did not confirm that setting."));
+                }
+                self.state().settings.remember(id, value.clone());
+                return Ok(());
+            }
             let is_written = self.is_awake()
                 && match self.write(register, value, limit) {
                     Err(e) if e.fault == Fault::Timeout && matches!(self.link, Link::Radio { .. }) => {
@@ -955,7 +1002,11 @@ impl Unit {
         let control = lock_within(&self.control, limit)?;
         let wire = self.wire(limit)?;
         let result = settings::write(register, value, wire, limit);
-        if control.is_some() || !result.as_ref().is_err_and(|e| e.fault == Fault::BadReply) {
+        if control.is_some()
+            || matches!(register, Register::FlashKey(_) | Register::Switch(0x0B | 0xD7))
+            || !self.model.shines(matches!(self.link, Link::Cable { .. }))
+            || !result.as_ref().is_err_and(|e| e.fault == Fault::BadReply)
+        {
             return result;
         }
         let result = wire.call(limit).software(SoftwareMode::Normal);
@@ -1136,7 +1187,7 @@ fn level(tenths: u16) -> Option<u16> {
     (1..=1000).contains(&tenths).then_some(tenths)
 }
 
-fn charging(code: u8) -> Option<bool> {
+pub(crate) fn charging(code: u8) -> Option<bool> {
     match code {
         1 => Some(true),
         // 3 is full, on the cable.

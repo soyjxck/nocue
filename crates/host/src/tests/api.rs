@@ -69,8 +69,10 @@ fn item(len: usize) -> MediaItem {
     MediaItem { id: ID.into(), name: "Image".into(), width: 10, height: 10, frame_count: 1, bytes: len as u64 }
 }
 fn api(r: &Rig, s: &Arc<Store>) -> Api {
-    Api { host: r.host.clone(), settings: s.clone(), media: s.clone(), memory: || true }
+    Api { host: r.host.clone(), settings: s.clone(), media: s.clone(), memory: || true, firmware: None }
 }
+
+mod firmware;
 
 #[test]
 fn handler_publishes_arc_identity_until_an_update_and_returns_saved_settings() {
@@ -164,6 +166,53 @@ fn diagnostics_contains_recent_events_and_no_device_id() {
     let Response::Text(report) = reply else { panic!("missing report") };
     assert!(report.contains("Cooling Normal") && report.contains("Recent service log") && report.contains("Fake connected."));
     assert!(!report.contains("board-secret"));
+}
+#[test]
+fn dashboard_changes_only_the_requested_setting() {
+    use nocue_core::config::EffectKind;
+    let r = Rig::new();
+    let api = api(&r, &Arc::default());
+    let adjust = |change| api.handle(Request::Adjust(change), None).0;
+    let before = api.config();
+    assert!(matches!(adjust(Adjustment::Profile("removed".into())), Response::Error(_)));
+    assert!(matches!(adjust(Adjustment::Brightness(101)), Response::Error(_)));
+    assert_eq!(api.config(), before);
+    let mut expected = (*before).clone();
+    expected.cooling.active_profile_id = "max".into();
+    expected.lighting.brightness = 10;
+    expected.lighting.effect = nocue_core::config::EffectSettings::usual(EffectKind::Spiral);
+    for change in [Adjustment::Profile("max".into()), Adjustment::Brightness(10), Adjustment::Effect(EffectKind::Spiral)] {
+        assert!(matches!(adjust(change), Response::Config(_)));
+    }
+    assert_eq!(*api.config(), expected);
+}
+#[test]
+fn streamed_colours_are_bounded_dimmed_and_temporary() {
+    use nocue_core::{color::Rgb, config::LightingConfig};
+    let mut r = Rig::new();
+    r.tick();
+    let api = api(&r, &Arc::default());
+    let submit = |count| {
+        api.handle(
+            Request::StreamZone { device_id: "board-secret".into(), zone: "ring".into(), pixels: vec![Rgb::new(100, 0, 0); count] },
+            None,
+        )
+        .0
+    };
+    assert!(matches!(submit(2), Response::Error(_)));
+    let lamp = r.hub.connected(DeviceKind::Lights, r.board.identity(), r.board.zones());
+    lock(&r.hub.lamps).insert(lamp.id.clone(), lamp);
+    assert!(matches!(submit(1), Response::Error(_)));
+    assert_eq!(submit(2), Response::Done);
+    let frame = |elapsed, enabled| {
+        let mut out = [Rgb::BLACK; 2];
+        let config = LightingConfig { enabled, brightness: 50, ..Default::default() };
+        lock(&r.hub.stream).apply("board-secret", r.board.zones(), &config, r.hub.clock.now() + crate::ms(elapsed), &mut out);
+        out
+    };
+    assert_eq!(frame(2999, true), [Rgb::new(50, 0, 0); 2]);
+    assert_eq!(frame(0, false), [Rgb::BLACK; 2]);
+    assert_eq!(frame(3000, true), [Rgb::BLACK; 2]);
 }
 #[test]
 fn identify_accepts_only_a_current_zone() {

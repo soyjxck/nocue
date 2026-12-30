@@ -10,9 +10,11 @@ mod composition;
 mod demo;
 #[allow(unsafe_code)]
 mod desktop;
+mod firmware;
 #[cfg(any(test, debug_assertions, feature = "demo"))]
 mod headless;
 mod icons;
+mod integrations;
 mod keys;
 mod logic;
 mod mail;
@@ -28,6 +30,7 @@ mod tests;
 mod toasts;
 mod tray;
 mod troubles;
+mod updates;
 
 use std::{
     path::PathBuf,
@@ -119,7 +122,15 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     let looks = desktop::looks();
     #[cfg(any(test, debug_assertions, feature = "demo"))]
     let looks = demo::looks().filter(|_| is_demo).unwrap_or(looks);
-    let ui = runtime::Ui::new(app::App::new(parts, desk, mail.clone(), clock, looks));
+    let mut application = app::App::new(parts, desk, mail.clone(), clock, looks);
+    application.core.integrations.available = !is_demo;
+    application.core.firmware.enabled = !is_demo;
+    if !is_demo {
+        updates::Updates::start(&mut application.core);
+    }
+    let user = (!is_demo).then(|| Arc::new(nocue_user::User::start(service.clone())));
+    application.core.keys.attach(user.clone());
+    let ui = runtime::Ui::new(application);
 
     // Without it, colours don't follow Windows and a second launch does nothing. No reason not to start.
     let looks_again = slint::Timer::default();
@@ -139,7 +150,17 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     if !is_demo {
         desktop::come_back_after_updates(TRAY_ONLY);
     }
-    service.listen(Box::new(move |event| mail.post(move |app| app.on_event(event))));
+    // An app that has closed its window still owes the device its media keys. The
+    // worker receives releases and disconnects even while Windows is moving a window.
+    let listener = user.as_ref().map(Arc::downgrade);
+    service.listen(Box::new(move |event| {
+        if let Some(user) = listener.as_ref().and_then(std::sync::Weak::upgrade) {
+            user.hear(&event);
+        }
+        if !matches!(event, nocue_core::ipc::ServiceEvent::Key(_)) {
+            mail.post(move |app| app.on_event(event));
+        }
+    }));
     if !tray_only {
         ui.open_window()?;
         #[cfg(any(test, debug_assertions, feature = "demo"))]
@@ -149,7 +170,15 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     }
     ui.add_tray_icon()?;
     let ended = slint::run_event_loop_until_quit();
+    if let Some(user) = user {
+        user.close();
+    }
     service.close();
+    if ended.is_ok()
+        && let Err(error) = ui.update_on_exit()
+    {
+        desktop::update_error(&error);
+    }
     ended
 }
 
@@ -210,6 +239,10 @@ impl Desk for UserDesk {
         // The installer puts it next to the program.
         let licence = self.program.with_file_name("LICENSE.txt");
         licence.exists() && desktop::open(&licence)
+    }
+
+    fn open_firmware(&self) -> bool {
+        desktop::open_firmware()
     }
 
     fn notify(&self, order: &Order) -> bool {

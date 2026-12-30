@@ -2,6 +2,7 @@
 use crate::{attempt, lock, supervisor::Supervisor};
 use nocue_core::{
     config::{NoCueConfig, ScreenConfig},
+    firmware::{FirmwareControl, FirmwareTarget},
     ipc::{Handler, MAX_MEDIA_BYTES, Reply, Request, Response, ServiceInfo},
     key::{Hands, KeyJobs},
     scene::{Chosen, Scene},
@@ -15,16 +16,65 @@ pub(crate) struct Api {
     pub settings: Arc<dyn SettingsStore>,
     pub media: Arc<dyn MediaLibrary>,
     pub memory: fn() -> bool,
+    pub firmware: Option<Arc<dyn FirmwareControl>>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Handoff {
+    Pause,
+    Resume,
+    Clear,
 }
 
 impl Api {
+    fn handoff(&self, session: Option<u32>, target: FirmwareTarget, action: Handoff) -> Result<Response, String> {
+        const UNAVAILABLE: &str = "Close iCUE and wait for the noCUE service to be ready, then try again.";
+        let Some(driver) = self.firmware.as_ref().filter(|_| target.valid()) else {
+            return Err("This device cannot be released for a firmware update.".into());
+        };
+        let here = || session.is_some_and(|s| s != 0 && s != u32::MAX && s == (self.host.hub.session)());
+        if !here() {
+            return Err("Use noCUE on the PC connected to the device.".into());
+        }
+        let _change = self.host.firmware_change.try_lock().map_err(|_| "A firmware request is already in progress.")?;
+        let state = driver.status();
+        if action == Handoff::Pause && (state.problem.is_some() || state.paused.is_some() || !state.targets.contains(&target)) {
+            return Err("The device is no longer available. Check Devices and try again.".into());
+        }
+        if action != Handoff::Pause && state.paused.as_ref() != Some(&target) {
+            return Err("This device is not paused. Check Devices and try again.".into());
+        }
+        if action == Handoff::Clear && !state.can_clear {
+            return Err("noCUE cannot confirm that the device has been removed.".into());
+        }
+        let run = self.host.active().filter(|run| self.host.can_handoff(run) && here()).ok_or(UNAVAILABLE)?;
+        if action == Handoff::Pause {
+            driver.pause(&target)?;
+            // A late iCUE start or a new service run must never grant permission to open the browser.
+            // Leave the durable pause in place until the owner resumes.
+            let ready = self.host.can_handoff(&run) && here() && {
+                let state = driver.status();
+                state.paused.as_ref() == Some(&target) && state.problem.is_none()
+            };
+            if !ready {
+                return Err("The handoff could not be confirmed. Close iCUE and resume the device in Devices.".into());
+            }
+            Ok(Response::Done)
+        } else if action == Handoff::Resume {
+            driver.resume(&target).map(Response::Text)
+        } else {
+            driver.clear(&target)?;
+            Ok(Response::Done)
+        }
+    }
+
     fn update(&self, change: impl Fn(&mut NoCueConfig)) -> Result<Response, String> {
         let updated = self.settings.update(&change)?;
         self.host.refresh(&*self.settings);
         Ok(Response::Config((*updated.config).clone()))
     }
 
-    fn dispatch(&self, request: Request, file: Option<Vec<u8>>) -> Result<Reply, String> {
+    fn dispatch(&self, session: Option<u32>, request: Request, file: Option<Vec<u8>>) -> Result<Reply, String> {
         let hub = &self.host.hub;
         if file.is_some() && !matches!(request, Request::AddMedia { .. }) {
             return Err("Unexpected file.".into());
@@ -36,6 +86,12 @@ impl Api {
             Request::Config => Response::Config((*self.config()).clone()),
             Request::SetCooling(c) => self.update(|v| v.cooling.clone_from(&c))?,
             Request::SetLighting(c) => self.update(|v| v.lighting.clone_from(&c))?,
+            Request::Adjust(change) => {
+                if !change.valid(&self.config()) {
+                    return Err("Choose a saved cooling profile or a brightness from 0 to 100.".into());
+                }
+                self.update(|config| change.apply(config))?
+            }
             Request::SetScreen(c) if is_known(&c) => self.update(|v| v.screen.clone_from(&c))?,
             Request::SetScreenOf { device_id, config } if config.as_ref().is_none_or(is_known) => self.update(|v| match &config {
                 Some(c) => _ = v.screens.insert(device_id.clone(), c.clone()),
@@ -78,6 +134,20 @@ impl Api {
                 }
                 Response::Done
             }
+            Request::StreamZone { device_id, zone, pixels } => {
+                let lamps = lock(&hub.lamps);
+                if device_id.len() > 256
+                    || zone.len() > 256
+                    || !(1..=4096).contains(&pixels.len())
+                    || !lamps
+                        .get(&device_id)
+                        .is_some_and(|d| d.connected && d.zones.iter().any(|z| z.id == zone && z.count == pixels.len()))
+                    || !lock(&hub.stream).push(device_id, zone, pixels, hub.clock.now())
+                {
+                    return Err("Choose a connected lighting zone and send one colour per LED.".into());
+                }
+                Response::Done
+            }
             Request::Identify { zone }
                 if !zone.is_empty()
                     && zone.len() <= 256
@@ -92,6 +162,9 @@ impl Api {
                 }
                 Response::Done
             }
+            Request::PauseFirmware(target) => self.handoff(session, target, Handoff::Pause)?,
+            Request::ResumeFirmware(target) => self.handoff(session, target, Handoff::Resume)?,
+            Request::ClearFirmwarePause(target) => self.handoff(session, target, Handoff::Clear)?,
             Request::Diagnostics => {
                 let state = hub.capture();
                 let codes = state.alerts.iter().map(|a| a.code.as_str()).collect::<Vec<_>>().join(", ");
@@ -151,7 +224,10 @@ fn take_down(screen: &mut ScreenConfig, id: &String) {
 
 impl Handler for Api {
     fn handle(&self, request: Request, file: Option<Vec<u8>>) -> Reply {
-        match attempt(|| self.dispatch(request, file)) {
+        self.handle_from(None, request, file)
+    }
+    fn handle_from(&self, session: Option<u32>, request: Request, file: Option<Vec<u8>>) -> Reply {
+        match attempt(|| self.dispatch(session, request, file)) {
             Some(Ok(reply)) => reply,
             // Store errors are written for the user by contract. Panics never cross the pipe.
             Some(Err(reason)) => (Response::Error(reason), None),
@@ -159,7 +235,18 @@ impl Handler for Api {
         }
     }
     fn state(&self) -> Arc<SystemState> {
-        attempt(|| self.host.hub.capture()).unwrap_or_default()
+        let mut state = attempt(|| self.host.hub.capture()).unwrap_or_default();
+        if let Some(firmware) = &self.firmware {
+            let mut status = attempt(|| firmware.status()).unwrap_or_else(|| nocue_core::firmware::FirmwareState {
+                problem: Some("Cannot check the firmware handoff. Restart noCUE after closing the updater.".into()),
+                ..Default::default()
+            });
+            if status.paused.is_some() || status.problem.is_some() || self.host.active().is_none() {
+                status.targets.clear();
+            }
+            Arc::make_mut(&mut state).firmware = status;
+        }
+        state
     }
     fn lend(&self, hands: Arc<dyn Hands>, jobs: KeyJobs) {
         self.host.hub.desk.lend(hands, jobs);

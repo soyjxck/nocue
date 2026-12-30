@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Every device: what it is, how it is, what the user calls it and its parts, and what can be set on it beyond cooling, lights and screens.
-//! Nothing here knows any device. It shows what the driver says there is.
+//! The driver supplies every option and choice. Case lighting is grouped above the other settings.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -12,7 +12,8 @@ use nocue_core::{
     state::{ChannelState, CoolingStatus, DeviceKind, DeviceState, SystemState},
 };
 use nocue_window::{
-    Choice, DeviceLook as Look, DeviceRow, DevicesData, MainWindow, MessageCard, Number, OptionLook, OptionRow, PartRow, Reading, StageData,
+    Choice, DeviceLook as Look, DeviceRow, DevicesData, MainWindow, MessageCard, Number, OptionLook, OptionRow, PartRow, RailReading,
+    Reading, StageData,
 };
 use slint::ComponentHandle;
 
@@ -56,6 +57,7 @@ struct Held {
 
 #[derive(Default)]
 pub struct DevicesPage {
+    pub keys: crate::keys::Editor,
     pub groups: super::fan_groups::FanGroups,
     pub grouping: bool,
     /// The one whose page is open, and the one that was open last.
@@ -75,6 +77,8 @@ pub struct DevicesPage {
     devices: Rows<DeviceRow>,
     messages: Rows<MessageCard>,
     readings: Rows<Reading>,
+    rails: Rows<RailReading>,
+    case_options: Rows<OptionRow>,
     part_rows: Rows<PartRow>,
     options: Rows<OptionRow>,
     choices: BTreeMap<String, Rows<Choice>>,
@@ -99,6 +103,7 @@ impl DevicesPage {
 
     pub fn back(&mut self, cx: &mut Cx<'_>) {
         self.let_go(cx);
+        self.keys = Default::default();
         self.grouping = false;
         self.open = None;
         self.picking = None;
@@ -242,6 +247,7 @@ impl DevicesPage {
         if session.hardware().is_some() {
             self.open = self.open.take().filter(|id| absent.contains(&id) || !is_absent(&id));
         }
+        crate::firmware::show(cx.core, &data, self.opened());
         data.set_can_undo(session.can_undo_devices());
         data.set_is_open(self.open.is_some());
         data.set_last(self.last.as_deref().unwrap_or_default().into());
@@ -275,7 +281,7 @@ impl DevicesPage {
         });
         data.set_devices(self.devices.show(rows.into_iter().chain(absent)));
         let strangers = devices::strangers(hardware);
-        let has_any = !hardware.devices.is_empty() || !strangers.is_empty();
+        let has_any = !hardware.devices.is_empty() || !strangers.is_empty() || !data.get_firmware_title().is_empty();
         data.set_strangers(strangers.into());
         data.set_nothing(
             match session.state().map(|s| s.cooling) {
@@ -324,6 +330,7 @@ impl DevicesPage {
         data.set_look(device.map_or(Look::Other, look));
         data.set_facts(devices::facts(device, own, names).into());
         data.set_is_absent(device.is_none());
+        self.keys.show(core, data, device);
 
         let is_there = device.is_some_and(|d| d.connected);
         let messages = device.map(|d| devices::messages(session, d)).unwrap_or_default();
@@ -339,7 +346,10 @@ impl DevicesPage {
         data.set_has_lights(device.is_some_and(|d| !d.zones.is_empty()));
         data.set_has_screen(is_there && device.is_some_and(|d| d.kind == DeviceKind::Screen));
 
-        data.set_readings(self.readings.show(readings(session, hardware, id)));
+        let (summary, rails) = device.zip(session.state()).map(|(d, state)| super::power::panel(state, d)).unwrap_or_default();
+        data.set_supply(summary);
+        data.set_rails(self.rails.show(rails));
+        data.set_readings(self.readings.show(device.filter(|_| is_there).map(|d| readings(session, hardware, d)).unwrap_or_default()));
 
         let parts = device.map(|d| devices::parts(d, hardware)).unwrap_or_default();
         // A single light doesn't need a name besides that of its device.
@@ -368,15 +378,27 @@ impl DevicesPage {
             }
         }
         let mut rows = Vec::with_capacity(options.len());
+        let mut case_rows = Vec::new();
+        let mut help = "";
         for group in groups {
-            let mut heading = group;
+            let case = options.iter().filter(|o| o.group == group).find_map(case_help);
+            let target = match case {
+                Some(text) => {
+                    help = text;
+                    &mut case_rows
+                }
+                None => &mut rows,
+            };
+            let mut heading = if case.is_some() && group == "Case lighting" { "" } else { group };
             for option in options.iter().filter(|o| o.group == group) {
                 if let Some(row) = self.option_row(window, option, own, heading) {
-                    rows.push(row);
+                    target.push(row);
                     heading = "";
                 }
             }
         }
+        data.set_case_help(help.into());
+        data.set_case_options(self.case_options.show(case_rows));
         data.set_options(self.options.show(rows));
     }
 
@@ -485,6 +507,29 @@ fn ask_for_name(cx: &mut Cx<'_>, name: String, usual: &str, set: impl FnOnce(&mu
     });
 }
 
+/// Only offer setup for wiring that this controller actually supports. An adapter can have
+/// something else attached, and a case owner may have moved the original wiring.
+fn case_help(option: &DeviceOption) -> Option<&'static str> {
+    if option.id == "case.port" {
+        return Some("Choose the RGB port wired to the 1000D. Count only extra lights in that port’s settings below.");
+    }
+    let xt = "For a 5000T, use automatic detection or choose the 5000T on the external RGB port. Set colours in Lighting.";
+    if option.id == "case.strips" {
+        return Some(xt);
+    }
+    let OptionKind::Choice(choices) = &option.kind else { return None };
+    let offers = |id: &str| choices.iter().any(|c| c.id == id);
+    if offers("spec-omega") {
+        Some("With factory wiring, choose one SPEC-OMEGA front strip on port 1 and two HD RGB fans on port 2.")
+    } else if option.id == "external.device" && offers("5000t.1") {
+        Some(xt)
+    } else if option.id.ends_with(".lights") && offers("9000d.1") {
+        Some("Choose the case wired to each LINK adapter. Set colours for the whole case or its individual sections in Lighting.")
+    } else {
+        None
+    }
+}
+
 pub fn look(device: &DeviceState) -> Look {
     match device.kind {
         DeviceKind::Cooler => Look::Cooler,
@@ -560,7 +605,10 @@ fn glance(session: &Session, hardware: &SystemState, device: &DeviceState) -> St
         if battery(session, device).is_some() {
             return None;
         }
-        let first = readings(session, hardware, &device.id).into_iter().next()?;
+        if let Some(output) = session.state().and_then(|s| super::power::output(s, device)) {
+            return Some(format!("{output} output"));
+        }
+        let first = readings(session, hardware, device).into_iter().next()?;
         Some(format!("{}: {}", first.name, first.value))
     };
     let parent =
@@ -620,12 +668,15 @@ fn battery_id(device: &str) -> String {
 }
 
 /// Everything it measures, except for what stands next to its fans.
-fn readings(session: &Session, hardware: &SystemState, device: &str) -> Vec<Reading> {
+fn readings(session: &Session, hardware: &SystemState, device: &DeviceState) -> Vec<Reading> {
     let Some(state) = session.state() else { return Vec::new() };
-    let all = hardware::sensors_of(hardware, device);
-    all.filter(|(part, _)| hardware::channel_with_sensor(hardware, device, part).is_none())
+    let all = hardware::sensors_of(hardware, &device.id);
+    let linked = super::power::linked(state, device);
+    all.filter(|(part, _)| device.kind != DeviceKind::PowerSupply || !super::power::in_panel(part))
+        .filter(|(part, _)| !linked.as_ref().is_some_and(|psu| psu.includes(part)))
+        .filter(|(part, _)| hardware::channel_with_sensor(hardware, &device.id, part).is_none())
         .filter_map(|(_, s)| {
-            let name = session.names().measurement(device, s);
+            let name = session.names().measurement(&device.id, s);
             let value = units::reading(&s.id, *state.values.get(&s.id)?, s.kind, session.fahrenheit());
             Some(Reading { spoken: format!("{name}: {value}").into(), name: name.into(), value: value.into() })
         })

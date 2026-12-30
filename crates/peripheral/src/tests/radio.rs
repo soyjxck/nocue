@@ -11,7 +11,7 @@ use nocue_core::{
     device::{Family, Fault, Found, LightingDevice, MeterDevice},
     key::{KeyChange, KeyDevice, Press},
     limit::Limit,
-    option::Options,
+    option::{OptionValue, Options},
     sensor::SensorKind,
     state::DeviceKind,
 };
@@ -54,6 +54,10 @@ fn pair(firmware: &mut Bragi, product: u16, children: &[(u8, &str, &str)], onlin
         list.extend(id.as_bytes());
         let target = firmware.target(*number);
         fill(target, model);
+        if product == 0x1B62 {
+            target.properties.insert(0x11, vec![0x1C, 0x1B]);
+            target.properties.insert(0x12, vec![low, high]);
+        }
         target.properties.insert(0x40, vec![0, 0]);
         target.properties.insert(0xE1, vec![0]);
         target.silent = online >> number & 1 == 0;
@@ -154,7 +158,7 @@ fn nobody_finds_anything_behind_a_closed_receiver() {
     let parent = Some("receiver:D0NGLE");
     let board = ("keyboard:BOARD2", "K100 AIR WIRELESS", parent);
     let mouse = ("mouse:MOUSE1", "M75 WIRELESS", parent);
-    // The third is not there now. Of a wireless keyboard, only the battery.
+    // The third is not there now. The wireless keyboard has no light or key jobs.
     assert_eq!(brief(&family.found_meters()), [board, mouse, receiver[0]]);
     assert_eq!(brief(&family.found_lights()), [mouse]);
     assert_eq!(brief(&family.found_keys()), [mouse]);
@@ -167,12 +171,192 @@ fn nobody_finds_anything_behind_a_closed_receiver() {
     assert!(hub.read(&soon()).unwrap_err().is_lost());
 }
 
+#[test]
+fn k57_uses_only_read_queries_and_checks_the_awake_target() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1B62, &[(2, "K57 RGB WIRELESS", "ABC123")], 4);
+    let family = family(&world, QUICK);
+    radio.firmware().main().files.remove(&0x24);
+    radio.firmware().target(2).properties.insert(0x11, vec![0, 0]);
+    let hub = radio.open(&family);
+    assert_eq!(family.found_meters().len(), 1);
+    radio.firmware().target(2).properties.insert(0x11, vec![0x1C, 0x1B]);
+    radio.firmware().target(2).properties.insert(0x12, vec![0xBC, 0x1B]);
+    thread::sleep(QUICK.radio);
+    hub.read(&soon()).unwrap();
+    assert_eq!(family.found_meters().len(), 1);
+    radio.firmware().target(2).properties.insert(0x12, vec![0x6E, 0x1B]);
+    eventually("the K57", || {
+        hub.read(&soon()).unwrap();
+        family.found_meters().len() == 2
+    });
+    let meter = family.meter("keyboard:1B6E");
+    assert_eq!(meter.read(&soon()).unwrap()[0].value, 75.0);
+    assert!(meter.options().is_empty() && family.found_lights().is_empty() && family.found_keys().is_empty());
+    assert_eq!(radio.events.open_count(), 0);
+    radio.online(6, false);
+    eventually("ambiguous targets removed", || {
+        hub.read(&soon()).unwrap();
+        family.found_meters().len() == 1
+    });
+    assert!(meter.read(&soon()).unwrap_err().is_lost());
+    meter.close();
+    hub.close();
+    assert!(radio.main.reports().iter().all(|report| report[2] == 0x02));
+    assert!(radio.is_let_go());
+}
+
+#[test]
+fn wireless_keyboard_settings_leave_profiles_keys_and_the_receiver_alone() {
+    let mut tested = 0;
+    for model in all().filter(|model| model.has_battery && model.keyboard().is_some()) {
+        let world = World::new();
+        let product = match model.speech {
+            Speech::First if model.products.contains(&0x2B10) => 0x2B07,
+            Speech::First => 0x1BDC,
+            _ => 0x2B1B,
+        };
+        let radio = Radio::plug(&world, product, &[(1, model.name, "ABC123")], 2);
+        let family = family(&world, CALM);
+        let _hub = radio.open(&family);
+        let id = family.found_meters().into_iter().find(|item| item.parent.is_some()).unwrap().id;
+        let cable: Options = [("brightness".into(), OptionValue::Number(25)), ("sleep.time".into(), choice("30"))].into();
+        let meter = Family::<dyn MeterDevice>::open(&*family, &id, &cable, &soon()).unwrap().unwrap();
+        let options = meter.options();
+        assert_eq!(
+            options.len(),
+            if model.products.contains(&0x2B02) {
+                2
+            } else if model.products.contains(&0x1BAB) {
+                7
+            } else {
+                6
+            },
+            "{}",
+            model.name
+        );
+        assert_eq!((&*options[0].id, &*options[1].id), ("wireless.brightness", "wireless.sleep.time"));
+        assert_eq!(options[1].value, choice("15"));
+        assert_eq!(radio.firmware().target(1).kept_writes, 0);
+        assert!(!options[1].kind.fits(&choice("never")));
+        assert_eq!(options[1].kind.fits(&choice("1")), product != 0x2B07);
+        radio.main.clear();
+        let (register, value, bytes) = if model.products.contains(&0x1B6E) {
+            (0x44, choice("2"), vec![2])
+        } else {
+            (0x02, OptionValue::Number(70), 700u16.to_le_bytes().to_vec())
+        };
+        for _ in 0..2 {
+            meter.set_option("wireless.brightness", &value, &soon()).unwrap();
+            meter.set_option("wireless.sleep.time", &choice("5"), &soon()).unwrap();
+        }
+        assert_eq!(radio.firmware().target(1).properties[&register], bytes);
+        assert_eq!(radio.firmware().target(1).properties[&0x0E], 300_000u32.to_le_bytes());
+        assert_eq!(radio.firmware().target(1).kept_writes, 2);
+        assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+        assert_eq!(meter.options()[0].value, value);
+        assert_eq!(meter.options()[1].value, choice("5"));
+        if !model.products.contains(&0x2B02) {
+            meter.set_option("wireless.lock.alttab", &switch(true), &soon()).unwrap();
+            assert_eq!(radio.firmware().target(1).properties[&0x4a], [3]);
+        }
+        if model.products.contains(&0x1BAB) {
+            meter.set_option("wireless.brightness.auto", &switch(true), &soon()).unwrap();
+            assert_eq!(radio.firmware().target(1).properties[&0xc4], [1]);
+        }
+        let at = if model.speech == Speech::First { 2 } else { 4 };
+        for report in radio.main.reports() {
+            assert!(report[at] == 2 || (report[at] == 1 && matches!(report[at + 1], 0x02 | 0x44 | 0x0E | 0x4A | 0xC4)));
+        }
+        tested += 1;
+    }
+    assert_eq!(tested, 8);
+}
+
+#[test]
+fn wireless_vanguard_can_pick_the_two_flash_tap_keys() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x2B1B, &[(1, "VANGUARD 96 WIRELESS", "ABC123")], 2);
+    let family = family(&world, CALM);
+    let _hub = radio.open(&family);
+    radio.firmware().target(1).properties.insert(0xFE, vec![4]);
+    radio.firmware().target(1).properties.insert(0xFF, vec![7]);
+    let id = family.found_meters().into_iter().find(|device| device.parent.is_some()).unwrap().id;
+    let meter = family.meter(&id);
+    meter.set_option("wireless.flash.key1", &choice("26"), &soon()).unwrap();
+    meter.set_option("wireless.flash.key2", &choice("22"), &soon()).unwrap();
+    meter.set_option("wireless.flash.tap", &choice("last"), &soon()).unwrap();
+    assert_eq!(radio.firmware().target(1).properties[&0xFE], [26]);
+    assert_eq!(radio.firmware().target(1).properties[&0xFF], [22]);
+    assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+    assert!(radio.firmware().target(1).writes.is_empty());
+}
+
+#[test]
+fn scimitar_power_options_are_confirmed_on_the_radio() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "SCIMITAR RGB ELITE WIRELESS", "ABC123")], 2);
+    let family = family(&world, CALM);
+    let _hub = radio.open(&family);
+    radio.firmware().target(1).properties.insert(0x0B, vec![0]);
+    radio.firmware().target(1).properties.insert(0xD7, vec![0]);
+    let lights = family.lights("mouse:ABC123");
+    for _ in 0..2 {
+        lights.set_option("power.saving", &switch(true), &soon()).unwrap();
+        lights.set_option("motion.saving", &switch(true), &soon()).unwrap();
+    }
+    assert_eq!(radio.firmware().target(1).kept_writes, 2);
+    assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+}
+
+#[test]
+fn sleeping_or_refusing_keyboard_does_not_queue_changes_or_enter_software_mode() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "K100 AIR WIRELESS", "ABC123")], 2);
+    let family = family(&world, CALM);
+    let _hub = radio.open(&family);
+    let meter = family.meter("keyboard:ABC123");
+    let change = || meter.set_option("wireless.brightness", &OptionValue::Number(50), &soon());
+    radio.main.clear();
+    let at = radio.firmware().commands;
+    radio.firmware().reject = Some(at + 2);
+    assert_eq!(change().unwrap_err().fault, Fault::BadReply);
+    assert_eq!(radio.main.reports().len(), 2);
+    assert_eq!(meter.options()[0].value, OptionValue::Number(100));
+    // A missing read-back is not confirmation either.
+    radio.firmware().reject = Some(at + 5);
+    assert_eq!(change().unwrap_err().fault, Fault::BadReply);
+    assert_eq!(meter.options()[0].value, OptionValue::Number(100));
+    assert_eq!(radio.firmware().target(1).kept_writes, 1);
+    radio.online(0, true);
+    eventually("asleep", || !family.receivers.all()[0].is_awake(1));
+    radio.main.clear();
+    assert_eq!(change().unwrap_err().fault, Fault::NotAllowed);
+    assert!(radio.main.reports().is_empty());
+    assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+}
+
+#[test]
+fn unknown_or_disabled_wireless_settings_leave_the_battery_available() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x2B07, &[(1, "K65 PLUS WIRELESS", "ABC123")], 2);
+    let family = family(&world, CALM);
+    let _hub = radio.open(&family);
+    radio.firmware().target(1).properties.remove(&0x02);
+    radio.firmware().target(1).properties.remove(&0x4A);
+    radio.firmware().target(1).properties.insert(0x0D, vec![0]);
+    let meter = family.meter("keyboard:ABC123");
+    assert!(meter.options().is_empty());
+    assert_eq!(meter.read(&soon()).unwrap()[0].value, 75.0);
+}
+
 /// Every receiver with everything that can be behind it: all wireless mice and keyboards of its generation.
 #[test]
 fn every_wireless_model_behind_its_receiver() {
     for dongle in DONGLES {
         let is_new = dongle.speech != Speech::First;
         let models: Vec<&str> = match dongle.products[0] {
+            0x1B62 => vec!["K57 RGB WIRELESS"],
             0x1B94 => vec![KATAR_PRO_WIRELESS.name],
             0x2B07 => vec!["K65 PLUS WIRELESS"],
             _ => {
@@ -189,12 +373,17 @@ fn every_wireless_model_behind_its_receiver() {
             let model = model(name);
             let found = family.found_meters();
             let found = found.iter().find(|found| found.name == *name).unwrap_or_else(|| panic!("{name}"));
-            assert_eq!(found.id.ends_with(":ABC123"), !model.is_nameless && *name != KATAR_PRO_WIRELESS.name, "{}", found.id);
+            assert_eq!(
+                found.id.ends_with(":ABC123"),
+                !model.is_nameless && *name != KATAR_PRO_WIRELESS.name && product != 0x1B62,
+                "{}",
+                found.id
+            );
 
             let meter = family.meter(&found.id);
             let values: Vec<_> = meter.read(&soon()).unwrap().into_iter().map(|one| (one.id, one.kind, one.value)).collect();
             assert_eq!(values, [("battery".into(), SensorKind::Battery, 75.0), ("charging".into(), SensorKind::Switch, 0.0)], "{name}");
-            assert_eq!(meter.options().is_empty(), model.shines(false) || model.keyboard().is_some(), "{name}");
+            assert_eq!(meter.options().is_empty(), model.shines(false) || product == 0x1B62, "{name}");
 
             let is_lit = model.shines(false);
             assert_eq!(family.found_lights().len(), usize::from(is_lit), "{name}");

@@ -174,6 +174,26 @@ fn stop_during_setup_uses_independent_deadline_for_rollback() {
 }
 
 #[test]
+fn setup_returning_after_yield_leaves_mode_and_rescue_to_the_supervisor() {
+    let rig = Rig::new();
+    let stop = Stop::new();
+    let pass = Limit::new(Duration::from_secs(2), &stop);
+    *rig.hid.filter.lock().unwrap() = Some(Arc::new(move |_, q, _| {
+        if q[2] == 13 {
+            // The driver has accepted this command but has not returned to noCUE yet.
+            stop.yield_control();
+        }
+    }));
+    assert_eq!(rig.open(&pass).err().unwrap().fault, Fault::Stopped);
+    assert_eq!(rig.hid.first().sent().last().unwrap()[2], 13);
+    assert_eq!(rig.controller.mode(), 2);
+    assert!(rig.hid.first().closed.load(Ordering::Acquire));
+    // Stopping the old loop must not clear the rescue obligation if the new owner goes away.
+    assert_eq!(rig.hand_back(Which::All, Duration::from_millis(500)), Handback::Done { rescued: true });
+    assert_eq!(rig.controller.mode(), 1);
+}
+
+#[test]
 fn setup_panic_rolls_back_and_closes() {
     let rig = Rig::new();
     *rig.hid.filter.lock().unwrap() = Some(Arc::new(|_, q, _| {

@@ -26,6 +26,7 @@ struct Sim {
     target: u8,
     model: Model,
     status: [u8; 5],
+    firmware: [u8; 5],
     mode: u8,
     stop: Option<(u8, Stop)>,
     lit: bool,
@@ -39,6 +40,10 @@ impl Firmware for Sim {
         }
         if self.model.bragi() {
             assert_eq!(q.len(), 64);
+            if self.model.wireless() && !self.model.planes() && q[1] == 8 {
+                assert_eq!(q, padded(&[2, 8, 2, 0x13], 64));
+                return self.bragi.report(q, now);
+            }
             assert_eq!(&q[..2], &[2, 8 + self.target]);
             let used = match q[2] {
                 1 if q[3] == 3 => {
@@ -67,7 +72,7 @@ impl Firmware for Sim {
                         _ => panic!("unexpected kept setting"),
                     }
                 }
-                2 if matches!(q[3], 2 | 3 | 0xd..=0x10 | 0x12 | 0x46 | 0x47 | 0xa6 | 0x8e | 0xd1..=0xd4) => 4,
+                2 if matches!(q[3], 2 | 3 | 0xd..=0x10 | 0x12 | 0x13 | 0x46 | 0x47 | 0xa6 | 0x8e | 0xd1..=0xd4) => 4,
                 5 if q[3] == 1 => 4,
                 0xd => {
                     assert_eq!(&q[3..5], &[0, if self.model.planes() { 1 } else { 0x22 }]);
@@ -96,6 +101,7 @@ impl Firmware for Sim {
                 match q[1] {
                     0x64 => vec![self.status.to_vec()],
                     0x65 => vec![vec![0x65, self.mode, 0, 0, 0]],
+                    0x66 if matches!(self.model.series, Series::Void | Series::Surround) => vec![self.firmware.to_vec()],
                     _ => panic!("unexpected query"),
                 }
             }
@@ -113,8 +119,11 @@ impl Firmware for Sim {
 }
 
 fn setup(m: Model) -> (HeadsetFamily, Plug<Sim>) {
+    setup_in(m, Arc::new(World::new()))
+}
+
+fn setup_in(m: Model, world: Arc<World>) -> (HeadsetFamily, Plug<Sim>) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let world = Arc::new(World::new());
     let mut desc = info(m.usb, "test", 64);
     desc.interface = Some(m.interface);
     desc.usage_page = m.page();
@@ -143,7 +152,8 @@ fn setup(m: Model) -> (HeadsetFamily, Plug<Sim>) {
         (0xd4, vec![2]),
     ]);
     let status = [0x64, 0, 0x80 | 63, if m.wireless() { 177 } else { 16 }, 5];
-    let plug = world.plug(desc, Sim { model: m, bragi, target, status, mode: 0, stop: None, lit: true });
+    let firmware = [0x66, 3, 8, 2, 14];
+    let plug = world.plug(desc, Sim { model: m, bragi, target, status, firmware, mode: 0, stop: None, lit: true });
     let name = format!(r"Local\nocue-headset-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     (HeadsetFamily::with_mutex(world, Arc::new(SharedMutex::new(&name))), plug)
 }
@@ -242,10 +252,24 @@ fn classic_never_takes_mute_and_validates_status() {
     let dev = meter(&f);
     assert_eq!(
         dev.read(&limit()).unwrap(),
-        vec![battery(63.), flag("charging", "Charging", true), flag("muted", "Microphone muted", true)]
+        vec![
+            battery(63.),
+            flag("charging", "Charging", true),
+            flag("battery.low", "Battery low", false),
+            flag("battery.critical", "Battery critical", false),
+            flag("muted", "Microphone boom raised", true)
+        ]
     );
     lock(&plug.firmware).status = [0x64, 0, 101, 177, 4];
-    assert_eq!(dev.read(&limit()).unwrap(), vec![flag("charging", "Charging", false), flag("muted", "Microphone muted", false)]);
+    assert_eq!(
+        dev.read(&limit()).unwrap(),
+        vec![
+            flag("charging", "Charging", false),
+            flag("battery.low", "Battery low", false),
+            flag("battery.critical", "Battery critical", false),
+            flag("muted", "Microphone boom raised", false)
+        ]
+    );
     for fault in [
         Damage::Late(Duration::from_secs(1)),
         Damage::Short(4),
@@ -267,6 +291,91 @@ fn classic_never_takes_mute_and_validates_status() {
     let colors = [Rgb::new(1, 2, 3), Rgb::new(4, 5, 6)];
     assert_eq!(classic::rgb(&colors), [0xcb, 6, 0x1c, 1, 0x1d, 4, 0x16, 2, 0x18, 5, 0x17, 3, 0x19, 6]);
     assert_eq!(classic::rgb(&colors[..1]), [0xcb, 3, 0x1c, 1, 0x16, 2, 0x17, 3]);
+}
+
+#[test]
+fn wired_void_surround_reads_boom_and_firmware_without_changing_modes() {
+    for pid in [0x0a30, 0x0a31, 0x0a18, 0x0a1e, 0x0a1f, 0x0a53, 0x0a57] {
+        let (f, plug) = setup(model(pid));
+        assert!(lights(&f).is_empty());
+        let dev = meter(&f);
+        assert_eq!(dev.identity().firmware.as_deref(), Some("2.14"));
+        assert_eq!(dev.read(&limit()).unwrap(), [flag("muted", "Microphone boom raised", true)]);
+        lock(&plug.firmware).status = [0x64, 0, 0, 16, 0];
+        assert_eq!(dev.read(&limit()).unwrap(), [flag("muted", "Microphone boom raised", false)]);
+        assert_eq!(plug.reports(), [0x66, 0x64, 0x64].map(|report| padded(&[0xc9, report], 20)));
+        lock(&plug.firmware).status = [0x64, 0, 0, 177, 1];
+        assert_eq!(dev.read(&limit()).unwrap_err().fault, Fault::BadReply);
+    }
+}
+
+#[test]
+fn classic_battery_warnings_come_from_the_headset() {
+    for pid in [0x0a51, 0x0a38, 0x0a4f] {
+        let (f, plug) = setup(model(pid));
+        let _rx = rx(&f);
+        let dev = meter(&f);
+        for charge in 1..=5 {
+            lock(&plug.firmware).status = [0x64, 0, 4, 177, charge];
+            let readings = dev.read(&limit()).unwrap();
+            if pid != 0x0a51 && charge == 3 {
+                assert!(!readings.iter().any(|r| r.id == "battery.low"));
+            } else {
+                assert!(readings.contains(&flag("battery.low", "Battery low", (2..=3).contains(&charge))));
+            }
+            if pid == 0x0a51 {
+                assert!(readings.contains(&flag("battery.critical", "Battery critical", charge == 3)));
+            } else {
+                assert!(!readings.iter().any(|r| r.id == "battery.critical"));
+            }
+        }
+    }
+}
+
+#[test]
+fn receiver_and_headset_versions_stay_distinct_and_refresh_on_radio_reconnect() {
+    let (f, plug) = setup(model(0x0a51));
+    let receiver = rx(&f);
+    assert_eq!(receiver.identity().firmware.as_deref(), Some("3.08"));
+    let head = meter(&f);
+    assert_eq!(head.identity().firmware.as_deref(), Some("2.14"));
+    plug.clear();
+    let lamp = light(&f, &Options::new());
+    assert_eq!(head.identity(), lamp.identity());
+    assert!(plug.reports().is_empty());
+    lock(&plug.firmware).status[3] = 51;
+    receiver.read(&limit()).unwrap();
+    lock(&plug.firmware).firmware = [0x66, 3, 8, 2, 15];
+    lock(&plug.firmware).status[3] = 177;
+    receiver.read(&limit()).unwrap();
+    assert_eq!(meter(&f).identity().firmware.as_deref(), Some("2.15"));
+    assert!(head.read(&limit()).unwrap_err().is_lost());
+
+    let (f, plug) = setup(model(0x2a08));
+    lock(&plug.firmware).bragi.main().properties.insert(0x13, vec![1, 3, 8, 0]);
+    let receiver = rx(&f);
+    let head = meter(&f);
+    assert_eq!(receiver.identity().firmware.as_deref(), Some("1.3.8"));
+    assert_eq!(head.identity().firmware.as_deref(), Some("2.0.19"));
+    let packets = plug.reports();
+    assert_eq!(packets[0], padded(&[2, 8, 2, 0x13], 64));
+    assert_eq!(packets.last().unwrap(), &padded(&[2, 9, 2, 0x13], 64));
+}
+
+#[test]
+fn no_version_is_better_than_a_stale_or_malformed_one() {
+    for fault in [Damage::Silent, Damage::Short(3), Damage::Wrong { at: 3, byte: 255 }] {
+        let (f, plug) = setup(model(0xa52));
+        plug.fault(fault);
+        let dev = meter(&f);
+        assert!(dev.identity().firmware.is_none());
+        assert_eq!(dev.read(&limit()).unwrap(), [flag("muted", "Microphone boom raised", true)]);
+    }
+    let (f, plug) = setup(model(0xa62));
+    plug.fault(Damage::Wrong { at: 4, byte: 7 });
+    let dev = meter(&f);
+    assert!(dev.identity().firmware.is_none());
+    assert!(dev.read(&limit()).unwrap().contains(&battery(81.0)));
 }
 
 #[test]
@@ -569,6 +678,9 @@ fn products_only_lists_usb_ids_for_the_respective_job() {
     let family = HeadsetFamily::new(Arc::new(World::new()));
     let lights = Family::<dyn LightingDevice>::products(&family);
     let meters = Family::<dyn MeterDevice>::products(&family);
+    let mut buttons = Family::<dyn nocue_core::key::KeyDevice>::products(&family);
+    buttons.sort_unstable();
+    assert_eq!(buttons, [0x0a8f, 0x0a97, 0x2a0c, 0x2a0f, 0x2a1a]);
     let receivers = family.receivers().products();
     assert_eq!(meters.len(), MODELS.len());
     assert!(!meters.contains(&0x2a00)); // Radio address, no wired VIRTUOSO MAX driver.
@@ -578,4 +690,156 @@ fn products_only_lists_usb_ids_for_the_respective_job() {
         assert_eq!(lights.contains(&m.usb), m.lights());
         assert_eq!(receivers.contains(&m.usb), m.wireless());
     }
+}
+
+struct InputOnly;
+impl Firmware for InputOnly {
+    fn report(&mut self, _: &[u8], _: Duration) -> Vec<Vec<u8>> {
+        panic!("The optional input collection must not receive commands.")
+    }
+}
+
+fn event_collection(main: &Plug<Sim>) -> nocue_core::hid::HidInfo {
+    nocue_core::hid::HidInfo { path: format!("{}-events", main.info().path), usage: 2, output_len: 0, ..main.info().clone() }
+}
+
+#[test]
+fn the_hs80_usb_uses_descriptor_firmware_and_passive_microphone_events_only() {
+    assert_eq!(classic::usb_version(0x0108).as_deref(), Some("1.08"));
+    assert_eq!(classic::usb_version(0x021a).as_deref(), Some("2.26"));
+    assert!(classic::usb_version(0).is_none());
+    assert!(classic::usb_version(0xffff).is_none());
+    let (f, plug) = setup(model(0x0a88));
+    let dev = meter(&f);
+    assert!(dev.read(&limit()).unwrap().is_empty());
+    for report in [vec![0x64, 0, 0x80], vec![0x64, 0, 66, 16, 0], vec![0x65, 2, 0, 16, 0]] {
+        plug.inject(report);
+        assert!(dev.read(&limit()).unwrap().is_empty());
+    }
+    for report in [[0x64, 2, 5, 16, 0], [0x64, 0, 0x80, 16, 0], [0x64, 0, 0, 16, 0]] {
+        plug.inject(report.to_vec());
+        assert_eq!(dev.read(&limit()).unwrap(), [flag("mic.control", "Microphone control used", true)]);
+        assert_eq!(dev.read(&limit()).unwrap(), [flag("mic.control", "Microphone control used", false)]);
+    }
+    assert!(plug.reports().is_empty());
+}
+
+#[test]
+fn virtuoso_and_se_use_a_separate_listener_and_never_claim_windows_mute() {
+    for pid in [0x0a3d, 0x0a3e, 0x0a3f, 0x0a40, 0x0a41, 0x0a42] {
+        let world = Arc::new(World::new());
+        let (f, plug) = setup_in(model(pid), world.clone());
+        let input = world.plug(event_collection(&plug), InputOnly);
+        let _rx = model(pid).wireless().then(|| rx(&f));
+        let dev = meter(&f);
+        assert_eq!(input.open_count(), 1);
+        input.inject(padded(&[3, 1, 1, 0x0f], 64));
+        assert!(!dev.read(&limit()).unwrap().iter().any(|r| r.id.starts_with("mic")));
+        input.inject(padded(&[3, 1, 2, 1], 64));
+        let readings = dev.read(&limit()).unwrap();
+        assert!(readings.contains(&flag("mic.control", "Microphone control used", true)));
+        assert!(!readings.iter().any(|r| r.id == "muted"));
+        input.unplug();
+        assert!(dev.read(&limit()).unwrap().iter().any(|r| r.id == "battery"));
+        dev.close();
+        assert_eq!(input.open_count(), 0);
+        assert!(input.reports().is_empty());
+        assert!(plug.reports().iter().all(|q| q[2] == 2));
+    }
+}
+
+#[test]
+fn passive_wheel_mappings_handle_press_release_duplicates_and_reconnect() {
+    use nocue_core::key::{KeyChange, KeyDevice, KeyEvent};
+    use std::collections::BTreeSet;
+    for (pid, mask) in [(0x0a8f, 2), (0x0a97, 1), (0x2a0f, 1), (0x2a0c, 1), (0x2a1a, 1)] {
+        let world = Arc::new(World::new());
+        let (f, plug) = setup_in(model(pid), world.clone());
+        let keys: &dyn Family<dyn KeyDevice> = &f;
+        let _rx = rx(&f);
+        assert!(keys.find().unwrap().is_empty());
+        let input = world.plug(event_collection(&plug), InputOnly);
+        let id = keys.find().unwrap()[0].id.clone();
+        assert_eq!(meters(&f)[0].id, id);
+        plug.clear();
+        let dev = keys.open(&id, &Options::new(), &limit()).unwrap().unwrap();
+        assert!(!dev.needs_hands());
+        assert_eq!(dev.keys().len(), 1);
+        assert_eq!(dev.keys()[0].usual, None);
+        assert_eq!(dev.take_keys(&BTreeSet::from(["mute".into()]), &limit()).unwrap_err().fault, Fault::NotAllowed);
+        input.inject(padded(&[3, 1, 2, mask], 64));
+        let wanted = BTreeSet::from(["wheel.press".into()]);
+        dev.take_keys(&wanted, &limit()).unwrap();
+        for noise in [
+            vec![3, 1, 2, mask],
+            padded(&[3, 1, 1, 0xa6], 64),
+            padded(&[3, 1, 2, mask ^ 3], 64),
+            padded(&[3, 0, 2, mask], 64),
+            padded(&[3, 1, 2, 255], 64),
+        ] {
+            input.inject(noise);
+        }
+        assert_eq!(dev.next_key(&limit()).unwrap(), None);
+        let press = padded(&[3, 1, 2, mask], 64);
+        input.inject(press.clone());
+        input.inject(press.clone());
+        input.inject(padded(&[3, 1, 2, 0], 64));
+        for change in [KeyChange::Down, KeyChange::Up] {
+            assert_eq!(dev.next_key(&limit()).unwrap(), Some(KeyEvent { key: 0, change }));
+        }
+        input.inject(press);
+        assert_eq!(dev.next_key(&limit()).unwrap().unwrap().change, KeyChange::Down);
+        dev.take_keys(&BTreeSet::new(), &limit()).unwrap();
+        assert_eq!(dev.next_key(&limit()).unwrap().unwrap().change, KeyChange::Up);
+        assert!(plug.reports().is_empty() && input.reports().is_empty());
+        _rx.close();
+        assert!(dev.next_key(&limit()).unwrap_err().is_lost());
+        dev.close();
+        assert_eq!(input.open_count(), 0);
+    }
+}
+
+#[test]
+fn no_wheel_listener_without_an_unambiguous_matching_event_interface() {
+    use nocue_core::key::KeyDevice;
+    let world = Arc::new(World::new());
+    let (f, plug) = setup_in(model(0xa97), world.clone());
+    let _rx = rx(&f);
+    let keys: &dyn Family<dyn KeyDevice> = &f;
+    let events = event_collection(&plug);
+    for bad in 0..6 {
+        let mut desc = events.clone();
+        match bad {
+            0 => desc.serial = None,
+            1 => desc.serial = Some("unknown".into()),
+            2 => desc.interface = Some(0),
+            3 => desc.usage_page = 1,
+            4 => desc.input_len = 3,
+            _ => desc.output_len = 64,
+        }
+        let input = world.plug(desc, InputOnly);
+        assert!(keys.find().unwrap().is_empty());
+        assert_eq!(input.open_count(), 0);
+        input.unplug();
+    }
+    let _first = world.plug(events.clone(), InputOnly);
+    let mut second = events;
+    second.path.push('2');
+    let _second = world.plug(second, InputOnly);
+    assert!(keys.find().unwrap().is_empty());
+}
+
+#[test]
+fn the_unmuted_light_option_is_local_and_never_hides_the_red_mute_indicator() {
+    let (f, plug) = setup(model(0x0a62));
+    let dev = light(&f, &enabled());
+    plug.clear();
+    dev.set_option("mic_unmuted_light", &OptionValue::Switch(false), &limit()).unwrap();
+    assert!(plug.reports().is_empty());
+    dev.show(&[Rgb::WHITE; 3], &limit()).unwrap();
+    assert_eq!(&plug.reports().last().unwrap()[8..17], &[255, 255, 0, 255, 255, 0, 255, 255, 0]);
+    lock(&plug.firmware).bragi.main().properties.insert(0x8e, vec![1]);
+    dev.show(&[Rgb::WHITE; 3], &limit()).unwrap();
+    assert_eq!(&plug.reports().last().unwrap()[8..17], &[255, 255, 255, 255, 255, 0, 255, 255, 0]);
+    assert_eq!(lock(&plug.firmware).bragi.main().kept_writes, 0);
 }

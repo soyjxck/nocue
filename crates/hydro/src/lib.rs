@@ -11,8 +11,10 @@
 //! alone. After a reset or sleep the host can install its rules again.
 #![forbid(unsafe_code)]
 
+mod asetek;
 mod bus;
 mod cooling;
+mod coolit;
 mod device;
 mod lights;
 mod models;
@@ -21,6 +23,9 @@ mod protocol;
 mod tests;
 
 use std::sync::Arc;
+
+pub use asetek::AsetekFamily;
+pub use coolit::CoolitFamily;
 
 use nocue_core::{
     device::{CoolingDevice, DeviceResult},

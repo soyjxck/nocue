@@ -65,6 +65,8 @@ impl<T: Family<dyn CoolingDevice> + CoolerRescue> Cooler for T {}
 pub type MakeController = Arc<dyn Fn() -> Box<dyn CoolingController> + Send + Sync>;
 
 pub struct Parts {
+    /// The same instance that owns a supported peripheral's key, lighting and meter handles.
+    pub firmware: Option<Arc<dyn nocue_core::firmware::FirmwareControl>>,
     pub lights: Vec<Arc<dyn Family<dyn LightingDevice>>>,
     pub screens: Vec<Arc<dyn Family<dyn ScreenDevice>>>,
     pub meters: Vec<Arc<dyn Family<dyn MeterDevice>>>,

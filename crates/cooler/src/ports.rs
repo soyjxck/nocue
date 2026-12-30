@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// OpenLinkHub src/devices/ccxt/ccxt.go resetLEDPorts, getLedDevices, getRgbDevices, UpdateExternalHubDeviceAmount;
+// OpenLinkHub src/devices/ccxt/ccxt.go resetLEDPorts, isCaseConnected, getLedDevices, getRgbDevices, UpdateExternalHubDeviceAmount;
 // src/devices/cduo/cduo.go setupCommanderDuo, getLedDevices, and database/external/ccxt.json (GPL-3.0-or-later).
 use crate::{
     data::records,
@@ -60,8 +60,9 @@ const DEVICES: &[(&str, &str, u8, u16, u8)] = &[
     ("gpu", "GPU block", 1, 16, 2),
     ("xd3", "XD3 pump", 1, 16, 2),
     ("xh305", "XH305i RGB or RGB PRO kit", 1, 26, 1),
-    ("5000t", "5000T RGB case", 1, 160, 1),
 ];
+
+const CASE_LEDS: u16 = 160;
 
 fn zone(zones: &mut Vec<LedZone>, id: String, name: String, count: u16, shape: LedShape) {
     if count == 0 {
@@ -69,6 +70,34 @@ fn zone(zones: &mut Vec<LedZone>, id: String, name: String, count: u16, shape: L
     }
     let offset = zones.iter().map(|z| z.count).sum();
     zones.push(LedZone { id, name, count: usize::from(count), offset, shape, places: vec![] });
+}
+
+fn case_zones(zones: &mut Vec<LedZone>, saved: &Options, options: &mut Vec<DeviceOption>) {
+    let split = option(
+        saved,
+        options,
+        DeviceOption {
+            id: "case.strips".into(),
+            name: "Control each strip separately".into(),
+            group: "5000T RGB case".into(),
+            kind: OptionKind::Switch,
+            value: OptionValue::Switch(false),
+            usual: OptionValue::Switch(false),
+            is_kept: false,
+            reopens: true,
+        },
+    );
+    if split != Some(OptionValue::Switch(true)) {
+        // Keep saved whole-case effects on the original external zone.
+        zone(zones, "external1".into(), "5000T RGB case".into(), CASE_LEDS, LedShape::Strip);
+        return;
+    }
+    // The XT's detected and manual layouts agree on wire order and counts, but disagree about which side is left.
+    for side in 1..=2 {
+        for (position, count) in [("top", 25), ("side", 30), ("bottom", 25)] {
+            zone(zones, format!("case.{position}{side}"), format!("5000T {position} strip {side}"), count, LedShape::Strip);
+        }
+    }
 }
 
 pub(super) fn zones(
@@ -153,7 +182,10 @@ pub(super) fn zones(
         zone(&mut zones, format!("rgb{number}"), format!("RGB port {number}"), count, shape);
     }
     if external {
-        let mut choices = vec![choice("auto", "Leave as configured"), choice("none", "Nothing")];
+        // Record zero describes the external header, but its colours follow the six fan headers in the frame.
+        let detected = records.first().is_some_and(|&[a, b, lo, hi]| [a, b] == [2, 0] && u16::from_le_bytes([lo, hi]) == CASE_LEDS);
+        let automatic = if detected { "5000T RGB case (detected)" } else { "Leave as configured" };
+        let mut choices = vec![choice("auto", automatic), choice("none", "Nothing"), choice("5000t.1", "5000T RGB case")];
         for &(key, name, _, _, max) in DEVICES {
             for qty in 1..=max {
                 choices.push(choice(&format!("{key}.{qty}"), &format!("{qty} × {name}")));
@@ -174,16 +206,25 @@ pub(super) fn zones(
                 reopens: true,
             },
         );
-        if let Some(OptionValue::Choice(value)) = selected {
-            if value == "none" {
+        let selected = match selected.as_ref() {
+            Some(OptionValue::Choice(value)) => value.as_str(),
+            _ => "auto",
+        };
+        if selected == "5000t.1" || (selected == "auto" && detected) {
+            if !detected {
+                overrides.push((0, vec![1], Some(CASE_LEDS)));
+            }
+            case_zones(&mut zones, saved, options);
+        } else {
+            if selected == "none" {
                 overrides.push((0, vec![], None));
             }
-            if let Some((key, qty)) = value.split_once('.')
+            if let Some((key, qty)) = selected.split_once('.')
                 && let Ok(qty) = qty.parse::<u8>()
                 && let Some(&(_, name, code, leds, max)) = DEVICES.iter().find(|d| d.0 == key)
                 && (1..=max).contains(&qty)
             {
-                let kit = matches!(key, "xh305" | "5000t");
+                let kit = key == "xh305";
                 let codes = if key == "strip" || kit { vec![1] } else { vec![code; usize::from(qty)] };
                 overrides.push((0, codes, kit.then_some(leds)));
                 for i in 1..=qty {

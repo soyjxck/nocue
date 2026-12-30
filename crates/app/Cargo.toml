@@ -21,8 +21,12 @@ path = "src/main.rs"
 [dependencies]
 nocue-core.workspace = true
 nocue-engine.workspace = true
+nocue-hands.workspace = true
 nocue-ipc.workspace = true
 nocue-screen.workspace = true
+nocue-user.workspace = true
+serde_json.workspace = true
+semver = "=1.0.28"
 # The window toolkit. GPL-3.0, like noCUE.
 slint = { version = "=1.19.1", default-features = false, features = [
     "std",
@@ -44,6 +48,9 @@ windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",

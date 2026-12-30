@@ -18,7 +18,7 @@ use nocue_core::{
     device::{DeviceError, DeviceResult, Fault, Measured},
     hid::{HidConnection, HidInfo},
     limit::Limit,
-    sensor::SensorKind::{Current, Power, Speed, Temperature, Voltage},
+    sensor::SensorKind::{Current, Load, Power, Speed, Temperature, Voltage},
 };
 use nocue_hid::{Guard, SharedMutex};
 
@@ -183,10 +183,15 @@ impl Wire {
             let mains = add(0x88, "voltage.in", "Input voltage", Voltage, 70.0, 300.0)?;
             add(0x89, "current.in", "Input current", Current, 0.0, 30.0)?;
             add(0x8d, "temperature.vrm", "VRM temperature", Temperature, 1.0, 150.0)?;
-            add(0x8e, "temperature.case", "Case temperature", Temperature, 1.0, 125.0)?;
+            add(0x8e, "temperature.case", "PSU case temperature", Temperature, 1.0, 125.0)?;
             add(0x90, "fan.rpm", "Fan speed", Speed, 0.0, 10000.0)?;
             let output = add(0xee, "power.out", "Total output power", Power, 0.0, model.watts * 1.5)?;
             self.quiet(limit)?;
+            // Use the PSU's total, as the rails are sampled at different times. Short peaks can exceed the rating.
+            if let Some(watts) = output {
+                readings.push(reading("power.rated", "Rated power", Power, model.watts));
+                readings.push(reading("load", "Output load", Load, 100.0 * watts / model.watts));
+            }
             model.estimates(mains, output, &mut readings);
         }
         for (page, nominal, key) in RAILS {

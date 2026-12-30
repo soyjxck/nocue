@@ -7,6 +7,7 @@ pub mod devices;
 pub mod fan_groups;
 pub mod home;
 pub mod lighting;
+mod power;
 pub mod radiator;
 pub mod readings;
 pub mod scenery;

@@ -389,9 +389,11 @@ pub static SHOTS: &[Shot] = &[
     // What noCUE can't control yet stands at the end.
     big("full-devices-end", Page::Devices, Case::Normal, Scene::scroll_to_end),
     big("full-device-hub", Page::Devices, Case::Normal, |s| open_device(s, full::HUB)),
-    big("full-device-controller", Page::Devices, Case::Normal, |s| open_device(s, full::CASE)),
+    big_in_all_sizes("full-device-controller", Page::Devices, |s| open_device(s, full::CASE)),
     big("full-device-keyboard", Page::Devices, Case::Normal, |s| open_device(s, full::KEYBOARD)),
     big_in_all_sizes("full-device-mouse", Page::Devices, |s| open_device(s, full::MOUSE)),
+    Shot { all_sizes: true, ..big("firmware-mouse", Page::Devices, Case::FirmwareMouse, |s| open_device(s, full::KATAR)) },
+    Shot { all_sizes: true, ..big("firmware-paused", Page::Devices, Case::FirmwarePaused, NOTHING) },
     big("full-device-options", Page::Devices, Case::Normal, |s| {
         open_device(s, full::MOUSE);
         s.scroll_to_end();
@@ -401,7 +403,7 @@ pub static SHOTS: &[Shot] = &[
         s.act(|app| app.devices(|page, _| page.choose_color("lock.color")));
         s.scroll_to_end();
     }),
-    big("full-device-power", Page::Devices, Case::Normal, |s| open_device(s, full::POWER)),
+    big_in_all_sizes("full-device-power", Page::Devices, |s| open_device(s, full::POWER)),
     big("full-device-gone", Page::Devices, Case::Troubles, |s| open_device(s, full::HEADSET)),
     big("full-device-new-cooler", Page::Devices, Case::NewCooler, |s| open_device(s, full::NEW)),
     big("full-device-absent", Page::Devices, Case::Normal, |s| {

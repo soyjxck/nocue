@@ -26,12 +26,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Default)]
 pub struct SettingsPage {
+    recording_busy: bool,
     /// Asked once per window. Windows doesn't say when it changes.
     starts_with_windows: Option<bool>,
     test: Option<Test>,
     is_importing: bool,
     import: Option<Import>,
     units: Rows<Choice>,
+    update_modes: Rows<Choice>,
 }
 
 /// How far the test warning has come.
@@ -50,9 +52,53 @@ struct Import {
 }
 
 impl SettingsPage {
+    pub fn record(&mut self, cx: &mut Cx<'_>, on: bool) {
+        let Some(user) = cx.core.keys.user.clone() else { return };
+        if self.recording_busy {
+            return;
+        }
+        let sensors = if on {
+            let Some(state) = cx.core.session.state() else { return };
+            state
+                .sensors
+                .iter()
+                .take(nocue_user::MAX_COLUMNS)
+                .map(|s| nocue_user::Column { sensor_id: s.id.clone(), name: s.name.clone(), kind: s.kind })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.recording_busy = true;
+        cx.core.mail.run(
+            move || {
+                let recording = if on {
+                    let folder = nocue_user::recordings_folder().ok_or("Windows could not find your Documents folder.")?;
+                    Some(nocue_user::Recording { sensors, every: 5, folder })
+                } else {
+                    None
+                };
+                user.record(recording)
+            },
+            |app, result| {
+                app.settings(|page, cx| {
+                    page.recording_busy = false;
+                    if let Err(error) = result {
+                        cx.shell.complain(error);
+                    }
+                })
+            },
+        );
+    }
+
     pub fn choose_unit(&mut self, cx: &mut Cx<'_>, id: &str) {
         let now = cx.now();
         cx.core.session.change_general(Pace::Click, now, |general| general.fahrenheit = id == "f");
+    }
+
+    pub fn connect(&mut self, cx: &mut Cx<'_>, kind: crate::integrations::Kind, on: bool) {
+        if let Err(error) = cx.core.integrations.set(kind, on, cx.core.parts.service.clone()) {
+            cx.shell.complain(error);
+        }
     }
 
     pub fn set_starts_with_windows(&mut self, cx: &mut Cx<'_>, on: bool) {
@@ -243,6 +289,35 @@ impl SettingsPage {
 
     pub fn show(&mut self, core: &Core, window: &MainWindow) {
         let data = window.global::<SettingsData>();
+        let updates = &core.updates;
+        data.set_can_update(updates.enabled());
+        data.set_install_block(crate::firmware::install_block(core).unwrap_or_default().into());
+        data.set_update_previews(updates.previews());
+        data.set_update_text(
+            if core.integrations.available { updates.message.as_str() } else { "Update checks are off in the demo." }.into(),
+        );
+        data.set_update_action(updates.action().into());
+        let modes = [
+            choice("manual", "Manual", "Check only when asked"),
+            choice("notify", "Notify", "Check daily and notify me"),
+            choice("auto", "Automatic", "Download and open Setup on Quit"),
+        ];
+        data.set_update_modes(self.update_modes.choices(modes, updates.mode()));
+        data.set_can_connect(core.integrations.available);
+        let recording = core.keys.user.as_ref().map(|user| user.recording()).unwrap_or_default();
+        let active = recording.recording.is_some();
+        data.set_recording(active);
+        data.set_can_record(
+            !self.recording_busy && core.keys.user.is_some() && (active || core.session.state().is_some_and(|s| !s.sensors.is_empty())),
+        );
+        data.set_record_status(
+            recording
+                .problem
+                .unwrap_or_else(|| if active { format!("{} rows in this file", recording.lines) } else { String::new() })
+                .into(),
+        );
+        data.set_web_enabled(core.integrations.on(crate::integrations::Kind::Web));
+        data.set_rgb_enabled(core.integrations.on(crate::integrations::Kind::Rgb));
         let session = &core.session;
         let units = [choice("c", "°C", "Celsius"), choice("f", "°F", "Fahrenheit")];
         data.set_units(self.units.choices(units, if session.fahrenheit() { "f" } else { "c" }));

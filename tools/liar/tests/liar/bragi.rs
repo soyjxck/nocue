@@ -60,10 +60,16 @@ pub fn prepare(model: Model, format: Format, len: usize) -> Bragi {
         }
         Kind::Headset | Kind::Peripheral => {
             let radio = model.dongle();
-            let peer = if format == Format::Session { 0x2b43u16 } else { 0x1bf1 };
+            let peer = if pid == 0x1b62 {
+                0x1b6e
+            } else if format == Format::Session {
+                0x2b43u16
+            } else {
+                0x1bf1
+            };
             let t = f.main();
             props(t, pid, model.kind);
-            if radio && pid != 0x1b94 {
+            if radio && !matches!(pid, 0x1b94 | 0x1b62) {
                 let [lo, hi] = peer.to_le_bytes();
                 let mut pair =
                     if pid == 0x2b07 { vec![1, 0, 1, 0x1c, 0x1b, 0x10, 0x2b, 4] } else { vec![1, 0, 1, 0x1c, 0x1b, 0, 0, lo, hi, 1, 4] };
@@ -125,7 +131,7 @@ fn props(t: &mut Target, pid: u16, kind: Kind) {
     ] {
         t.properties.insert(id, vec![value]);
     }
-    for (id, value) in [(0x12, pid), (0x0f, 750), (2, 1000), (0x47, 500), (0x40, 0)] {
+    for (id, value) in [(0x11, 0x1b1c), (0x12, pid), (0x0f, 750), (2, 1000), (0x47, 500), (0x40, 0)] {
         t.properties.insert(id, value.to_le_bytes().to_vec());
     }
     for id in 0x18..=0x22 {
@@ -148,14 +154,15 @@ pub fn check(f: &Bragi, model: Model, b: &[u8], pumps: u64) {
         1 => assert!(matches!(u16::from_le_bytes([q[1],q[2]]),
             1..=3 | 6 | 7 | 0x0b | 0x0d | 0x0e | 0x18..=0x22 | 0x2f..=0x34 | 0x37 | 0x3c
             | 0x44..=0x47 | 0x4a | 0x52 | 0x78 | 0x8e | 0xa6 | 0xb0 | 0xb7..=0xbf
-            | 0xc4 | 0xc5 | 0xd1..=0xd4 | 0xd7 | 0xe1 | 0xfb | 0xfc | 0x0113 | 0x0114)),
+            | 0xc4 | 0xc5 | 0xd1..=0xd4 | 0xd7 | 0xe1 | 0xfb | 0xfc | 0xfe | 0xff | 0x0113 | 0x0114)),
         2 | 5 | 8 | 9 | 0x12 | 0x1b => {}
         0x15 => assert!(ports && q[1] == 1),
         0x0d => {
             let file = u16::from_le_bytes([q[2], q[3]]);
             assert!(
                 matches!(file, 1 | 2 | 0x10 | 0x17 | 0x18 | 0x1a | 0x1d | 0x20..=0x22 | 0x24 | 0x2e | 0x36 | 0x40)
-                    || (file == 0x1e && ports),
+                    || (file == 0x1e && ports)
+                    || (file == 0x32 && matches!(model.pid, 0x1bc0 | 0x2b14 | 0x2b0e | 0x2b31) && q[1] == 2),
                 "forbidden open {file:x}"
             );
         }

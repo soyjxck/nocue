@@ -20,6 +20,9 @@ use nocue_core::{
 };
 use nocue_lcd::LcdFamily;
 
+mod edge;
+mod nexus;
+
 const CHUNK: usize = 1016;
 const ELITE: u16 = 0x0C39;
 const LINK: u16 = 0x0C4E;
@@ -60,6 +63,8 @@ type OnAsk = Box<dyn Fn(&mut [u8]) -> DeviceResult<()> + Send + Sync>;
 /// would store.
 #[derive(Default)]
 struct Screen {
+    inputs: Mutex<std::collections::VecDeque<Vec<u8>>>,
+    flushes: AtomicUsize,
     packets: Mutex<Vec<Vec<u8>>>,
     features: Mutex<Vec<Vec<u8>>>,
     asked: Mutex<Vec<u8>>,
@@ -167,7 +172,11 @@ impl HidConnection for Connection {
     fn set_feature(&self, report: &[u8], limit: &Limit) -> DeviceResult<()> {
         assert_eq!(report.len(), self.info.feature_len);
         assert!(report[0] == 3 && report[3] == 1 && report[4..].iter().all(|byte| *byte == 0));
-        assert!(matches!(report[1], 0x0B | 0x0C | 0x1D | 0x1E), "{:02X} may be stored in the screen", report[1]);
+        if self.info.product_id == 0x1B8E {
+            assert!(matches!(&report[1..3], [0x0d, 1] | [0x01, 0x64]), "only the two NEXUS handback reports are allowed");
+        } else {
+            assert!(matches!(report[1], 0x0B | 0x0C | 0x1D | 0x1E), "{:02X} may be stored in the screen", report[1]);
+        }
         assert!(report[1] != 0x0B || self.info.product_id != XC7, "nobody knows whether an XC7 takes a brightness");
         self.alive()?;
         self.screen.using(limit, || {
@@ -199,11 +208,25 @@ impl HidConnection for Connection {
             }
         })
     }
-    fn read(&self, _: &mut [u8], _: &Limit) -> DeviceResult<usize> {
-        unreachable!()
+    fn read(&self, report: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
+        assert_eq!(self.info.product_id, 0x1b8e);
+        assert_eq!(report.len(), self.info.input_len);
+        loop {
+            self.alive()?;
+            limit.check()?;
+            if let Some(data) = self.screen.inputs.lock().unwrap().pop_front() {
+                report[..data.len()].copy_from_slice(&data);
+                return Ok(data.len());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
     }
     fn discard_input(&self) -> DeviceResult<()> {
-        unreachable!()
+        assert_eq!(self.info.product_id, 0x1b8e);
+        self.alive()?;
+        self.screen.inputs.lock().unwrap().clear();
+        self.screen.flushes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
     fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {

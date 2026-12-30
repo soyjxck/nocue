@@ -175,7 +175,7 @@ fn change(item: &DeviceOption) -> (OptionValue, OptionValue) {
 
 #[test]
 fn only_known_lights_only_models_are_ever_offered() {
-    let safe = [0x1b3b, 0xa34, 0x1b17, 0x1b37, 0x1b39, 0x1b36, 0x1b33, 0x1b13, 0x1b11, 0x1b20, 0x1b44, 0x1bc6];
+    let safe = [0x1b3b, 0xa34, 0x1b17, 0x1b37, 0x1b39, 0x1b3f, 0x1ba5, 0x1b36, 0x1b33, 0x1b13, 0x1b11, 0x1b82, 0x1b20, 0x1b44, 0x1bc6];
     let mut seen = HashSet::new();
     for m in MODELS {
         assert!(seen.insert(m.pid));
@@ -188,6 +188,34 @@ fn only_known_lights_only_models_are_ever_offered() {
         assert_eq!(Family::<dyn LightingDevice>::open(&f, "legacy:mock", &Options::new(), &limit()).unwrap().is_some(), ready);
         assert_eq!(plug.reports().len(), usize::from(ready));
         assert_eq!(plug.open_count(), 0);
+    }
+}
+
+#[test]
+fn k68_red_and_platinum_se_use_only_ordinary_key_lighting() {
+    for pid in [0x1b3f, 0x1ba5, 0x1b82] {
+        let (mut family, plug) = setup(pid);
+        family.simulate_blocked = false;
+        let dev = open(&family);
+        assert!(dev.options().is_empty());
+        assert_eq!(dev.zones().len(), 1);
+        let mut frame = vec![Rgb::BLACK; dev.led_count()];
+        let slots = Map::new(model(pid), false).slots;
+        frame[slots.iter().position(|v| *v == 0).unwrap()] = Rgb::new(10, 20, 30);
+        dev.show(&frame, &limit()).unwrap();
+        dev.release(&limit()).unwrap();
+        let mut expected = vec![padded(&[0x0e, 1]), padded(&[7, 5, 2, 0, 3])];
+        for plane in 1..=3 {
+            let level = if pid == 0x1b82 || plane == 1 { plane * 10 } else { 0 };
+            expected.extend([
+                padded(&[0x7f, 1, 60, 0, level]),
+                padded(&[0x7f, 2, 60, 0]),
+                padded(&[0x7f, 3, 24, 0]),
+                padded(&[7, 0x28, plane, 3, if plane == 3 { 2 } else { 1 }]),
+            ]);
+        }
+        expected.push(padded(&[7, 4, 1]));
+        assert_eq!(plug.reports(), expected);
     }
 }
 

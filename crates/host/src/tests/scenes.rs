@@ -15,7 +15,7 @@ use nocue_core::{
 
 fn api(r: &Rig) -> (Api, Arc<Store>) {
     let store = Arc::<Store>::default();
-    (Api { host: r.host.clone(), settings: store.clone(), media: store.clone(), memory: || true }, store)
+    (Api { host: r.host.clone(), settings: store.clone(), media: store.clone(), memory: || true, firmware: None }, store)
 }
 
 /// Its lights are this bright, so that it can be told from the others.

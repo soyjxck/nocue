@@ -67,13 +67,12 @@ impl Default for Patience {
 
 /// A time in which noCUE controls the coolers, until iCUE comes, the PC sleeps or the program ends.
 pub(crate) struct Run {
+    /// An ordinary stop still allows rollback. Once control has been yielded, even delayed
+    /// calls returning from the driver must leave any rescue to the supervisor.
     pub stop: Stop,
     /// The coolers are done with, for better or worse. Lights and screens wait for that before they clean up.
     pub cleanup: Stop,
     pub event: Option<platform::Event>,
-    /// Somebody else looks after the coolers from now on, so the loops let go of them without another word: iCUE is there and may have them
-    /// already, or nobody could wait for the loops any longer.
-    yields: AtomicBool,
     crew: Mutex<Crew>,
     changed: Condvar,
 }
@@ -89,14 +88,7 @@ struct Crew {
 
 impl Run {
     pub fn new() -> Self {
-        Self {
-            stop: Stop::new(),
-            cleanup: Stop::new(),
-            event: platform::Event::new(true),
-            yields: false.into(),
-            crew: Mutex::default(),
-            changed: Condvar::new(),
-        }
+        Self { stop: Stop::new(), cleanup: Stop::new(), event: platform::Event::new(true), crew: Mutex::default(), changed: Condvar::new() }
     }
 
     pub fn cancel(&self) {
@@ -187,6 +179,8 @@ pub(crate) struct Supervisor {
     pub care: Arc<Care>,
     pub done: Stop,
     pub failed: AtomicBool,
+    /// Only for competing handoff requests. Cooling and state publication never wait on this lock.
+    pub firmware_change: Mutex<()>,
     clients: Arc<dyn Clients>,
     patience: Patience,
     /// Held for moments only, never while anybody waits for a device.
@@ -209,6 +203,7 @@ impl Supervisor {
             patience,
             done: Stop::new(),
             failed: false.into(),
+            firmware_change: Mutex::new(()),
             state: Mutex::default(),
             changed: Condvar::new(),
             closing: false.into(),
@@ -217,9 +212,17 @@ impl Supervisor {
         })
     }
 
-    #[cfg(test)]
     pub fn active(&self) -> Option<Arc<Run>> {
         lock(&self.state).run.clone().filter(|run| !run.stop.is_requested() && !self.guard.is_ending())
+    }
+
+    /// A firmware handoff cannot compete with iCUE or straddle service shutdown or sleep.
+    /// No locks used by cooling are held while checking processes or waiting on a peripheral.
+    pub fn can_handoff(self: &Arc<Self>, run: &Arc<Run>) -> bool {
+        !self.hub.blocked.load(SeqCst)
+            && self.sees_client() == Some(false)
+            && !self.hub.blocked.load(SeqCst)
+            && self.active().is_some_and(|now| Arc::ptr_eq(&now, run))
     }
 
     /// Sleeps until there is a run of the wanted kind. `None` when the program ends.
@@ -354,9 +357,7 @@ impl Supervisor {
             }
             return;
         }
-        if !run.yields.load(SeqCst) {
-            cooling.release();
-        }
+        cooling.release_for_run(&run.stop);
         member.park();
         // Closing the handle is still covered by the watchdog, because it could get stuck in the driver.
         cooling.parked();
@@ -423,8 +424,8 @@ impl Supervisor {
         let is_due = now >= state.next_look;
         match active {
             Some(run) if client => {
+                run.stop.yield_control();
                 drop(state);
-                run.yields.store(true, SeqCst);
                 self.doubt();
                 self.hand_back(Some(&run), Ask::Silent(self.patience.short), Instant::now() + SECOND * 3);
             }
@@ -494,7 +495,7 @@ impl Supervisor {
     }
 
     /// Ends the run, if there is one, and sees to it that every cooler confirms its own mode. True if they all did. Comes after `doubt`, and
-    /// nobody may have told the loops to end before that.
+    /// an ordinary stop must wait for that. On a yield the loops cannot issue any final commands.
     fn hand_back(&self, run: Option<&Run>, ask: Ask, until: Instant) -> bool {
         let debt = &self.guard.debt;
         // A loop that has not come to rest by then is stuck in the driver.
@@ -521,7 +522,7 @@ impl Supervisor {
                 break ok && is_last;
             }
             if let Some(run) = run.filter(|_| !is_parked) {
-                run.yields.store(true, SeqCst);
+                run.stop.yield_control();
                 // Whatever the loop is in the middle of could still take effect. But the cooler does not have to wait for it to be safe until
                 // then.
                 debt.raise();

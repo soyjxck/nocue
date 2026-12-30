@@ -146,12 +146,12 @@ fn the_app_knows_what_is_supported() {
     assert!([0x1B9B, 0x1BF0, 0x1BF1].iter().all(|product| lights.contains(product)));
     assert!(meters.contains(&0x1BDC) && meters.contains(&0x1BF1) && !meters.contains(&0x1BF0));
     assert!(keys.is_subset(&lights) && !keys.contains(&0x1B9B));
-    // It waits for somebody who has one.
+    // The HARPOON V2 can answer questions, but its DPI button map is unconfirmed.
+    assert!(meters.contains(&0x2B2E) && !lights.contains(&0x2B2E) && !keys.contains(&0x2B2E));
     let all: BTreeSet<_> = [lights, meters, keys].into_iter().flatten().collect();
-    assert!(!all.contains(&0x2B2E));
-    let models = crate::model::all().filter(|model| model.waits_for.is_none()).flat_map(|model| model.products).count();
+    let models = crate::model::all().flat_map(|model| model.products).count();
     let receivers = crate::receiver::DONGLES.iter().flat_map(|dongle| dongle.products).count();
-    assert_eq!((all.len(), models, receivers), (83, 72, 11));
+    assert_eq!((all.len(), models, receivers, crate::sabre::MODELS.len()), (91, 73, 12, 6));
 }
 
 /// Its battery and its own settings, but neither lights nor what noCUE would do meanwhile.
@@ -167,6 +167,12 @@ fn one_that_waits() {
     assert_eq!(options, ["polling.rate", "lift.height", "angle.snapping", "button.response", "sleep.time"]);
     meter.set_option("sleep.time", &choice("5"), &soon()).unwrap();
     assert_eq!(toy.property(0x0E), 300_000u32.to_le_bytes());
+    assert_eq!(toy.mode(), 1);
+    toy.main.clear();
+    let count = toy.firmware().commands;
+    toy.firmware().reject = Some(count + 2);
+    assert_eq!(meter.set_option("angle.snapping", &switch(true), &soon()).unwrap_err().fault, Fault::BadReply);
+    assert_eq!(toy.main.reports().len(), 2);
     assert_eq!(toy.mode(), 1);
 }
 

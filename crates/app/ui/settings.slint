@@ -60,6 +60,88 @@ export component SettingsPage inherits Scroller {
         }
 
         Section {
+            title: "Updates";
+            Row {
+                is-first: true;
+                title: "noCUE " + SettingsData.version;
+                text: SettingsData.update-text;
+                Button {
+                    text: "Check for updates";
+                    enabled: SettingsData.can-update;
+                    clicked => { SettingsData.check-updates(); }
+                }
+            }
+            if SettingsData.has-update: Row {
+                title: "Update the app and service";
+                text: SettingsData.install-block != "" ? SettingsData.install-block : "Setup will ask for administrator approval. Your settings and pictures stay in place.";
+                Button {
+                    primary: true;
+                    text: SettingsData.update-action;
+                    enabled: SettingsData.can-update && SettingsData.install-block == "";
+                    clicked => { SettingsData.install-update(); }
+                }
+            }
+            Row {
+                title: "Automatic updates";
+                text: "Notify checks GitHub daily. Automatic also downloads the installer and opens it when you choose Quit.";
+                Pills {
+                    label: "Automatic updates";
+                    choices: SettingsData.update-modes;
+                    enabled: SettingsData.can-update;
+                    choose-id(id) => { SettingsData.choose-update-mode(id); }
+                }
+            }
+            Row {
+                title: "Include previews";
+                text: "Receive prereleases as well as stable versions.";
+                Switch {
+                    label: "Include previews";
+                    enabled: SettingsData.can-update;
+                    on: SettingsData.update-previews;
+                    toggled(on) => { SettingsData.set-update-previews(on); }
+                }
+            }
+        }
+        Section {
+            title: "Local connections";
+            Row {
+                is-first: true;
+                title: "Dashboard and API";
+                text: "Open http://127.0.0.1:6744 on this PC. Until you quit, local apps can read sensors and change profiles, scenes and lights.";
+                Switch {
+                    label: "Dashboard and API";
+                    enabled: SettingsData.can-connect;
+                    on: SettingsData.web-enabled;
+                    toggled(on) => { SettingsData.set-web-enabled(on); }
+                }
+            }
+            Row {
+                title: "OpenRGB";
+                text: "Let a local app drive your lights at 127.0.0.1:6743 until you quit. Saved effects return when it disconnects.";
+                Switch {
+                    label: "OpenRGB";
+                    enabled: SettingsData.can-connect;
+                    on: SettingsData.rgb-enabled;
+                    toggled(on) => { SettingsData.set-rgb-enabled(on); }
+                }
+            }
+        }
+        Section {
+            title: "Sensor history";
+            Row {
+                is-first: true;
+                title: "Record to CSV";
+                text: "Save up to 200 readings every five seconds in Documents → noCUE. Recording resumes when noCUE starts.";
+                result: SettingsData.record-status;
+                Switch {
+                    label: "Record to CSV";
+                    enabled: SettingsData.can-record;
+                    on: SettingsData.recording;
+                    toggled(on) => { SettingsData.set-recording(on); }
+                }
+            }
+        }
+        Section {
             title: "Coming from iCUE";
             Row {
                 is-first: true;

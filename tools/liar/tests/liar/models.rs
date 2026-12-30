@@ -59,8 +59,13 @@ pub fn catalogue() -> Vec<Model> {
         ),
         (
             Legacy,
-            [Family::<dyn LightingDevice>::products(&legacy), Family::<dyn KeyDevice>::products(&legacy)].concat(),
-            &[0x1b3f, 0x1ba5, 0x1b49, 0x1b55, 0x1b6b, 0x1b82, 0x1b48, 0x1b3c, 0x1b12, 0x1b2f, 0x1b32, 0x1b4b, 0x1b51],
+            [
+                Family::<dyn LightingDevice>::products(&legacy),
+                Family::<dyn KeyDevice>::products(&legacy),
+                Family::<dyn MeterDevice>::products(&legacy),
+            ]
+            .concat(),
+            &[0x1b3c, 0x1b12, 0x1b2f, 0x1b32],
         ),
         (Psu, nocue_psu::PsuFamily::new(hid.clone()).products(), &[]),
         (
@@ -71,7 +76,7 @@ pub fn catalogue() -> Vec<Model> {
                 Family::<dyn KeyDevice>::products(&peripheral),
             ]
             .concat(),
-            &[0x2b2e],
+            &[],
         ),
     ] {
         assert!(!ids.is_empty(), "empty product list for {kind:?}");
@@ -88,9 +93,13 @@ pub fn catalogue() -> Vec<Model> {
 }
 
 impl Model {
+    pub fn sabre_v2(self) -> bool {
+        self.kind == Kind::Peripheral && matches!(self.pid, 0x2b28 | 0x2b29 | 0x2b25 | 0x2b2a | 0x2b34 | 0x2b35)
+    }
+
     pub fn dongle(self) -> bool {
         self.kind == Kind::Peripheral
-            && matches!(self.pid, 0x1b65 | 0x1b66 | 0x1b7f | 0x1b81 | 0x1ba6 | 0x1bdc | 0x2b00 | 0x2b1b | 0x2b42 | 0x2b07 | 0x1b94)
+            && matches!(self.pid, 0x1b62 | 0x1b65 | 0x1b66 | 0x1b7f | 0x1b81 | 0x1ba6 | 0x1bdc | 0x2b00 | 0x2b1b | 0x2b42 | 0x2b07 | 0x1b94)
     }
 
     pub fn headset_peer(self) -> Option<u16> {
@@ -127,6 +136,7 @@ impl Model {
             Peripheral if matches!(self.pid, 0x2b1c | 0x2b43 | 0x2b31 | 0x2b0c..=0x2b0f | 0x2b21 | 0x2b1b | 0x2b42) => {
                 Some(Format::Session)
             }
+            Peripheral if self.sabre_v2() => None,
             Peripheral => Some(Format::V1),
             _ => None,
         }
@@ -164,9 +174,17 @@ impl Model {
                 (None, 0x0c, 512, 1024)
             }
             Psu => (None, 0xff00, 65, 65),
+            Legacy if matches!(pid, 0x1b4b | 0x1b51) => {
+                info.feature_len = 65;
+                (Some(1), 0xffc2, 65, 65)
+            }
             Legacy => (Some(u8::from(self.legacy_class() != 0xc2)), 0xffc2, 65, 65),
             Headset if self.format().is_some() => (Some(interface), 0xff42, 64, 64),
             Headset => (Some(interface), 0xffc5, 5, 20),
+            Peripheral if self.sabre_v2() => {
+                info.usage = 2;
+                (Some(1), 0xff02, 17, 17)
+            }
             Peripheral => {
                 let len = [65, 129, 257, 513, 1025][seed as usize % 5];
                 (Some(1), 0xff42, len, len)

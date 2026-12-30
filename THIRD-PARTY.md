@@ -34,14 +34,20 @@ no noCUE.
 
 | Project | Licence | Used for |
 | --- | --- | --- |
-| [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub/tree/4bf0a064de6a4540d3480e85c2b7d1e39951d601), Nikola Jurkovic and contributors | GPL-3.0-or-later | Commander Core, XT and DUO, iCUE LINK, COMMANDER PRO, Hydro coolers, pump screens, mice, keyboards, mats, headsets, memory, tables of LEDs and keys, lighting effects |
-| [liquidctl](https://github.com/liquidctl/liquidctl/tree/292dc561361cfbc0cdee155c26662131fe160989), Jonas Malaco, Marshall Asch, ParkerMc and contributors | GPL-3.0-or-later | Hydro Platinum and its relatives, COMMANDER PRO, power supplies, Commander Core, and captured packets for tests |
+| [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub/tree/4bf0a064de6a4540d3480e85c2b7d1e39951d601), Nikola Jurkovic and contributors | GPL-3.0-or-later | Commander Core, XT and DUO, iCUE LINK, COMMANDER PRO, Hydro coolers including Asetek status queries, AXi dongle, pump screens, NEXUS display and touch, XENEON EDGE identification, mice including SABRE V2 PRO, keyboards including per-key actuation, mats, headset events and lighting, SCUF battery readings, memory, LED and key tables, lighting effects and OpenRGB SDK messages |
+| [liquidctl](https://github.com/liquidctl/liquidctl/tree/292dc561361cfbc0cdee155c26662131fe160989), Jonas Malaco, Marshall Asch, ParkerMc, Roberto Marques, Serphentas and contributors | GPL-3.0-or-later | Hydro Platinum and its relatives, older CoolIT readings, Asetek 690LC and PRO models and readings, COMMANDER PRO, power supplies, Commander Core, and captured packets for tests |
+| [OpenCorsairLink](https://github.com/audiohacked/OpenCorsairLink), Sean Nelson and contributors | GPL-2.0-or-later | CoolIT model identification and temperature queries, Asetek status requests and response layouts |
 | [OpenRGB](https://github.com/CalcProgrammer1/OpenRGB/tree/04aeccb4a1ec3804a7f2699224f4b36e0670113d), Adam Honse, Erik Gilling, Stephen Horvath, Kasper and contributors | GPL-2.0-or-later | Memory lighting, Lighting Nodes, older keyboards and mice, Hydro lights, the mutex that programs for Corsair devices share |
 | [Linux](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git): `corsair-cpro` by Marius Zachmann, `corsair-psu` by Wilken Gottwalt, `hid-corsair-void` | GPL-2.0-or-later | COMMANDER PRO, power supplies, older headsets |
 
 Only facts, such as numbers of commands and ranges of values, come from [HeadsetControl](https://github.com/Sapd/HeadsetControl) (GPL-3.0-only), [ckb-next](https://github.com/ckb-next/ckb-next) (GPL-2.0-only),
 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (MPL-2.0), and the recordings that [kodiakdirus](https://github.com/kodiakdirus/OpenLinkHub) and others have published. No code of theirs is
 in noCUE, and nothing from Corsair's software.
+
+The following references document protocol details used by the Windows drivers.
+
+- [AXi monitoring](crates/psu/src/axi.rs) uses AX1600i message formats, register numbers and timing documented in [charlescao460/psu-usb-to-pmbus](https://github.com/charlescao460/psu-usb-to-pmbus) (MIT, copyright 2026 Shirui Cao). The [AX1500i serial interface report](https://lkml.iu.edu/hypermail/linux/kernel/2609.1/08311.html) identifies the CP2103 bridge and serial settings.
+- [SABRE V2 PRO](crates/peripheral/src/sabre.rs) uses the Windows Compx report format and settings readback described by [AtsoIkonen/corsair-debounce-tool](https://github.com/AtsoIkonen/corsair-debounce-tool) (MIT). The [hrtz protocol notes](https://github.com/azaek/hrtz/blob/main/docs/PROTOCOL.md) document DPI stage count and minimum spacing. The [receiver report](https://lists.openwall.net/linux-kernel/2026/11/23/3425) documents battery data and its checksum.
 
 ## Embedded font
 

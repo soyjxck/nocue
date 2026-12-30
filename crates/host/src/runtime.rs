@@ -283,7 +283,13 @@ pub(crate) fn drive(
             run.stop.wait(ms(5000));
         }
     }));
-    let api = Arc::new(Api { host: host.clone(), settings: parts.settings, media: parts.media, memory: parts.memory_driver_installed });
+    let api = Arc::new(Api {
+        host: host.clone(),
+        settings: parts.settings,
+        media: parts.media,
+        memory: parts.memory_driver_installed,
+        firmware: parts.firmware,
+    });
     let done = host.done.clone();
     let log = hub.log.clone();
     workers.push(spawn("pipe", move || {
