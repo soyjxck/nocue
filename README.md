@@ -1,23 +1,44 @@
-<p align="center">
-  <img src="docs/images/nocue.svg" width="92" height="92" alt="">
-</p>
-<h1 align="center">noCUE</h1>
-<p align="center"><strong>Fan curves, RGB lighting and pump displays for Corsair hardware on Windows.</strong></p>
-<p align="center">
-  <a href="https://github.com/soyjxck/nocue/releases/download/v0.2.0/noCUE-0.2.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.2.0 for Windows x64"></a>
-  &nbsp;
-  <a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
-</p>
-<p align="center">
-  <a href="https://github.com/soyjxck/nocue/releases/tag/v0.2.0">0.2.0 preview</a> ·
-  <a href="https://github.com/soyjxck/nocue/releases/download/v0.2.0/SHA256SUMS.txt">SHA-256</a> ·
-  <a href="docs/COMPATIBILITY.md">Hardware list</a> ·
-  <a href="#get-started">Get started</a> ·
-  <a href="#build-from-source">Build</a> ·
-  <a href="https://github.com/soyjxck/nocue/issues">Issues</a>
-</p>
+<div align="center">
 
-noCUE is a free, open-source alternative to Corsair iCUE. Give your radiator fans a curve based on coolant temperature, let your case fans follow your GPU and put both readings on the pump screen. A Windows service keeps the settings active when you close the app or sign out. No account or internet connection is needed for everyday use.
+<img src="docs/images/nocue.svg" alt="noCUE icon" width="112">
+
+# noCUE
+
+**A free, open-source alternative to Corsair iCUE for Windows.**
+
+Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
+
+<a href="https://github.com/soyjxck/nocue/releases/download/v0.2.0/noCUE-0.2.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.2.0 preview for Windows x64"></a>
+&nbsp;
+<a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
+
+[![Latest preview](https://img.shields.io/github/v/release/soyjxck/nocue?include_prereleases&label=preview&color=E18B32)](https://github.com/soyjxck/nocue/releases)
+[![Downloads](https://img.shields.io/github/downloads/soyjxck/nocue/total?label=downloads)](https://github.com/soyjxck/nocue/releases)
+[![GitHub stars](https://img.shields.io/github/stars/soyjxck/nocue?style=flat&label=stars)](https://github.com/soyjxck/nocue/stargazers)
+[![Source licence GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-3478C7)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/soyjxck/nocue?label=last%20commit)](https://github.com/soyjxck/nocue/commits/main)
+[![Open issues](https://img.shields.io/github/issues/soyjxck/nocue?label=issues)](https://github.com/soyjxck/nocue/issues)
+
+[![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)](#get-started)
+[![Rust 1.95 or newer](https://img.shields.io/badge/Rust-1.95%2B-B7410E?logo=rust&logoColor=white)](#build-from-source)
+[![Native UI using Slint](https://img.shields.io/badge/native%20UI-Slint-6E57CF)](docs/ARCHITECTURE.md)
+[![Optional PawnIO driver](https://img.shields.io/badge/PawnIO-optional-178272)](crates/board/README.md)
+
+[![Cooling with four built-in profiles](https://img.shields.io/badge/cooling-4%20profiles-2383C4)](#set-up-your-fans)
+[![RGB lighting with 29 effects](https://img.shields.io/badge/RGB-29%20effects-C33E8D)](#lighting-and-lcd)
+[![480 by 480 LCD](https://img.shields.io/badge/LCD-480%20%C3%97%20480-7856C4)](docs/COMPATIBILITY.md#lighting-and-screens)
+[![Five minutes of sensor history](https://img.shields.io/badge/sensor%20history-5%20min-16836C)](#lighting-and-lcd)
+[![Manual and timed scenes](https://img.shields.io/badge/scenes-manual%20%2B%20timed-446CB3)](#scenes-and-preview-limits)
+
+### [Get started](#get-started) · [Supported hardware](docs/COMPATIBILITY.md) · [Cooling and recovery](#cooling-and-recovery)
+
+[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.2.0) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.2.0/SHA256SUMS.txt) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
+
+</div>
+
+## About
+
+Give your radiator fans a curve based on coolant temperature, let your case fans follow your GPU and put both readings on the pump screen. A Windows service keeps the settings active when you close the app or sign out. No account or internet connection is needed for everyday use.
 
 > [!IMPORTANT]
 > **This is a hardware-control preview.** The real PC used to check 0.2.0 has an H150i ELITE LCD XT, a Commander Core `0C32` and six fans. We verified coolant, pump RPM and all six fan readings on that setup. Most other models have only been tested in simulation. [Check your exact controller](docs/COMPATIBILITY.md) before enabling control.
