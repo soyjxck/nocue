@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the service, app and supporting libraries. For the features exposed in the 0.2.0 desktop app, see the [preview limits](../README.md#scenes-and-preview-limits) and [hardware list](COMPATIBILITY.md). The session and key libraries are exercised by the simulated PC. The desktop app does not yet connect them to Windows events.
+This document describes the service, app and supporting libraries. For the features exposed in the 0.2.1 desktop app, see the [preview limits](../README.md#scenes-and-preview-limits) and [hardware list](COMPATIBILITY.md). The session and key libraries are exercised by the simulated PC. The desktop app does not yet connect them to Windows events.
 
 noCUE replaces iCUE: for every Corsair device that somebody has found out how to talk to. Goals, in order: never let the PC overheat, never damage hardware, then be small, quick and
 pleasant.

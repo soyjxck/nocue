@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md) · [Cooling](#cooling) · [Lighting and screens](#lighting-and-screens) · [Sensors](#sensors) · [Peripherals](#peripherals) · [Report a device](#report-a-device)
 
-**noCUE 0.2.0 preview for Windows x64.** On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the upgrade. That check covers one PC. The other entries below describe what the drivers implement. Most have only been exercised with simulated devices.
+**noCUE 0.2.1 preview for Windows x64.** On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the upgrade. That check covers one PC. The other entries below describe what the drivers implement. Most have only been exercised with simulated devices.
 
 ## Check your device
 

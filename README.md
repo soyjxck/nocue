@@ -8,7 +8,7 @@
 
 Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
-<a href="https://github.com/soyjxck/nocue/releases/download/v0.2.0/noCUE-0.2.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.2.0 preview for Windows x64"></a>
+<a href="https://github.com/soyjxck/nocue/releases/download/v0.2.1/noCUE-0.2.1-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.2.1 preview for Windows x64"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
 
@@ -32,7 +32,7 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
 ### [Get started](#get-started) · [Supported hardware](docs/COMPATIBILITY.md) · [Cooling and recovery](#cooling-and-recovery)
 
-[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.2.0) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.2.0/SHA256SUMS.txt) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
+[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.2.1) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.2.1/SHA256SUMS.txt) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
 
 </div>
 
@@ -41,7 +41,7 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 Give your radiator fans a curve based on coolant temperature, let your case fans follow your GPU and put both readings on the pump screen. A Windows service keeps the settings active when you close the app or sign out. No account or internet connection is needed for everyday use.
 
 > [!IMPORTANT]
-> **This is a hardware-control preview.** The real PC used to check 0.2.0 has an H150i ELITE LCD XT, a Commander Core `0C32` and six fans. We verified coolant, pump RPM and all six fan readings on that setup. Most other models have only been tested in simulation. [Check your exact controller](docs/COMPATIBILITY.md) before enabling control.
+> **This is a hardware-control preview.** The test PC has an H150i ELITE LCD XT, a Commander Core `0C32` and six fans. We verified coolant, pump RPM and all six fan readings on that setup. Most other models have only been tested in simulation. [Check your exact controller](docs/COMPATIBILITY.md) before enabling control.
 
 [![Home showing the pump, three radiator fans, three case fans, RGB memory, temperatures and five minutes of coolant history](docs/images/home.png)](docs/images/home.png)
 
@@ -55,7 +55,7 @@ Give your radiator fans a curve based on coolant temperature, let your case fans
 
 1. **Check your hardware.** You need 64-bit Windows 10 build 19041 or newer, or Windows 11, on x64. For USB devices, look for `VID_1B1C` and the four digits after `PID_` in Device Manager → Properties → Details → Hardware Ids. Compare them with the [compatibility tables](docs/COMPATIBILITY.md).
 2. **Quit iCUE from its tray menu** and close other tools controlling the same channels. You can keep iCUE installed. While iCUE is running, noCUE suspends normal control.
-3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.2.0/noCUE-0.2.0-x64.exe).** It installs the desktop app and an automatic Windows service. The preview is unsigned, so Windows may show “Unknown publisher”. The service installation needs administrator approval.
+3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.2.1/noCUE-0.2.1-x64.exe).** It installs the desktop app and an automatic Windows service. The preview is unsigned, so Windows may show “Unknown publisher”. The service installation needs administrator approval.
 4. **Choose the optional components.** Setup can disable iCUE at sign-in. It also offers [PawnIO](https://pawnio.eu/), a separate driver for supported CPU temperature, package power, memory sensors and memory lighting. Installing it requires an internet connection. You can skip it for USB cooling, supported LCDs and USB lighting.
 5. **Open Home and Devices.** Check the coolant reading and the RPM of each connected motor. Commander Core `0C32` is enabled by default. Other supported cooler models ask for permission. Choose **Not now** if you're unsure. You can change this under **Devices → your controller → Who controls it**.
 6. **Keep warnings visible.** In **Settings**, enable **Start with Windows** and **Warnings**, then select **Show a test**. The service can run without the tray app, but the tray app delivers notifications.
@@ -63,10 +63,10 @@ Give your radiator fans a curve based on coolant temperature, let your case fans
 <details>
 <summary>Check the installer download in PowerShell</summary>
 
-Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.2.0/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
+Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.2.1/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
 
 ```powershell
-$file = 'noCUE-0.2.0-x64.exe'
+$file = 'noCUE-0.2.1-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
     throw 'The installer does not match this release.'

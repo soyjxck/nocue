@@ -103,7 +103,11 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     desktop::introduce(toasts::APP_ID);
     logic::units::use_separators(desktop::separators());
     desktop::allow_dark_menus();
-    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .with_winit_window_attributes_hook(icons::with_taskbar_icon)
+        .select()?;
 
     let mail = mail::Mail::new(|| {
         // Only fails when the app is ending.

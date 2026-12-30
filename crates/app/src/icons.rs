@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The app's own icons. They are kept as .ico files, which hold one PNG for each size.
 
+use slint::winit_030::winit::{
+    dpi::PhysicalSize,
+    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+    window::{Icon, WindowAttributes},
+};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 static APP: &[u8] = include_bytes!("../assets/noCUE.ico");
@@ -12,6 +17,17 @@ static TRAY: [[&[u8]; 2]; 2] = [
 
 pub fn app(size: u32) -> Image {
     read(APP, size)
+}
+
+// Slint sets only ICON_SMALL before the native window exists. Give Windows ICON_BIG
+// at creation as well, including when the window is reopened from the tray.
+pub fn with_taskbar_icon(attributes: WindowAttributes) -> WindowAttributes {
+    attributes.with_taskbar_icon(taskbar_icon())
+}
+
+fn taskbar_icon() -> Option<Icon> {
+    // winresource::set_icon in build.rs embeds noCUE.ico as resource 1.
+    Icon::from_resource(1, Some(PhysicalSize::new(64, 64))).ok()
 }
 
 /// Light on a dark taskbar and dark on a light one, with a mark when something is wrong.
@@ -56,6 +72,11 @@ fn decode(file: &[u8]) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_native_taskbar_icon_loads_from_the_executable() {
+        assert!(taskbar_icon().is_some());
+    }
 
     #[test]
     fn every_icon_has_a_picture_for_every_scale() {

@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "fake-pc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-cooler",
  "nocue-core",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "hardware-check"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-board",
  "nocue-cooler",
@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "i-slint-backend-testing",
  "nocue-core",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-board"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "windows 0.101.0",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-bragi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "nocue-fakes",
@@ -2702,7 +2702,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-cooler"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-bragi",
  "nocue-core",
@@ -2714,7 +2714,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2723,14 +2723,14 @@ dependencies = [
 
 [[package]]
 name = "nocue-custody"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
 ]
 
 [[package]]
 name = "nocue-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "allocation-counter",
  "nocue-core",
@@ -2741,14 +2741,14 @@ dependencies = [
 
 [[package]]
 name = "nocue-fakes"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
 ]
 
 [[package]]
 name = "nocue-hands"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "serde",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-headset"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-bragi",
  "nocue-core",
@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-hid"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "windows 0.101.0",
@@ -2776,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-host"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-cooler",
  "nocue-core",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-hydro"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "nocue-custody",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "serde_json",
@@ -2804,21 +2804,21 @@ dependencies = [
 
 [[package]]
 name = "nocue-known"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
 ]
 
 [[package]]
 name = "nocue-lcd"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
 ]
 
 [[package]]
 name = "nocue-legacy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "nocue-fakes",
@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-liar"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-cooler",
  "nocue-core",
@@ -2846,7 +2846,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-link"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-bragi",
  "nocue-core",
@@ -2857,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-nodes"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "nocue-custody",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-peripheral"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-bragi",
  "nocue-core",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-psu"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "nocue-hid",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-screen"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gif",
  "image-webp",
@@ -2900,7 +2900,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-board",
  "nocue-cooler",
@@ -2925,7 +2925,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "serde",
@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "nocue-user"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nocue-core",
  "nocue-engine",
