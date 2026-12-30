@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Everything that is measured, device by device. Only to look at: what goes by a sensor is chosen where it is used.
+
+import { Theme, Density } from "theme.slint";
+import { SensorsData, SensorGroup, SensorRow } from "data.slint";
+import { Words, Soft, Caption, Heading, Title, Dock, Rule, Scroller } from "controls.slint";
+import { Nothing } from "messages.slint";
+import { Trace } from "trace.slint";
+
+/// The numbers stand below each other, in columns that are as wide everywhere.
+global Columns {
+    out property <length> side: Density.wide ? 96px : Density.compact ? 70px : 84px;
+    out property <length> now: Density.wide ? 128px : Density.compact ? 90px : 106px;
+    out property <length> gap: Density.compact ? 8px : 14px;
+}
+
+component SensorLine inherits Rectangle {
+    in property <SensorRow> reading;
+    height: Density.wide ? 48px : Density.compact ? 37px : 42px;
+    accessible-role: groupbox;
+    accessible-label: root.reading.spoken;
+    Rule {
+        y: 0;
+        height: 1px;
+    }
+    HorizontalLayout {
+        spacing: Columns.gap;
+        Words {
+            text: root.reading.name;
+            font-weight: 500;
+            horizontal-stretch: 4;
+            preferred-width: 0px;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            horizontal-stretch: 5;
+            preferred-width: 0px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            padding-right: 6px;
+            Trace {
+                line: root.reading.line;
+                dot: root.reading.dot;
+                ink: Theme.soft;
+                heavy: 1.7px;
+            }
+        }
+        Soft {
+            width: Columns.side;
+            text: root.reading.lowest;
+            font-size: Theme.label-size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Words {
+            width: Columns.now;
+            text: root.reading.value;
+            font-size: Theme.lead;
+            font-weight: 650;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Soft {
+            width: Columns.side;
+            text: root.reading.highest;
+            font-size: Theme.label-size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+component GroupDock inherits Dock {
+    in property <SensorGroup> group;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        padding-top: Density.compact ? 10px : 14px;
+        padding-bottom: Density.compact ? 6px : 10px;
+        HorizontalLayout {
+            height: 32px;
+            spacing: Columns.gap;
+            Heading {
+                text: root.group.name;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                vertical-alignment: center;
+            }
+            for title in ["Lowest", "Now", "Highest"]: Caption {
+                width: title == "Now" ? Columns.now : Columns.side;
+                text: title;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        for reading in root.group.rows: SensorLine {
+            reading: reading;
+        }
+    }
+}
+
+export component SensorsPage inherits Scroller {
+    content-height: body.preferred-height;
+    property <bool> has-two: SensorsData.right.length > 0;
+    body := VerticalLayout {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: root.has-two ? root.width : min(root.width, Theme.column);
+        height: self.preferred-height;
+        padding-top: Theme.edge;
+        padding-right: Theme.edge;
+        padding-bottom: Theme.edge;
+        spacing: Density.compact ? 8px : 12px;
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: Theme.pad;
+            Title {
+                text: "Sensors";
+                height: Theme.pill;
+                horizontal-stretch: 1;
+            }
+            Soft {
+                text: "The last five minutes";
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.edge;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                alignment: start;
+                spacing: Density.compact ? 8px : 12px;
+                for group in SensorsData.left: GroupDock {
+                    group: group;
+                }
+            }
+            if root.has-two: VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                alignment: start;
+                spacing: 12px;
+                for group in SensorsData.right: GroupDock {
+                    group: group;
+                }
+            }
+        }
+        if SensorsData.nothing != "": Nothing {
+            height: max(200px, root.height - 120px);
+            text: SensorsData.nothing;
+            room: root.width;
+        }
+    }
+}

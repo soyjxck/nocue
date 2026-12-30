@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tools/hardware-check", "tools/fake-pc", "tools/liar"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Every version is pinned here, once, and is a release at least two weeks old when added.
+[workspace.dependencies]
+nocue-core = { path = "crates/core" }
+nocue-engine = { path = "crates/engine" }
+nocue-hid = { path = "crates/hid" }
+nocue-custody = { path = "crates/custody" }
+nocue-cooler = { path = "crates/cooler" }
+nocue-bragi = { path = "crates/bragi" }
+nocue-fakes = { path = "crates/fakes" }
+nocue-headset = { path = "crates/headset" }
+nocue-legacy = { path = "crates/legacy" }
+nocue-hydro = { path = "crates/hydro" }
+nocue-link = { path = "crates/link" }
+nocue-lcd = { path = "crates/lcd" }
+nocue-psu = { path = "crates/psu" }
+nocue-nodes = { path = "crates/nodes" }
+nocue-peripheral = { path = "crates/peripheral" }
+nocue-board = { path = "crates/board" }
+nocue-known = { path = "crates/known" }
+nocue-screen = { path = "crates/screen" }
+nocue-ipc = { path = "crates/ipc" }
+nocue-hands = { path = "crates/hands" }
+nocue-user = { path = "crates/user" }
+nocue-store = { path = "crates/store" }
+nocue-host = { path = "crates/host" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+windows = { version = "0.101.0", default-features = false, features = ["std"] }
+# Only at build time: name, version and icon of the program files.
+winresource = { version = "0.1.34", default-features = false }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+# Panics unwind on purpose: a loop that fails must be able to hand the cooler back before the process ends.
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Draws the preview in the app, 30 times a second.
+[profile.dev.package.nocue-screen]
+opt-level = 2

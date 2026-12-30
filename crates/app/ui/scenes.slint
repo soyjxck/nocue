@@ -1,0 +1,569 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Scenes: other lights, another pump screen and another cooling profile for a while. A click switches, and each has a page of its own.
+
+import { Theme, Density, Icons } from "theme.slint";
+import { ShellData, SceneData, SceneRow, CueRow, Page } from "data.slint";
+import { Words, Soft, Label, Heading, Title, IconCell, Middle, Pill, Rule, Input, Pressable, Button, IconButton, UndoButton, Dropdown, NumberField, Scroller, FocusRing, Tiles } from "controls.slint";
+import { Group, Option, Pills } from "choices.slint";
+import { Section, Row } from "rows.slint";
+
+/// On the home page: one click to another scene, and why this one is on.
+export component SceneSwitch inherits HorizontalLayout {
+    property <bool> is-short: Density.compact || SceneData.scenes.length > 5;
+    spacing: Density.compact ? 8px : 14px;
+    alignment: end;
+    if !Density.compact: VerticalLayout {
+        alignment: center;
+        Soft {
+            text: SceneData.why;
+            horizontal-alignment: right;
+            overflow: elide;
+        }
+    }
+    if !root.is-short: Middle {
+        group := Group {
+            label: "Scene";
+            count: SceneData.scenes.length;
+            current: SceneData.brief.current;
+            enabled: ShellData.can-change;
+            width: line.preferred-width;
+            height: Theme.pill;
+            chosen(index) => { SceneData.choose(SceneData.scenes[index].id); }
+            line := HorizontalLayout {
+                spacing: Theme.gap;
+                for scene[i] in SceneData.scenes: tile := Option {
+                    label: scene.spoken;
+                    selected: scene.is-on;
+                    focused: i == group.focused;
+                    index: i;
+                    count: group.count;
+                    enabled: group.enabled;
+                    width: name.preferred-width + 32px;
+                    down => { group.press(i); }
+                    clicked => { group.choose(i); }
+                    Pill {
+                        enabled: group.enabled;
+                        on: scene.is-on;
+                        hover: tile.has-hover;
+                        down: tile.pressed;
+                        floats: true;
+                    }
+                    name := Words {
+                        text: scene.name;
+                        color: scene.is-on ? Theme.on-chosen : group.enabled ? Theme.well-ink : Theme.off;
+                        font-weight: scene.is-on ? 650 : 500;
+                        horizontal-alignment: center;
+                        accessible-role: none;
+                    }
+                    if self.focused: FocusRing { }
+                }
+            }
+        }
+    }
+    if root.is-short: Middle {
+        Dropdown {
+            width: Density.compact ? 170px : 200px;
+            label: "Scene";
+            is-brief: true;
+            choices: SceneData.brief;
+            enabled: ShellData.can-change;
+            choose(id) => { SceneData.choose(id); }
+        }
+    }
+}
+
+/// Every scene as a tile. Those that are on are solid, and several can be.
+component SceneTiles inherits Group {
+    label: "Scenes";
+    count: SceneData.scenes.length;
+    current: SceneData.brief.current;
+    enabled: ShellData.can-change;
+    property <length> gap: Density.compact ? 8px : 12px;
+    per-row: Tiles.columns(root.count, root.width, Density.wide ? 340px : 250px, root.gap);
+    property <length> tile: min(520px, (root.width - root.gap * (root.per-row - 1)) / root.per-row);
+    property <length> high: Density.wide ? 158px : Density.compact ? 118px : 136px;
+    height: Tiles.rows(root.count, root.per-row) * (root.high + root.gap) - root.gap;
+    chosen(index) => { SceneData.choose(SceneData.scenes[index].id); }
+    for scene[i] in SceneData.scenes: whole := Option {
+        x: mod(i, root.per-row) * (root.tile + root.gap);
+        y: (i / root.per-row).floor() * (root.high + root.gap);
+        width: root.tile;
+        height: root.high;
+        label: scene.spoken;
+        selected: scene.is-on;
+        focused: i == root.focused;
+        index: i;
+        count: root.count;
+        enabled: root.enabled;
+        down => { root.press(i); }
+        clicked => { root.choose(i); }
+        property <color> ink: scene.is-on ? Theme.on-chosen : Theme.ink;
+        property <color> soft: scene.is-on ? Theme.on-chosen : Theme.soft;
+        Rectangle {
+            border-radius: Theme.round;
+            background: scene.is-on ? (whole.has-hover ? Theme.chosen-hover : Theme.chosen)
+                : whole.pressed ? Theme.well-down : whole.has-hover ? Theme.well : Theme.dock;
+            border-width: Theme.contrast ? 1px : 0px;
+            border-color: Theme.rim;
+        }
+        VerticalLayout {
+            padding-left: Density.compact ? 16px : 20px;
+            padding-right: self.padding-left;
+            padding-top: Density.compact ? 13px : 17px;
+            padding-bottom: self.padding-top;
+            spacing: 5px;
+            HorizontalLayout {
+                // Room for the button
+                padding-right: 34px;
+                Heading {
+                    text: scene.name;
+                    color: whole.ink;
+                    accessible-role: none;
+                }
+            }
+            Words {
+                vertical-stretch: 1;
+                text: scene.what;
+                font-size: Theme.label-size;
+                color: whole.soft;
+                wrap: word-wrap;
+                vertical-alignment: top;
+                overflow: elide;
+                accessible-role: none;
+            }
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 7px;
+                if scene.is-on: IconCell {
+                    icon: Icons.tick;
+                    size: 14px;
+                    heavy: 2.4;
+                    ink: whole.ink;
+                }
+                Label {
+                    text: scene.when;
+                    color: whole.soft;
+                    font-weight: scene.is-on ? 650 : 500;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+        }
+        if self.focused: FocusRing {
+            radius: Theme.round;
+        }
+    }
+    // Above the tiles, because it is a button of its own.
+    for scene[i] in SceneData.scenes: Rectangle {
+        x: mod(i, root.per-row) * (root.tile + root.gap) + root.tile - self.width - 10px;
+        y: (i / root.per-row).floor() * (root.high + root.gap) + 9px;
+        width: Theme.pill;
+        height: Theme.pill;
+        if scene.id != "": IconButton {
+            icon: Icons.pen;
+            quiet: true;
+            on: scene.is-on;
+            label: "Change " + scene.name;
+            clicked => { SceneData.open(scene.id); }
+            init => {
+                // Back from its page, the keyboard goes on where it was.
+                if Input.by-keys && scene.id == SceneData.last {
+                    self.focus();
+                }
+            }
+        }
+    }
+}
+
+/// Scenes that are made with one click, for whoever has none yet.
+component Ideas inherits Rectangle {
+    property <length> gap: Density.compact ? 8px : 12px;
+    property <int> per-row: Tiles.columns(3, root.width, Density.wide ? 340px : 250px, root.gap);
+    property <length> tile: min(520px, (root.width - root.gap * (root.per-row - 1)) / root.per-row);
+    property <length> high: Density.compact ? 150px : 168px;
+    height: Tiles.rows(3, root.per-row) * (root.high + root.gap) - root.gap;
+    for idea[i] in [
+        { id: "night", icon: Icons.moon, name: "Night", text: "Dim amber lights, a dim clock on the pump and quiet fans, every day from 22:00 to 07:00." },
+        { id: "program", icon: Icons.program, name: "For a program", text: "The Performance profile while a game or another program is in front." },
+        { id: "dark", icon: Icons.light, name: "Lights off", text: "Everything dark, for a film. It is only on when you choose it." },
+    ]: Rectangle {
+        x: mod(i, root.per-row) * (root.tile + root.gap);
+        y: (i / root.per-row).floor() * (root.high + root.gap);
+        width: root.tile;
+        height: root.high;
+        border-radius: Theme.round;
+        border-width: Theme.contrast ? 1px : 1.5px;
+        border-color: Theme.contrast ? Theme.rim : Theme.sheet-rim;
+        VerticalLayout {
+            padding-left: Density.compact ? 16px : 20px;
+            padding-right: self.padding-left;
+            padding-top: Density.compact ? 13px : 17px;
+            padding-bottom: Density.compact ? 12px : 16px;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 9px;
+                IconCell {
+                    icon: idea.icon;
+                    size: 19px;
+                }
+                Heading {
+                    text: idea.name;
+                    horizontal-stretch: 1;
+                }
+            }
+            Soft {
+                vertical-stretch: 1;
+                text: idea.text;
+                font-size: Theme.label-size;
+                wrap: word-wrap;
+                vertical-alignment: top;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    icon: Icons.plus;
+                    text: "Add it";
+                    label: "Add the scene " + idea.name;
+                    floats: true;
+                    enabled: ShellData.can-change;
+                    clicked => { SceneData.add-idea(idea.id); }
+                }
+            }
+        }
+    }
+}
+
+/// Something that brings the scene up, with what can be set about it.
+component CueLine inherits VerticalLayout {
+    in property <CueRow> cue;
+    in property <int> index;
+    in property <bool> is-first;
+    if !root.is-first: Rule { height: 1px; }
+    HorizontalLayout {
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 9px;
+        Words {
+            text: root.cue.text;
+            font-weight: 500;
+            horizontal-stretch: root.cue.is-program ? 1 : 0;
+            overflow: elide;
+        }
+        if root.cue.is-daily: Soft {
+            text: "from";
+            horizontal-stretch: 0;
+        }
+        if root.cue.is-daily: NumberField {
+            label: "Begins at";
+            number: root.cue.from;
+            enabled: ShellData.can-change;
+            changed-to(minutes) => { SceneData.set-from(root.index, minutes); }
+        }
+        if root.cue.is-daily: Soft {
+            text: "to";
+            horizontal-stretch: 0;
+        }
+        if root.cue.is-daily: NumberField {
+            label: "Ends at";
+            number: root.cue.until;
+            enabled: ShellData.can-change;
+            changed-to(minutes) => { SceneData.set-until(root.index, minutes); }
+        }
+        if root.cue.is-program: Middle {
+            Dropdown {
+                width: 200px;
+                label: "When this program";
+                is-brief: true;
+                choices: {
+                    items: [{ id: "front", name: "While it is in front", detail: "" }, { id: "runs", name: "While it is running", detail: "" }],
+                    current: root.cue.is-front ? 0 : 1
+                };
+                enabled: ShellData.can-change;
+                choose(id) => { SceneData.set-front(root.index, id == "front"); }
+            }
+        }
+        if !root.cue.is-program: Rectangle {
+            horizontal-stretch: 1;
+        }
+        Middle {
+            IconButton {
+                icon: Icons.cross;
+                icon-size: 14px;
+                quiet: true;
+                label: "Remove this";
+                enabled: ShellData.can-change;
+                clicked => { SceneData.remove-cue(root.index); }
+            }
+        }
+    }
+}
+
+/// Something that a scene can have for itself: what it is now, and the ways to change it.
+component Own inherits Row {
+    in property <Page> page;
+    in property <bool> has-own;
+    HorizontalLayout {
+        spacing: Theme.gap;
+        if root.has-own: Button {
+            text: "Same as usual";
+            quiet: true;
+            enabled: ShellData.can-change;
+            clicked => { SceneData.leave(root.page); }
+        }
+        Button {
+            text: root.has-own ? "Change" : "Set its own";
+            enabled: ShellData.can-change;
+            clicked => { SceneData.edit(root.page); }
+        }
+    }
+}
+
+component ScenePage inherits VerticalLayout {
+    in property <length> inner;
+    spacing: Density.compact ? 8px : 12px;
+    HorizontalLayout {
+        spacing: 12px;
+        Middle {
+            IconButton {
+                icon: Icons.back;
+                label: "All scenes";
+                floats: true;
+                clicked => { SceneData.back(); }
+                init => {
+                    if Input.by-keys {
+                        self.focus();
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Title {
+                text: SceneData.name;
+            }
+        }
+        Middle {
+            IconButton {
+                icon: Icons.pen;
+                label: "Rename it";
+                quiet: true;
+                enabled: ShellData.can-change;
+                clicked => { SceneData.rename(); }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Middle {
+            HorizontalLayout {
+                spacing: Theme.gap;
+                IconButton {
+                    icon: Icons.copy;
+                    label: "Make a copy";
+                    floats: true;
+                    enabled: ShellData.can-change;
+                    clicked => { SceneData.copy(); }
+                }
+                IconButton {
+                    icon: Icons.bin;
+                    label: "Delete it";
+                    floats: true;
+                    enabled: ShellData.can-change;
+                    clicked => { SceneData.delete(); }
+                }
+                UndoButton {
+                    floats: true;
+                    enabled: SceneData.can-undo && ShellData.can-change;
+                    clicked => { SceneData.undo(); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 4px;
+        spacing: 14px;
+        Middle {
+            Button {
+                text: SceneData.is-on ? "Everything as usual" : "Switch it on";
+                primary: !SceneData.is-on;
+                floats: true;
+                enabled: ShellData.can-change;
+                clicked => { SceneData.is-on ? SceneData.choose("") : SceneData.choose(SceneData.last); }
+            }
+        }
+        Soft {
+            text: SceneData.when;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+    }
+
+    Section {
+        title: "What is different";
+        Row {
+            is-first: true;
+            title: "Cooling profile";
+            text: "The coolant limit counts in every scene.";
+            Dropdown {
+                width: Density.compact ? 170px : 210px;
+                label: "Cooling profile";
+                is-brief: true;
+                choices: SceneData.profiles;
+                enabled: ShellData.can-change;
+                choose(id) => { SceneData.choose-profile(id); }
+            }
+        }
+        Own {
+            title: "Lights";
+            text: SceneData.lights;
+            page: Page.lighting;
+            has-own: SceneData.has-lights;
+        }
+        Own {
+            title: "Pump screen";
+            text: SceneData.screen;
+            page: Page.screen;
+            has-own: SceneData.has-screen;
+        }
+        if SceneData.options != "": Row {
+            title: "Devices";
+            text: SceneData.options;
+            Button {
+                text: "Same as usual";
+                quiet: true;
+                enabled: ShellData.can-change;
+                clicked => { SceneData.forget-options(); }
+            }
+        }
+    }
+
+    Section {
+        title: "What brings it up";
+        for cue[i] in SceneData.cues: CueLine {
+            cue: cue;
+            index: i;
+            is-first: i == 0;
+        }
+        if SceneData.cues.length == 0: Soft {
+            text: "Nothing yet, so it is only on when you choose it.";
+            height: 40px;
+            wrap: word-wrap;
+        }
+        FlexboxLayout {
+            width: root.inner - Theme.pad - 20px;
+            spacing-horizontal: Theme.gap;
+            spacing-vertical: Theme.gap;
+            padding-top: 6px;
+            padding-bottom: 10px;
+            Button {
+                icon: Icons.clock;
+                text: "A time of day";
+                enabled: ShellData.can-change && SceneData.can-add;
+                clicked => { SceneData.add-time(); }
+            }
+            Button {
+                icon: Icons.program;
+                text: "A program";
+                enabled: ShellData.can-change && SceneData.can-add;
+                clicked => { SceneData.add-program(); }
+            }
+            Button {
+                icon: Icons.lock;
+                text: "PC locked";
+                enabled: ShellData.can-change && SceneData.can-add;
+                clicked => { SceneData.add-locked(); }
+            }
+            Button {
+                icon: Icons.monitor;
+                text: "Monitors off";
+                enabled: ShellData.can-change && SceneData.can-add;
+                clicked => { SceneData.add-dark(); }
+            }
+        }
+    }
+
+    if SceneData.order != "": Section {
+        title: "Several at once";
+        Row {
+            is-first: true;
+            text: SceneData.order;
+            HorizontalLayout {
+                spacing: Theme.gap;
+                IconButton {
+                    icon: Icons.up;
+                    label: "Let it win over one more";
+                    enabled: ShellData.can-change && SceneData.can-raise;
+                    clicked => { SceneData.move-by(1); }
+                }
+                IconButton {
+                    icon: Icons.down;
+                    label: "Let one more win over it";
+                    enabled: ShellData.can-change && SceneData.can-lower;
+                    clicked => { SceneData.move-by(-1); }
+                }
+            }
+        }
+    }
+}
+
+export component ScenesPage inherits Scroller {
+    content-height: body.preferred-height;
+    body := VerticalLayout {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: SceneData.is-open ? min(root.width, Theme.column) : root.width;
+        height: self.preferred-height;
+        padding-top: Theme.edge;
+        padding-right: Theme.edge;
+        padding-bottom: Theme.edge;
+        if !SceneData.is-open: VerticalLayout {
+            spacing: Density.compact ? 8px : 12px;
+            HorizontalLayout {
+                padding-left: 4px;
+                spacing: Theme.gap;
+                Title {
+                    text: "Scenes";
+                    height: Theme.pill;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    icon: Icons.plus;
+                    text: "New scene";
+                    floats: true;
+                    enabled: ShellData.can-change;
+                    clicked => { SceneData.new(); }
+                }
+                UndoButton {
+                    floats: true;
+                    enabled: SceneData.can-undo && ShellData.can-change;
+                    clicked => { SceneData.undo(); }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-bottom: 2px;
+                Soft {
+                    text: SceneData.has-any ? "A click switches at once. Whatever a scene leaves open stays as usual."
+                        : "A scene changes the lights, the pump screen or the cooling profile for a while: at night, for a game, or when you say so.";
+                    wrap: word-wrap;
+                }
+            }
+            SceneTiles {
+                width: body.width - Theme.edge;
+            }
+            if !SceneData.has-any: Soft {
+                height: 34px;
+                vertical-alignment: bottom;
+                text: "  To begin with";
+            }
+            if !SceneData.has-any: Ideas {
+                width: body.width - Theme.edge;
+            }
+        }
+        if SceneData.is-open: ScenePage {
+            inner: body.width - Theme.edge;
+        }
+    }
+}

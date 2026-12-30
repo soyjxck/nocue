@@ -1,0 +1,17 @@
+[package]
+name = "nocue-legacy"
+description = "Lights, buttons and settings on Corsair NXP peripherals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+
+[dev-dependencies]
+nocue-fakes.workspace = true
+
+[lints]
+workspace = true

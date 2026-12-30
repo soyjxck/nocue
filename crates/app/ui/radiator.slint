@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { Theme, Density, Icons } from "theme.slint";
+import { RadiatorData, FanTick } from "data.slint";
+import { Soft, Label, Caption, Title, Icon, Pressable, Button, Tiles } from "controls.slint";
+
+/// A fan that is on the radiator or not. A click changes that.
+component FanOption inherits Pressable {
+    in property <FanTick> fan;
+    in property <length> size;
+    width: root.size + 14px;
+    height: root.size + 50px;
+    label: root.fan.spoken;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.fan.is-on;
+    ring-radius: 16px;
+    ring-distance: 0px;
+    Rectangle {
+        x: (parent.width - root.size) / 2 - 5px;
+        y: 2px;
+        width: root.size + 10px;
+        height: self.width;
+        border-radius: root.size * 0.085 + 5px;
+        border-width: root.fan.is-on ? 3px : root.has-hover ? 2px : 0px;
+        border-color: root.fan.is-on ? Theme.ink : Theme.soft;
+    }
+    Image {
+        x: (parent.width - root.size) / 2;
+        y: 7px;
+        width: root.size;
+        height: root.size;
+        source: root.fan.picture;
+        image-fit: fill;
+        image-rendering: pixelated;
+        opacity: root.fan.is-on || root.has-hover ? 1 : 0.55;
+        accessible-role: none;
+    }
+    // As its lights do at this moment
+    if root.fan.is-flashing: Rectangle {
+        x: (parent.width - root.size) / 2;
+        y: 7px;
+        width: root.size;
+        height: root.size;
+        border-radius: root.size * 0.085;
+        background: #ffffff.with-alpha(46%);
+    }
+    if root.fan.is-on: Rectangle {
+        x: (parent.width + root.size) / 2 - 13px;
+        y: 0;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: Theme.chosen;
+        border-width: 2px;
+        border-color: Theme.back;
+        Icon {
+            commands: Icons.tick;
+            size: 13px;
+            heavy: 2.6;
+            ink: Theme.on-chosen;
+        }
+    }
+    Label {
+        y: root.size + 14px;
+        width: parent.width;
+        height: 17px;
+        text: root.fan.name;
+        color: root.fan.is-on ? Theme.ink : Theme.soft;
+        horizontal-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Caption {
+        y: root.size + 31px;
+        width: parent.width;
+        height: 15px;
+        text: root.fan.speed;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+}
+
+/// Which of its fans are on the radiator of a cooler, with a guess to say yes to.
+export component RadiatorQuestion inherits VerticalLayout {
+    /// How wide the page is.
+    in property <length> room;
+    property <length> size: Density.compact ? 62px : 92px;
+    alignment: center;
+    spacing: Density.compact ? 6px : 10px;
+    Title {
+        text: RadiatorData.title;
+        horizontal-alignment: center;
+        accessible-live-region: polite;
+    }
+    HorizontalLayout {
+        alignment: center;
+        Soft {
+            width: min(620px, root.room - 40px);
+            text: RadiatorData.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    // Wrap the fan tiles before their labels or click targets become too small.
+    grid := Rectangle {
+        property <length> gap: Density.compact ? 4px : 10px;
+        property <int> count: RadiatorData.fans.length;
+        property <int> columns: Tiles.columns(self.count, self.width, 68px, self.gap);
+        property <length> tile: min(root.size + 14px, (self.width + self.gap) / self.columns - self.gap);
+        property <length> pitch: self.tile + self.gap;
+        height: Tiles.rows(self.count, self.columns) * (self.pitch + 36px) - self.gap;
+        for fan[i] in RadiatorData.fans: FanOption {
+            property <int> line-number: (i / grid.columns).floor();
+            property <int> across: min(grid.columns, grid.count - self.line-number * grid.columns);
+            x: (grid.width - self.across * grid.pitch + grid.gap) / 2 + mod(i, grid.columns) * grid.pitch;
+            y: self.line-number * (grid.pitch + 36px);
+            fan: fan;
+            size: grid.tile - 14px;
+            clicked => { RadiatorData.tick(i); }
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        spacing: Theme.gap;
+        Button {
+            text: "Flash selected";
+            icon: Icons.sun;
+            enabled: RadiatorData.can-flash;
+            floats: true;
+            clicked => { RadiatorData.flash(); }
+        }
+        Button {
+            text: RadiatorData.accept;
+            primary: true;
+            enabled: RadiatorData.can-accept;
+            clicked => { RadiatorData.accepted(); }
+        }
+        Button {
+            text: "Not now";
+            floats: true;
+            clicked => { RadiatorData.skipped(); }
+        }
+    }
+}

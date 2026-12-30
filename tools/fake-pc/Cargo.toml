@@ -1,0 +1,23 @@
+[package]
+name = "fake-pc"
+description = "The whole service on a PC that does not exist, to try the app and the pipe without any hardware"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+nocue-cooler = { workspace = true, features = ["fake"] }
+nocue-engine.workspace = true
+nocue-host.workspace = true
+nocue-ipc.workspace = true
+nocue-screen.workspace = true
+nocue-store.workspace = true
+
+[dev-dependencies]
+nocue-user.workspace = true
+
+[lints]
+workspace = true

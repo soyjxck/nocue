@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="194" height="48" viewBox="0 0 194 48" role="img" aria-labelledby="label">
+  <title id="label">Support on Ko-fi</title>
+  <rect x=".5" y=".5" width="193" height="47" rx="14" fill="#1d2026" stroke="#565a62"/>
+  <path d="M34 17h3a5.5 5.5 0 0 1 0 11h-4" fill="none" stroke="white" stroke-width="3"/>
+  <path d="M16 17q0-2 2-2h18v11q0 8-8 8h-4q-8 0-8-8Z" fill="white"/>
+  <path d="M26 30c-2-2-6.4-4.7-6.4-7.4 0-3.6 4.7-4.5 6.4-1.4 1.8-3.1 6.4-2.2 6.4 1.4 0 2.7-4.4 5.4-6.4 7.4Z" fill="#ff4665"/>
+  <text x="113" y="29.6" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="bold" font-size="15" fill="white">Support on Ko-fi</text>
+</svg>

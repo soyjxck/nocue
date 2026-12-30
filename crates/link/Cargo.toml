@@ -1,0 +1,20 @@
+[package]
+name = "nocue-link"
+description = "iCUE LINK SYSTEM HUB and the devices connected to it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+nocue-bragi.workspace = true
+nocue-custody.workspace = true
+nocue-hid.workspace = true
+
+[dev-dependencies]
+nocue-fakes.workspace = true
+
+[lints]
+workspace = true

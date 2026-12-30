@@ -1,0 +1,19 @@
+[package]
+name = "nocue-peripheral"
+description = "Corsair mice, keyboards and mouse mats that speak Bragi, and the receivers of the wireless ones"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+nocue-hid.workspace = true
+nocue-bragi.workspace = true
+
+[dev-dependencies]
+nocue-fakes.workspace = true
+
+[lints]
+workspace = true

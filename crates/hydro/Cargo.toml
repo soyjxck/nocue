@@ -1,0 +1,16 @@
+[package]
+name = "nocue-hydro"
+description = "Corsair Hydro Platinum, RGB PRO XT and ELITE RGB liquid coolers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+nocue-custody.workspace = true
+nocue-hid.workspace = true
+
+[lints]
+workspace = true

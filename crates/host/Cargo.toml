@@ -1,0 +1,23 @@
+[package]
+name = "nocue-host"
+description = "The service's insides: loops, safety, power events and installation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Memory", "Win32_System_Power",
+    "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Services", "Win32_System_SystemInformation",
+    "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+nocue-cooler = { workspace = true, features = ["fake"] }
+nocue-engine.workspace = true
+
+[lints]
+workspace = true

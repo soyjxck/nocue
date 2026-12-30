@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The hardware, laid out like the real one and lit like it. Where everything stands and the pictures come from Rust.
+
+import { Theme } from "theme.slint";
+import { StageData, StageGroup, StagePart, HomeData, LightingData } from "data.slint";
+import { Words, Label, Pressable, FocusRing } from "controls.slint";
+import { Group, Option } from "choices.slint";
+
+component Hose inherits Path {
+    in property <length> across;
+    in property <length> down;
+    // A path is drawn smaller by the width of its line. This makes up for it, so that wide and thin ones lie on each other.
+    x: -self.stroke-width / 2;
+    y: -self.stroke-width / 2;
+    width: root.across + self.stroke-width;
+    height: root.down + self.stroke-width;
+    viewbox-width: root.across / 1px;
+    viewbox-height: root.down / 1px;
+    stroke-line-cap: round;
+}
+
+/// What is only looked at: the hoses, what the fans are mounted on, and the pictures.
+export component Hardware inherits Rectangle {
+    /// How much of its height can be seen at once.
+    in property <length> in-sight: root.height;
+    property <length> extent: root.width * 1.37 + root.in-sight;
+    changed extent => { StageData.resized(root.width, root.in-sight); }
+    init => { StageData.resized(root.width, root.in-sight); }
+
+    for hoses in StageData.hoses: Rectangle {
+        if !Theme.contrast: Hose {
+            across: root.width;
+            down: root.height;
+            y: 3px - self.stroke-width / 2;
+            commands: hoses.path;
+            stroke: Theme.shade;
+            stroke-width: hoses.thick * 1.3;
+        }
+        Hose {
+            across: root.width;
+            down: root.height;
+            commands: hoses.path;
+            stroke: Theme.contrast ? Theme.off : Theme.hose;
+            stroke-width: hoses.thick;
+        }
+        if !Theme.contrast: Hose {
+            across: root.width;
+            down: root.height;
+            y: -hoses.thick * 0.2 - self.stroke-width / 2;
+            commands: hoses.path;
+            stroke: Theme.hose-light;
+            stroke-width: hoses.thick * 0.15;
+        }
+    }
+    for body in StageData.bodies: Rectangle {
+        x: body.x;
+        y: body.y;
+        width: body.width;
+        height: body.height;
+        border-radius: min(18px, self.height * 0.075);
+        background: Theme.body;
+        border-width: Theme.contrast ? 1px : 0px;
+        border-color: Theme.rim;
+        drop-shadow-blur: Theme.contrast ? 0px : 22px;
+        drop-shadow-offset-y: Theme.contrast ? 0px : 8px;
+        drop-shadow-color: Theme.shade;
+    }
+    for picture[i] in StageData.pictures: Image {
+        property <StagePart> part: StageData.parts[i];
+        x: self.part.x;
+        y: self.part.y;
+        width: self.part.width;
+        height: self.part.height;
+        source: picture;
+        opacity: self.part.is-stuck ? 0.45 : 1;
+        image-fit: fill;
+        image-rendering: pixelated;
+        accessible-role: none;
+    }
+}
+
+/// Words on the hardware itself.
+component Tag inherits Rectangle {
+    in property <string> text;
+    in property <length> size: 14px;
+    in property <color> ground: Theme.tag;
+    in property <color> ink: Theme.on-tag;
+    width: words.preferred-width + root.size;
+    height: (root.size * 1.5 / 1px).round() * 1px + 1px;
+    border-radius: root.height / 2;
+    background: root.ground;
+    border-width: Theme.contrast ? 1px : 0px;
+    border-color: Theme.on-tag;
+    words := Label {
+        text: root.text;
+        color: root.ink;
+        font-size: root.size;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+}
+
+component Outline inherits Rectangle {
+    in property <StagePart> part;
+    in property <length> distance: 5px;
+    in property <length> thick: 2.5px;
+    in property <color> ink: Theme.ink;
+    x: root.part.x - root.distance;
+    y: root.part.y - root.distance;
+    width: root.part.width + 2 * root.distance;
+    height: root.part.height + 2 * root.distance;
+    // The corners of a fan are round by this much of its width.
+    border-radius: root.part.is-round ? root.width / 2 : min(root.part.width, root.part.height) * 0.085 + root.distance;
+    border-width: root.thick;
+    border-color: root.ink;
+}
+
+/// How fast everything turns, written on the hardware, and a mark on what doesn't although it should.
+component Speeds inherits Rectangle {
+    for part in StageData.parts: Rectangle {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        if part.is-stuck: Outline {
+            part: part;
+            thick: part.is-pump ? 4px : 3px;
+            ink: Theme.hot;
+        }
+        // On a fan, how fast it turns is written on the fan.
+        if !part.is-pump && part.value != "" && part.width > 50px: Tag {
+            x: part.x + (part.width - self.width) / 2;
+            y: part.y + (part.height - self.height) / 2;
+            size: part.width < 84px ? 12px : (part.width / 1px * 0.115).round().clamp(14, 24) * 1px;
+            text: part.is-stuck && part.width < 100px ? "0" : part.value;
+            ground: part.is-stuck ? Theme.plate : Theme.tag;
+            ink: part.is-stuck ? Theme.on-plate : Theme.on-tag;
+        }
+        if part.is-pump && part.value != "" && !part.is-stuck: Label {
+            x: part.x + (part.width - self.width) / 2;
+            y: part.y + part.height + 5px;
+            width: max(self.preferred-width, 90px);
+            height: 20px;
+            text: part.value;
+            font-size: Theme.body-size;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+        if part.is-pump && part.is-stuck: Rectangle {
+            x: part.x + (part.width - self.width) / 2;
+            y: part.y + part.height - self.height * 0.62;
+            width: stuck.preferred-width + 34px;
+            height: 32px;
+            border-radius: 16px;
+            background: Theme.plate;
+            border-width: Theme.contrast ? 2px : 0px;
+            border-color: Theme.rim;
+            stuck := Words {
+                text: part.value;
+                color: Theme.on-plate;
+                font-weight: 650;
+                horizontal-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+/// A single device, only to look at.
+export component DeviceStage inherits Rectangle {
+    Hardware { }
+    Speeds { }
+}
+
+/// The coolers of this PC, with what everything on them does now. A click leads to where that is set.
+export component HomeStage inherits Rectangle {
+    Hardware { }
+    for group in StageData.groups: Pressable {
+        x: group.x - 10px;
+        y: group.y - 6px;
+        width: group.width + 20px;
+        height: group.height + 12px;
+        ring-radius: 22px;
+        ring-distance: 0px;
+        label: group.spoken;
+        clicked => { HomeData.open-group(group.key); }
+    }
+    Speeds { }
+    for group in StageData.groups: Rectangle {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        if group.name != "": HorizontalLayout {
+            x: (group.middle - self.width / 2).clamp(group.words-x, group.words-x + group.words-width - self.width);
+            y: group.y + group.height + 5px;
+            width: min(self.preferred-width, group.words-width);
+            height: 20px;
+            spacing: 7px;
+            Label {
+                text: group.name;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if group.detail != "" && group.words-width >= 130px: Label {
+                text: group.detail;
+                overflow: elide;
+                color: Theme.soft;
+                font-weight: 500;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+/// The lights of this PC. A click on one gives it an effect of its own, and where there are too many to hit, on the device it is on.
+export component LightStage inherits Group {
+    label: LightingData.shows-devices ? "Devices with lights" : "Parts with lights";
+    count: LightingData.shows-devices ? StageData.groups.length : StageData.parts.length;
+    current: LightingData.shows-devices ? -1 : LightingData.selected-part;
+    chosen(index) => {
+        LightingData.choose-part(LightingData.shows-devices ? StageData.groups[index].key : StageData.parts[index].key);
+    }
+    /// The part under the mouse, which then shows its name.
+    property <int> hovered: -1;
+    Hardware { }
+
+    if !LightingData.shows-devices: Rectangle {
+        for part[i] in StageData.parts: Option {
+            x: part.x;
+            y: part.y;
+            width: part.width;
+            height: part.height;
+            label: part.spoken;
+            selected: i == root.current;
+            focused: i == root.focused;
+            index: i;
+            count: root.count;
+            enabled: root.enabled;
+            down => { root.press(i); }
+            clicked => { root.choose(i); }
+            property <bool> hot: self.has-hover;
+            changed hot => {
+                if self.hot {
+                    root.hovered = i;
+                } else if root.hovered == i {
+                    root.hovered = -1;
+                }
+            }
+            property <StagePart> here: { x: 0px, y: 0px, width: part.width, height: part.height, is-round: part.is-round };
+            if self.selected: Outline {
+                part: here;
+                thick: 3px;
+            }
+            if self.has-hover && !self.selected: Outline {
+                part: here;
+                thick: 2px;
+                ink: Theme.soft;
+            }
+            // A mark for those that go their own way. The name read out for them says so too.
+            if part.has-own-effect: Rectangle {
+                x: part.is-round ? part.width * 0.86 - 7px : part.width - 9px;
+                y: part.is-round ? part.height * 0.14 - 7px : -5px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: Theme.chosen;
+                border-width: 3px;
+                border-color: Theme.on-chosen;
+            }
+            if self.focused: FocusRing {
+                radius: part.is-round ? part.width / 2 : 10px;
+                distance: 10px;
+            }
+        }
+        // Above all of them, so that no neighbour covers a name.
+        for part[i] in StageData.parts: Rectangle {
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+            if i == root.current || i == root.focused || i == root.hovered: Tag {
+                x: (part.x + (part.width - self.width) / 2).clamp(0px, root.width - self.width);
+                y: min(root.height - self.height, part.y + part.height - self.height / 2);
+                text: part.name;
+                ground: i == root.current ? Theme.chosen : Theme.tag;
+                ink: i == root.current ? Theme.on-chosen : Theme.on-tag;
+            }
+        }
+    }
+    if LightingData.shows-devices: Rectangle {
+        for group[i] in StageData.groups: whole := Option {
+            x: group.x;
+            y: group.y;
+            width: group.width;
+            height: group.height;
+            label: group.spoken;
+            focused: i == root.focused;
+            index: i;
+            count: root.count;
+            enabled: root.enabled;
+            down => { root.press(i); }
+            clicked => { root.choose(i); }
+            Rectangle {
+                border-radius: 18px;
+                border-width: parent.has-hover ? 2px : 0px;
+                border-color: Theme.soft;
+            }
+            HorizontalLayout {
+                x: group.words-x - group.x;
+                y: group.height - self.height - 5px;
+                width: group.words-width;
+                height: 18px;
+                alignment: center;
+                spacing: 6px;
+                if group.has-own-effect: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.chosen;
+                    }
+                }
+                Label {
+                    text: group.name;
+                    color: whole.has-hover ? Theme.ink : Theme.soft;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+            if self.focused: FocusRing {
+                radius: 18px;
+                distance: 0px;
+            }
+        }
+    }
+}

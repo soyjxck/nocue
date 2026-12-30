@@ -1,0 +1,23 @@
+[package]
+name = "nocue-engine"
+description = "Curves, cooling safety, lighting effects, settings rules and the iCUE importer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+# Reads iCUE's fan curves. Pure Rust, without unsafe code, and refuses document types and with them all entities of their own.
+roxmltree = { version = "0.21.3", default-features = false, features = ["std"] }
+serde.workspace = true
+# Raw values let every setting be read on its own, so that one bad value does not cost the rest.
+serde_json = { workspace = true, features = ["raw_value"] }
+
+[dev-dependencies]
+# Shows that drawing a frame allocates nothing.
+allocation-counter = "0.8.1"
+
+[lints]
+workspace = true

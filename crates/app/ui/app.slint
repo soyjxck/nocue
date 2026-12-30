@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The window: the pages on the left, the chosen one on the right, and what lies above both.
+
+import { Palette } from "std-widgets.slint";
+import { System, Theme, Density, Icons } from "theme.slint";
+import { Page, Mood, ShellData, QuestionData, HomeData, StageData, CoolingData, CurveData, ColorData, LightingData, ScreenData, DevicesData, FanGroupsData, RadiatorData, SceneData, WhoseData, SensorsData, SettingsData, Numbers } from "data.slint";
+import { Words, Caption, Icon, Dock, Middle, Focus, FocusRing, Input, IconButton } from "controls.slint";
+import { Badge, Plate } from "messages.slint";
+import { HomePage } from "home.slint";
+import { CoolingPage } from "cooling.slint";
+import { LightingPage } from "lighting.slint";
+import { ScreenPage } from "screen.slint";
+import { DevicesPage } from "devices.slint";
+import { ScenesPage } from "scenes.slint";
+import { SensorsPage } from "sensors.slint";
+import { SettingsPage } from "settings.slint";
+import { Question } from "question.slint";
+import { Tray } from "tray.slint";
+
+export { System, Theme, Density, ShellData, QuestionData, HomeData, StageData, CoolingData, CurveData, ColorData, LightingData, ScreenData, DevicesData, FanGroupsData, RadiatorData, SceneData, WhoseData, SensorsData, SettingsData, Numbers, Tray }
+
+struct SideItem {
+    page: Page,
+    name: string,
+    icon: string,
+}
+
+/// The pages, and below them the one number that matters.
+component Sidebar inherits Rectangle {
+    in property <image> mark;
+    property <[SideItem]> items: [
+        { page: Page.home, name: "Home", icon: Icons.home },
+        { page: Page.cooling, name: "Cooling", icon: Icons.fan },
+        { page: Page.lighting, name: "Lighting", icon: Icons.light },
+        { page: Page.screen, name: "Screen", icon: Icons.screen },
+        { page: Page.scenes, name: "Scenes", icon: Icons.scenes },
+        { page: Page.devices, name: "Devices", icon: Icons.devices },
+        { page: Page.sensors, name: "Sensors", icon: Icons.sensors },
+        { page: Page.settings, name: "Settings", icon: Icons.settings },
+    ];
+    property <int> current: ShellData.page == Page.home ? 0 : ShellData.page == Page.cooling ? 1 : ShellData.page == Page.lighting ? 2 : ShellData.page == Page.screen ? 3 : ShellData.page == Page.scenes ? 4 : ShellData.page == Page.devices ? 5 : ShellData.page == Page.sensors ? 6 : 7;
+    /// Where the pages begin: below the mark, as long as there is room for it.
+    property <bool> has-mark: root.height > 520px;
+    property <length> top: root.has-mark ? (Density.wide ? 84px : 66px) : 9px;
+    property <length> foot: 62px;
+    property <length> pitch: min(Density.wide ? 70px : 58px, (root.height - root.top - root.foot) / root.items.length);
+    /// A symbol with its name below it.
+    property <length> symbol: Density.wide ? 25px : 21px;
+    property <length> both: root.symbol + (Density.wide ? 21px : 17px);
+    accessible-role: tab-list;
+    accessible-label: "Pages";
+    accessible-delegate-focus: root.current;
+    forward-focus: focus;
+
+    public function open(index: int) {
+        if index >= 0 && index < root.items.length {
+            ShellData.open(root.items[index].page);
+        }
+    }
+
+    Dock { }
+
+    focus := Focus {
+        key-pressed(event) => {
+            let to = event.text == Key.UpArrow ? root.current - 1 : event.text == Key.DownArrow ? root.current + 1
+                : event.text == Key.Home ? 0 : event.text == Key.End ? root.items.length - 1 : -2;
+            if to == -2 {
+                return reject;
+            }
+            self.by-keys = true;
+            root.open(to);
+            accept
+        }
+    }
+
+    if root.has-mark: Image {
+        source: root.mark;
+        width: Density.wide ? 40px : 34px;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (root.top - self.height) / 2;
+        image-fit: contain;
+    }
+
+    for item[i] in root.items: Rectangle {
+        x: 7px;
+        y: root.top + i * root.pitch;
+        width: root.width - 14px;
+        height: root.pitch - 3px;
+        property <bool> selected: i == root.current;
+        property <bool> flagged: item.page == Page.home && ShellData.attention;
+        property <color> ink: self.selected ? Theme.on-here : touch.has-hover ? Theme.ink : Theme.soft;
+        accessible-role: tab;
+        accessible-label: self.flagged ? item.name + ", needs attention" : item.name;
+        accessible-item-selectable: true;
+        accessible-item-selected: self.selected;
+        accessible-item-index: i;
+        accessible-item-count: root.items.length;
+        accessible-action-default => { root.open(i); }
+        touch := TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    focus.take();
+                }
+            }
+            clicked => { root.open(i); }
+        }
+        Rectangle {
+            border-radius: 17px;
+            background: parent.selected ? Theme.here : transparent;
+        }
+        Icon {
+            y: (parent.height - root.both) / 2;
+            commands: item.icon;
+            size: root.symbol;
+            heavy: parent.selected ? 1.75 : 1.5;
+            ink: parent.ink;
+        }
+        Caption {
+            y: (parent.height + root.both) / 2 - self.height + 1px;
+            height: 15px;
+            text: item.name;
+            color: parent.ink;
+            font-weight: parent.selected ? 650 : 500;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+        // In the shape and colour of the message it stands for
+        if self.flagged: Path {
+            property <color> ink: ShellData.attention-mood == Mood.critical ? Theme.hot : ShellData.attention-mood == Mood.warning ? Theme.warm : Theme.ink;
+            x: parent.width / 2 + 7px;
+            y: (parent.height - root.both) / 2 - 4px;
+            width: 15px;
+            height: 15px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: ShellData.attention-mood == Mood.critical ? "M8.2 2.6 L15.8 2.6 L21.4 8.2 L21.4 15.8 L15.8 21.4 L8.2 21.4 L2.6 15.8 L2.6 8.2 Z" : ShellData.attention-mood == Mood.warning ? "M12 3.4 L21.6 20.4 L2.4 20.4 Z" : "M12 4 A8 8 0 1 1 12 20 A8 8 0 1 1 12 4 Z";
+            fill: self.ink;
+            stroke: self.ink;
+            stroke-width: 2px;
+            stroke-line-join: round;
+        }
+        if focus.is-shown && self.selected: FocusRing {
+            radius: 16px;
+            distance: 1px;
+        }
+    }
+
+    if ShellData.coolant != "": VerticalLayout {
+        y: root.height - self.height - 13px;
+        height: self.preferred-height;
+        accessible-role: text;
+        accessible-label: ShellData.coolant-spoken;
+        Words {
+            text: ShellData.coolant;
+            font-size: Density.wide ? 22px : 18px;
+            font-weight: 600;
+            color: ShellData.coolant-mood == Mood.critical ? Theme.hot : ShellData.coolant-mood == Mood.warning ? Theme.warm : Theme.ink;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+        Caption {
+            text: "Coolant";
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+/// One message at the bottom of the window.
+component Notice inherits Rectangle {
+    /// The width of the page it lies on.
+    in property <length> room;
+    width: min(root.room - 56px, 640px, row.preferred-width);
+    height: row.preferred-height;
+    background: Theme.sheet;
+    border-radius: min(26px, self.height / 2);
+    border-width: 1px;
+    border-color: Theme.sheet-rim;
+    drop-shadow-blur: Theme.contrast ? 0px : 26px;
+    drop-shadow-offset-y: 7px;
+    drop-shadow-color: Theme.shade;
+    row := HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 9px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        if ShellData.notice-is-problem: Middle {
+            Badge {
+                mood: Mood.warning;
+                word: "Warning";
+                size: 20px;
+            }
+        }
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Words {
+                text: ShellData.notice;
+                wrap: word-wrap;
+                accessible-live-region: assertive;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            IconButton {
+                icon: Icons.cross;
+                icon-size: 13px;
+                size: 32px;
+                quiet: true;
+                label: "Dismiss this message";
+                clicked => { ShellData.dismiss-notice(); }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <image> window-icon;
+    /// The light that falls on the hardware from above. The app draws it, as large as it is asked to.
+    in property <image> backdrop;
+    callback light-moved(width: length, height: length, x: length, y: length, back: color, lit: color);
+    title: "noCUE";
+    icon: root.window-icon;
+    preferred-width: 984px;
+    preferred-height: 661px;
+    min-width: 704px;
+    min-height: 481px;
+    background: Theme.back;
+    default-font-family: Theme.font;
+    default-font-size: Theme.body-size;
+    forward-focus: sidebar;
+
+    property <bool> compact: root.width < 860px || root.height < 580px;
+    property <bool> wide: root.width >= 1560px && root.height >= 900px;
+    changed compact => { Density.compact = root.compact; }
+    changed wide => { Density.wide = root.wide; }
+    // Tooltips and the clipboard menu are Slint's own and have colours of their own.
+    property <ColorScheme> scheme: Theme.dark ? ColorScheme.dark : ColorScheme.light;
+    changed scheme => { Palette.color-scheme = root.scheme; }
+    init => {
+        Density.compact = root.compact;
+        Density.wide = root.wide;
+        Palette.color-scheme = root.scheme;
+    }
+
+    property <{ width: length, height: length, y: length, back: color, lit: color }> light: { width: root.width, height: root.height, y: root.pool, back: Theme.back, lit: Theme.pool };
+    changed light => { root.relight(); }
+    public function relight() {
+        if !Theme.contrast {
+            root.light-moved(root.width, root.height, root.width / 2 + 55px, root.pool, Theme.back, Theme.pool);
+        }
+    }
+
+    property <bool> asking: QuestionData.open;
+    changed asking => {
+        if root.asking {
+            question.show();
+        } else {
+            question.close();
+        }
+    }
+    // A pop-up keeps the size it was opened with, so it is opened again when the window's size changes.
+    property <length> extent: root.width * 1.37 + root.height;
+    changed extent => {
+        if root.asking {
+            question.close();
+            question.show();
+        }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            Input.by-keys = true;
+            reject
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape && ShellData.page == Page.devices && (DevicesData.is-open || DevicesData.grouping) {
+                DevicesData.back();
+                return accept;
+            }
+            if event.text == Key.Escape && ShellData.page == Page.scenes && SceneData.is-open {
+                SceneData.back();
+                return accept;
+            }
+            if !event.modifiers.control || event.modifiers.alt || event.modifiers.shift {
+                return reject;
+            }
+            if event.text == "z" {
+                ShellData.undo();
+                return accept;
+            }
+            if event.text.is-float() && event.text.to-float() >= 1 && event.text.to-float() <= 8 {
+                sidebar.open(event.text.to-float() - 1);
+                return accept;
+            }
+            reject
+        }
+
+        if !Theme.contrast: Image {
+            source: root.backdrop;
+            width: parent.width;
+            height: parent.height;
+            image-fit: fill;
+            image-rendering: pixelated;
+            accessible-role: none;
+        }
+
+        sidebar := Sidebar {
+            mark: root.window-icon;
+            x: Theme.edge;
+            y: Theme.edge;
+            width: Density.wide ? 98px : Density.compact ? 74px : 82px;
+            height: parent.height - 2 * Theme.edge;
+        }
+
+        Rectangle {
+            x: sidebar.x + sidebar.width + (Density.wide ? 22px : Density.compact ? 12px : 16px);
+            width: root.width - self.x;
+
+            VerticalLayout {
+                if ShellData.has-banner && ShellData.page != Page.home: HorizontalLayout {
+                    padding-top: Theme.edge;
+                    padding-right: Theme.edge;
+                    Plate {
+                        is-banner: true;
+                        card: ShellData.banner;
+                    }
+                }
+                Rectangle {
+                    if ShellData.page == Page.home: HomePage { }
+                    if ShellData.page == Page.scenes: ScenesPage { }
+                    if ShellData.page == Page.cooling: CoolingPage { }
+                    if ShellData.page == Page.lighting: LightingPage { }
+                    if ShellData.page == Page.screen: ScreenPage { }
+                    if ShellData.page == Page.devices: DevicesPage { }
+                    if ShellData.page == Page.sensors: SensorsPage { }
+                    if ShellData.page == Page.settings: SettingsPage { }
+                }
+            }
+            if ShellData.notice != "": Notice {
+                room: parent.width;
+                y: parent.height - self.height - 24px;
+            }
+        }
+    }
+    /// Where the light falls: on the hardware, which stands higher or lower on each page.
+    property <length> pool: root.height * (ShellData.page == Page.home ? 0.27 : ShellData.page == Page.lighting ? 0.30 : ShellData.page == Page.screen ? 0.47 : ShellData.page == Page.devices && !DevicesData.is-open ? 0.42 : 0.18);
+
+    question := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        forward-focus: body;
+        body := Question { }
+    }
+}

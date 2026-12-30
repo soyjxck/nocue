@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+use nocue_core::{
+    config::NoCueConfig,
+    device::{ChannelKind, CoolingChannel, CoolingReading, DeviceIdentity, Handback, LedZone, LightingDevice, Measured},
+    scene::Moment,
+    sensor::{SensorInfo, SensorKind, SensorSnapshot, ids},
+    state::{Alert, AlertLevel, CoolingStatus, DeviceKind, DeviceState, Stranger, SystemState},
+    store::{Log, Settings, SettingsStore},
+};
+
+use crate::{
+    consent::Consent,
+    keys::Desk,
+    lock, ms,
+    options::Changed,
+    platform,
+    scenes::{self, Stage},
+    time::Clock,
+};
+
+/// How old a reading may be before nobody goes by it any more.
+const FRESH: Duration = ms(3000);
+
+#[derive(Default)]
+pub(crate) struct Sample {
+    pub sensors: SensorSnapshot,
+    pub info: Vec<SensorInfo>,
+    /// The hottest coolant of all other coolers.
+    pub elsewhere: Option<f64>,
+}
+
+impl Sample {
+    fn add(&mut self, id: String, name: &str, kind: SensorKind, value: Option<f64>) {
+        if let Some(value) = value.filter(|v| v.is_finite()) {
+            self.sensors.values.insert(id.clone(), value);
+        }
+        self.info.push(SensorInfo { id, name: name.into(), kind });
+    }
+}
+
+/// What one device has measured. Each value goes by its own part of a sensor id, for example "coolant".
+#[derive(Clone, Default)]
+pub(crate) struct Readings {
+    pub at: Duration,
+    pub list: Vec<(String, String, SensorKind, Option<f64>)>,
+}
+
+impl Readings {
+    pub fn of_cooler(at: Duration, has_coolant: bool, reading: Option<&CoolingReading>, channels: &[CoolingChannel]) -> Self {
+        let mut list = vec![];
+        let mut add = |part: String, name: &str, kind, value: Option<f64>| list.push((part, name.to_owned(), kind, value));
+        let part = |id: &str| id.trim_start_matches("cooler.").to_owned();
+        if has_coolant {
+            add(part(ids::COOLANT), "Coolant", SensorKind::Temperature, reading.and_then(|r| r.coolant));
+        }
+        // Whoever has no probe does not need to see that it is missing.
+        if has_coolant || reading.is_some_and(|r| r.probe.is_some()) {
+            add(part(ids::COOLER_PROBE), "External probe", SensorKind::Temperature, reading.and_then(|r| r.probe));
+        }
+        let mut pumps = 0;
+        for ch in channels {
+            let id = match ch.kind {
+                // The first one is what everybody means. Any other one goes by its channel.
+                ChannelKind::Pump if pumps == 0 => part(ids::PUMP_RPM),
+                ChannelKind::Pump => format!("pump{}.rpm", ch.index),
+                ChannelKind::Fan => part(&ids::fan_rpm(ch.index)),
+            };
+            pumps += usize::from(ch.kind == ChannelKind::Pump);
+            let rpm = reading.and_then(|r| r.channels.iter().find(|c| c.index == ch.index)).and_then(|c| c.rpm);
+            add(id, &ch.name, SensorKind::Speed, rpm.map(f64::from));
+        }
+        for Measured { id, name, kind, value } in reading.iter().flat_map(|r| &r.others) {
+            add(id.clone(), name, *kind, Some(*value));
+        }
+        Self { at, list }
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.list.iter().any(|(part, ..)| Some(part.as_str()) == id.strip_prefix("cooler."))
+    }
+
+    /// `None` without a reading, or with one that cannot be true.
+    fn coolant(&self) -> Option<f64> {
+        let (.., value) = self.list.iter().find(|(part, ..)| Some(part.as_str()) == ids::COOLANT.strip_prefix("cooler."))?;
+        value.filter(|t| t.is_finite() && *t > 0.)
+    }
+}
+
+// A generation changes on every entry to software mode, including on the same handle.
+pub(crate) struct SharedLight {
+    pub device: Arc<dyn LightingDevice>,
+    pub lost: AtomicBool,
+}
+
+#[derive(Default, Clone)]
+struct Report {
+    state: Arc<SystemState>,
+    readings: Readings,
+}
+
+pub(crate) struct Hub {
+    pub clock: Clock,
+    pub log: Arc<dyn Log>,
+    /// With the scenes that are on, so this is what applies now. Only the store has what the user has saved.
+    pub settings: Mutex<Settings>,
+    /// The ids of those scenes, the one on top last.
+    pub scenes: Mutex<Vec<String>>,
+    pub stage: Stage,
+    pub moment: Box<dyn Fn() -> Moment + Send + Sync>,
+    pub consent: Consent,
+    /// Which session the user sees.
+    pub session: fn() -> u32,
+    pub external: Mutex<Arc<Sample>>,
+    /// The lights of every cooler that noCUE controls now, by its id.
+    pub lights: Mutex<BTreeMap<String, Arc<SharedLight>>>,
+    /// Everything else that is there, by its id.
+    pub lamps: Mutex<BTreeMap<String, DeviceState>>,
+    pub screens: Mutex<BTreeMap<String, DeviceState>>,
+    pub meters: Mutex<BTreeMap<String, (DeviceState, Readings)>>,
+    pub keys: Mutex<BTreeMap<String, DeviceState>>,
+    pub desk: Desk,
+    pub strangers: Mutex<Vec<Stranger>>,
+    /// For the settings.
+    pub changed: Mutex<Vec<Changed>>,
+    pub flash: Mutex<Option<(String, Duration)>>,
+    pub blocked: AtomicBool,
+    /// Somebody else changes the duties, so perhaps iCUE is there and nobody has noticed.
+    pub is_suspicious: AtomicBool,
+    refreshing: Mutex<()>,
+    /// In the order in which the coolers turned up.
+    coolers: Mutex<Vec<(String, Report)>>,
+    /// Everything that is measured, put together once whenever something of it is new: lights ask for it with every frame.
+    everything: Mutex<Arc<Sample>>,
+    /// By what they are about, and the device if they are about one.
+    alerts: Mutex<BTreeMap<(&'static str, String), Alert>>,
+}
+
+impl Hub {
+    pub fn new(clock: Clock, log: Arc<dyn Log>, consent: Consent) -> Self {
+        Self {
+            clock,
+            log,
+            settings: Mutex::new(Settings { config: Default::default(), usable: false, problem: None }),
+            scenes: Default::default(),
+            stage: Default::default(),
+            moment: Box::new(scenes::moment),
+            consent,
+            session: platform::active_session,
+            external: Default::default(),
+            lights: Default::default(),
+            lamps: Default::default(),
+            screens: Default::default(),
+            meters: Default::default(),
+            keys: Default::default(),
+            desk: Default::default(),
+            strangers: Default::default(),
+            changed: Default::default(),
+            flash: Default::default(),
+            blocked: AtomicBool::new(false),
+            is_suspicious: AtomicBool::new(false),
+            refreshing: Default::default(),
+            coolers: Default::default(),
+            everything: Default::default(),
+            alerts: Default::default(),
+        }
+    }
+    pub fn connected(&self, kind: DeviceKind, identity: &DeviceIdentity, zones: &[LedZone]) -> DeviceState {
+        DeviceState {
+            kind,
+            id: identity.id.clone(),
+            parent: None,
+            name: identity.name.clone(),
+            firmware: identity.firmware.clone(),
+            is_tested: identity.is_tested,
+            connected: true,
+            problem: None,
+            needs_consent: false,
+            cooling: None,
+            zones: zones.to_vec(),
+            options: vec![],
+            keys: vec![],
+        }
+    }
+
+    pub fn missing(&self, kind: DeviceKind, id: &str, name: &str) -> DeviceState {
+        DeviceState {
+            kind,
+            id: id.into(),
+            parent: None,
+            name: name.into(),
+            firmware: None,
+            is_tested: true,
+            connected: false,
+            problem: Some("Check the connection and close other control software.".into()),
+            needs_consent: false,
+            cooling: None,
+            zones: vec![],
+            options: vec![],
+            keys: vec![],
+        }
+    }
+
+    /// Everything that a curve of this cooler may follow. "cooler.coolant" and the like are its own. One without coolant gets the hottest that any
+    /// cooler has: nobody knows whose radiator its fans blow at.
+    pub fn sample(&self, id: &str, has_coolant: bool, own: &Readings) -> Sample {
+        let mut sample = self.others(own.at);
+        let coolers = lock(&self.coolers).clone();
+        let is_fresh = |report: &Report| own.at.saturating_sub(report.readings.at) < FRESH;
+        let others = || coolers.iter().filter(|(other, report)| other != id && is_fresh(report));
+        for (part, name, kind, value) in &own.list {
+            sample.add(format!("cooler.{part}"), name, *kind, *value);
+            sample.add(format!("{id}/{part}"), name, *kind, *value);
+        }
+        for (other, report) in others() {
+            for (part, name, kind, value) in &report.readings.list {
+                sample.add(format!("{other}/{part}"), name, *kind, *value);
+            }
+        }
+        sample.elsewhere = others().filter_map(|(_, report)| report.readings.coolant()).reduce(f64::max);
+        if !has_coolant && others().any(|(_, report)| report.readings.has(ids::COOLANT)) {
+            sample.add(ids::COOLANT.into(), "Coolant", SensorKind::Temperature, sample.elsewhere);
+        }
+        sample
+    }
+
+    /// What does not come from a cooler: the sensors of the PC, and power supplies.
+    fn others(&self, at: Duration) -> Sample {
+        let external = lock(&self.external).clone();
+        let mut sample = Sample { sensors: SensorSnapshot { at, ..Default::default() }, info: external.info.clone(), ..Default::default() };
+        if self.clock.now().checked_sub(external.sensors.at).is_some_and(|age| age < ms(2000)) {
+            sample.sensors.values.extend(external.sensors.values.iter().filter(|(_, v)| v.is_finite()).map(|(id, v)| (id.clone(), *v)));
+        }
+        for (id, (_, readings)) in lock(&self.meters).iter() {
+            let is_fresh = self.clock.now().saturating_sub(readings.at) < FRESH;
+            for (part, name, kind, value) in &readings.list {
+                sample.add(format!("{id}/{part}"), name, *kind, value.filter(|_| is_fresh));
+            }
+        }
+        sample
+    }
+
+    /// Puts everything together that is measured. Whoever has something new calls this.
+    pub fn gather(&self) {
+        let now = self.clock.now();
+        let mut sample = self.others(now);
+        let coolers = lock(&self.coolers).clone();
+        // What everybody means by "the cooler".
+        let first = coolers.iter().position(|(_, report)| report.readings.has(ids::COOLANT)).unwrap_or_default();
+        for (at, (id, report)) in coolers.iter().enumerate() {
+            let is_fresh = now.saturating_sub(report.readings.at) < FRESH;
+            for (part, name, kind, value) in &report.readings.list {
+                let value = value.filter(|_| is_fresh);
+                if at == first {
+                    sample.add(format!("cooler.{part}"), name, *kind, value);
+                }
+                // Also if there is only this one: whoever has chosen it by its id does not lose it when another one is unplugged.
+                sample.add(format!("{id}/{part}"), name, *kind, value);
+            }
+        }
+        *lock(&self.everything) = Arc::new(sample);
+    }
+
+    pub fn publish(&self, id: &str, report: SystemState, readings: Readings) {
+        let next = Report { state: Arc::new(report), readings };
+        let (now, name) = (next.state.cooling, next.state.devices.first().map(|d| d.name.clone()));
+        let before = {
+            let mut coolers = lock(&self.coolers);
+            match coolers.iter_mut().find(|(known, _)| known == id) {
+                Some((_, report)) => std::mem::replace(report, next).state.cooling,
+                None => {
+                    coolers.push((id.into(), next));
+                    CoolingStatus::default()
+                }
+            }
+        };
+        self.gather();
+        if before != now && !self.blocked.load(SeqCst) {
+            let what = match now {
+                CoolingStatus::Normal => "Following the active profile.",
+                CoolingStatus::Critical | CoolingStatus::Failsafe => "Everything has to run at full speed.",
+                CoolingStatus::Disconnected | CoolingStatus::Blocked => "Unavailable or released.",
+            };
+            self.log.event(&format!("Cooling {now:?}{}. {what}", name.map(|name| format!(", {name}")).unwrap_or_default()));
+        }
+    }
+
+    pub fn sensors(&self) -> Arc<Sample> {
+        lock(&self.everything).clone()
+    }
+
+    pub fn alert(&self, key: &'static str, alert: Option<Alert>) {
+        self.alert_of("", key, alert);
+    }
+
+    /// About one device. Each has its own.
+    pub fn alert_of(&self, id: &str, key: &'static str, alert: Option<Alert>) {
+        let alert = alert.map(|alert| Alert { device_id: (!id.is_empty()).then(|| id.into()), ..alert });
+        let key = (key, id.to_owned());
+        let old = {
+            let mut map = lock(&self.alerts);
+            if map.get(&key) == alert.as_ref() {
+                return;
+            }
+            if let Some(a) = &alert { map.insert(key, a.clone()) } else { map.remove(&key) }
+        };
+        if let Some(a) = alert {
+            self.log.event(&format!("{} - {}", a.code, a.message));
+        } else if let Some(a) = old {
+            self.log.event(&format!("Cleared {}.", a.code));
+        }
+    }
+
+    /// Shows the loops the settings as they are now. Called after every change, and now and then in case one was missed.
+    pub fn refresh(&self, store: &dyn SettingsStore) {
+        // One at a time, or an older look could be published after a newer one. No loop ever waits for this lock.
+        let _turn = lock(&self.refreshing);
+        let mut now = store.current();
+        self.alert("settings", now.problem.clone());
+        if now.usable {
+            // First of all, because after this a loop may take one of them.
+            self.consent.learn(&now.config, &*self.log);
+        } else if let Some(known) = self.consent.known() {
+            // Which speeds the user wants nobody knows. But full speed is always right, and for that this is enough.
+            let config = Arc::make_mut(&mut now.config);
+            for (id, may) in known {
+                config.devices.entry(id).or_default().control = Some(may);
+            }
+        }
+        let saved = now.config.clone();
+        let on = saved.scenes_on(&self.stage.of((self.session)()), (self.moment)());
+        if !on.is_empty() {
+            now.config = saved.with_scenes(&on, |device, option| self.is_passing(device, option)).into();
+        }
+        if now.config.cooling.profiles.iter().any(|profile| !profile.groups.is_empty()) {
+            now.config = NoCueConfig::clone(&now.config).with_group_rules().into();
+        }
+        *lock(&self.scenes) = on.iter().map(|scene| scene.id.clone()).collect();
+        *lock(&self.settings) = now;
+    }
+
+    /// Whether a device that is there forgets this option by itself, so that a scene may change it.
+    pub fn is_passing(&self, device: &str, option: &str) -> bool {
+        let says = |state: &DeviceState| {
+            state.id == device && state.options.iter().any(|known| known.id == option && !known.is_kept && !known.reopens)
+        };
+        [&self.lamps, &self.screens, &self.keys].into_iter().any(|job| lock(job).values().any(says))
+            || lock(&self.meters).values().any(|(state, _)| says(state))
+            || lock(&self.coolers).iter().any(|(_, report)| report.state.devices.iter().any(says))
+    }
+
+    /// What a look at the coolers has shown. `others`: at those that noCUE does not control. `is_owed`: one may depend on noCUE.
+    pub fn looked_after(&self, others: bool, result: Handback, is_owed: bool) {
+        match result {
+            Handback::Done { rescued } => {
+                if rescued {
+                    self.log.event("A cooler was in software mode and nobody controlled it. Handed it back, and it has confirmed that.");
+                }
+                self.alert("others", None);
+            }
+            Handback::Controlled | Handback::NoCooler => self.alert("others", None),
+            Handback::Listening => return,
+            // It may be the same one, and then somebody has said so already.
+            Handback::Failed if others && lock(&self.alerts).keys().any(|(key, _)| *key == "release") => {}
+            Handback::Failed if others => {
+                let message = "Could not confirm that the other cooler looks after itself. Check it now.";
+                self.alert("others", Some(Alert::new("other-cooler", AlertLevel::Critical, message)));
+            }
+            Handback::Failed if is_owed => self.alert("release", Some(release_failed())),
+            Handback::Failed => {}
+        }
+        if result != Handback::Failed {
+            // For those that noCUE controls their own loops answer.
+            let is_answered = |id: &str| !others || id.is_empty();
+            let ids: Vec<_> =
+                lock(&self.alerts).keys().filter(|(key, id)| *key == "release" && is_answered(id)).map(|(_, id)| id.clone()).collect();
+            for id in ids {
+                self.alert_of(&id, "release", None);
+            }
+        }
+    }
+
+    /// The same for the cooler that somebody has just let go of.
+    pub fn looked_after_one(&self, id: &str, result: Handback) {
+        match result {
+            Handback::Failed => self.alert_of(id, "release", Some(release_failed())),
+            Handback::Listening => {}
+            Handback::Done { .. } | Handback::Controlled | Handback::NoCooler => {
+                self.alert_of(id, "release", None);
+                self.alert("release", None);
+            }
+        }
+    }
+
+    pub fn capture(&self) -> Arc<SystemState> {
+        let mut report;
+        if self.blocked.load(SeqCst) {
+            report = SystemState { cooling: CoolingStatus::Blocked, ..Default::default() };
+            report.alerts.push(Alert::new(
+                "icue-running",
+                AlertLevel::Warning,
+                "Close iCUE in the tray or choose Close iCUE here to let noCUE control the cooler.",
+            ));
+        } else {
+            let coolers = lock(&self.coolers).clone();
+            report = SystemState::default();
+            for state in coolers.into_iter().map(|(_, report)| report.state) {
+                report.cooling = worst(report.cooling, state.cooling);
+                report.channels.extend(state.channels.iter().cloned());
+                report.devices.extend(state.devices.iter().cloned());
+                if report.active_profile_id.is_empty() {
+                    report.active_profile_id.clone_from(&state.active_profile_id);
+                }
+            }
+            let sample = self.sensors();
+            report.values.clone_from(&sample.sensors.values);
+            report.sensors.clone_from(&sample.info);
+            for job in [&self.screens, &self.lamps, &self.keys] {
+                lock(job).values().for_each(|device| add_job(&mut report.devices, device));
+            }
+            lock(&self.meters).values().for_each(|(device, _)| add_job(&mut report.devices, device));
+            report.strangers.clone_from(&lock(&self.strangers));
+        }
+        report.alerts.extend(lock(&self.alerts).values().cloned());
+        report.scenes.clone_from(&lock(&self.scenes));
+        Arc::new(report)
+    }
+}
+
+/// One device can have several jobs: a cooler has lights, a mouse has lights and a battery. For the user it is one. What it is and what it is
+/// called comes from the first of them.
+fn add_job(devices: &mut Vec<DeviceState>, job: &DeviceState) {
+    let Some(device) = devices.iter_mut().find(|device| device.id == job.id) else {
+        devices.push(job.clone());
+        return;
+    };
+    device.connected |= job.connected;
+    device.zones.extend(job.zones.iter().cloned());
+    device.options.extend(job.options.iter().cloned());
+    device.keys.extend(job.keys.iter().cloned());
+    device.problem = device.problem.take().or_else(|| job.problem.clone());
+    device.firmware = device.firmware.take().or_else(|| job.firmware.clone());
+    device.parent = device.parent.take().or_else(|| job.parent.clone());
+}
+
+/// The one that matters most to somebody who looks at only one of them.
+fn worst(a: CoolingStatus, b: CoolingStatus) -> CoolingStatus {
+    let rank = |status| match status {
+        CoolingStatus::Critical => 4,
+        CoolingStatus::Failsafe => 3,
+        CoolingStatus::Blocked => 2,
+        CoolingStatus::Normal => 1,
+        CoolingStatus::Disconnected => 0,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+fn release_failed() -> Alert {
+    Alert::new("release-failed", AlertLevel::Critical, "Could not confirm onboard cooling. Check the cooler now.")
+}

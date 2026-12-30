@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The noCUE window and tray icon. Cooling, lights and screen belong to the service: this only shows and changes its settings.
+#![windows_subsystem = "windows"]
+#![deny(unsafe_code)]
+
+mod app;
+mod backdrop;
+mod composition;
+#[cfg(any(test, debug_assertions, feature = "demo"))]
+mod demo;
+#[allow(unsafe_code)]
+mod desktop;
+#[cfg(any(test, debug_assertions, feature = "demo"))]
+mod headless;
+mod icons;
+mod keys;
+mod logic;
+mod mail;
+mod pages;
+mod parts;
+mod preview;
+mod rows;
+mod runtime;
+mod shell;
+mod stage;
+#[cfg(test)]
+mod tests;
+mod toasts;
+mod tray;
+mod troubles;
+
+use std::{
+    path::PathBuf,
+    process::ExitCode,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+
+use desktop::{News, Startup, WindowId};
+use logic::{
+    advice::{self, Notifications},
+    alarms::Order,
+};
+use parts::{AppParts, Desk};
+use slint::PlatformError;
+use toasts::Toasts;
+
+/// Start with only the tray icon, as at sign-in.
+pub const TRAY_ONLY: &str = "--tray";
+const DEMO: &str = "--demo";
+const FULL: &str = "--full";
+/// The name under which the installer registers the service.
+const SERVICE: &str = "noCUE";
+
+/// noCUE.exe                          opens the window and stays by the clock
+/// noCUE.exe --tray                   only the icon by the clock
+///
+/// In debug builds, or with the feature "demo":
+/// noCUE.exe --demo                   the same app with a pretend cooler, for trying things without hardware
+/// noCUE.exe --demo --full            the same with a PC full of devices
+/// noCUE.exe --render-demo FOLDER     draws the pages to PNG files and exits, without showing a window. A word after the folder
+///                                    draws only the pictures with that word in their name
+fn main() -> ExitCode {
+    let options: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(any(test, debug_assertions, feature = "demo"))]
+    if let [option, folder, rest @ ..] = options.as_slice()
+        && option == "--render-demo"
+    {
+        return match demo::render::run(std::path::Path::new(folder), rest.first().map(String::as_str)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("{problem}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let has_demo = cfg!(any(test, debug_assertions, feature = "demo"));
+    // A mistyped option must not open a window that nobody asked for.
+    let has = |option| options.iter().any(|o| o == option);
+    let is_demo = has_demo && has(DEMO);
+    if options.iter().any(|o| o != TRAY_ONLY && !(is_demo && [DEMO, FULL].contains(&o.as_str()))) {
+        return ExitCode::from(2);
+    }
+    match run(has(TRAY_ONLY), is_demo, has(FULL)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("{problem}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformError> {
+    let name = if is_demo { "noCUE.App.Demo" } else { "noCUE.App" };
+    let Some(_claim) = desktop::claim(name) else {
+        if !tray_only {
+            desktop::show_first(name);
+        }
+        return Ok(());
+    };
+    now();
+    troubles::watch();
+    desktop::introduce(toasts::APP_ID);
+    logic::units::use_separators(desktop::separators());
+    desktop::allow_dark_menus();
+    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+
+    let mail = mail::Mail::new(|| {
+        // Only fails when the app is ending.
+        let _ = slint::invoke_from_event_loop(runtime::collect_mail);
+    });
+    let (parts, desk) = outside(is_demo, is_full);
+    let service = parts.service.clone();
+    let clock = app::Clock { now, wall: desktop::local_time };
+    let looks = desktop::looks();
+    #[cfg(any(test, debug_assertions, feature = "demo"))]
+    let looks = demo::looks().filter(|_| is_demo).unwrap_or(looks);
+    let ui = runtime::Ui::new(app::App::new(parts, desk, mail.clone(), clock, looks));
+
+    // Without it, colours don't follow Windows and a second launch does nothing. No reason not to start.
+    let looks_again = slint::Timer::default();
+    let link = std::rc::Rc::downgrade(&ui);
+    let _listener = desktop::Listener::new(name, move |news| {
+        let Some(ui) = link.upgrade() else { return };
+        match news {
+            News::ShowWindow => {
+                let _ = ui.open_window();
+            }
+            // Windows says so many times for one change. Once it is quiet is early enough.
+            News::LooksChanged => looks_again.start(slint::TimerMode::SingleShot, Duration::from_millis(80), move || ui.looks_changed()),
+            News::End => ui.end(),
+        }
+    });
+
+    if !is_demo {
+        desktop::come_back_after_updates(TRAY_ONLY);
+    }
+    service.listen(Box::new(move |event| mail.post(move |app| app.on_event(event))));
+    if !tray_only {
+        ui.open_window()?;
+        #[cfg(any(test, debug_assertions, feature = "demo"))]
+        if let Some(page) = demo::first_page().filter(|_| is_demo) {
+            ui.act(move |app| app.go_to(page));
+        }
+    }
+    ui.add_tray_icon()?;
+    let ended = slint::run_event_loop_until_quit();
+    service.close();
+    ended
+}
+
+fn outside(is_demo: bool, is_full: bool) -> (AppParts, Arc<dyn Desk>) {
+    #[cfg(any(test, debug_assertions, feature = "demo"))]
+    if is_demo {
+        return demo::live(is_full, on_click);
+    }
+    debug_assert!(!is_demo && !is_full);
+    (composition::parts(composition::service()), Arc::new(UserDesk::new()))
+}
+
+/// A notification was clicked. Windows says so on a thread of its own.
+fn on_click(target: &str) {
+    let target = target.to_string();
+    // Only fails when the app is ending.
+    let _ = slint::invoke_from_event_loop(move || runtime::follow(target));
+}
+
+/// Since the program started.
+fn now() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+/// The real thing.
+struct UserDesk {
+    program: PathBuf,
+    startup: Startup,
+    toasts: Toasts,
+}
+
+impl UserDesk {
+    fn new() -> Self {
+        let program = std::env::current_exe().unwrap_or_else(|_| "noCUE.exe".into());
+        Self { startup: Startup::for_this_user(&program), program, toasts: Toasts::new(on_click) }
+    }
+}
+
+impl Desk for UserDesk {
+    fn starts_with_windows(&self) -> bool {
+        self.startup.is_on()
+    }
+
+    fn set_starts_with_windows(&self, on: bool) -> bool {
+        self.startup.set(on)
+    }
+
+    fn choose_pictures(&self, owner: Option<WindowId>) -> Vec<PathBuf> {
+        desktop::choose_pictures(owner)
+    }
+
+    fn copy(&self, text: &str) -> bool {
+        desktop::copy(text)
+    }
+
+    fn open_licence(&self) -> bool {
+        // The installer puts it next to the program.
+        let licence = self.program.with_file_name("LICENSE.txt");
+        licence.exists() && desktop::open(&licence)
+    }
+
+    fn notify(&self, order: &Order) -> bool {
+        // Whoever switched the service off knows that it isn't running.
+        let is_missing = matches!(order, Order::Show(message) if message.code == advice::SERVICE);
+        is_missing && desktop::is_switched_off(SERVICE) || self.toasts.carry_out(order)
+    }
+
+    fn notifications(&self) -> Notifications {
+        self.toasts.state()
+    }
+}

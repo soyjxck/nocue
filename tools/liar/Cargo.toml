@@ -1,0 +1,27 @@
+[package]
+name = "nocue-liar"
+description = "Contract tests for HID drivers using simulated devices and seeded reply mutations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+nocue-core.workspace = true
+nocue-hid.workspace = true
+nocue-cooler.workspace = true
+nocue-nodes.workspace = true
+nocue-link.workspace = true
+nocue-hydro.workspace = true
+nocue-headset.workspace = true
+nocue-legacy.workspace = true
+nocue-peripheral.workspace = true
+nocue-psu.workspace = true
+nocue-lcd.workspace = true
+nocue-fakes.workspace = true
+serde_json.workspace = true
+peak_alloc = "0.3.0"
+
+[lints]
+workspace = true

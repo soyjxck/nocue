@@ -1,0 +1,7 @@
+[build]
+# This PC is in use while we build.
+jobs = 8
+
+[target.x86_64-pc-windows-msvc]
+# No Visual C++ runtime to install.
+rustflags = ["-C", "target-feature=+crt-static"]

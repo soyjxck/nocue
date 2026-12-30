@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { Theme } from "theme.slint";
+import { Label } from "controls.slint";
+
+/// The last five minutes of a sensor, with where it is now at the end, and its limit if it has one.
+export component Trace inherits Rectangle {
+    /// Path commands on a field of 300 by 100, for the line and for what is below it.
+    in property <string> line;
+    in property <string> area;
+    /// Where the newest value and the limit are, from the top in percent. Below 0 when there is none.
+    in property <float> dot: -1;
+    in property <float> limit: -1;
+    in property <string> limit-text;
+    in property <length> heavy: 2.6px;
+    in property <color> ink: Theme.ink;
+    property <bool> has-line: root.line != "";
+    if root.has-line && root.area != "" && !Theme.contrast: Path {
+        viewbox-width: 300;
+        viewbox-height: 100;
+        fit: fill;
+        commands: root.area;
+        fill: @linear-gradient(180deg, root.ink.with-alpha(20%) 0%, root.ink.with-alpha(2%) 100%);
+    }
+    if root.has-line: Path {
+        viewbox-width: 300;
+        viewbox-height: 100;
+        fit: fill;
+        commands: root.line;
+        stroke: root.ink;
+        stroke-width: root.heavy;
+        stroke-line-join: round;
+    }
+    if root.has-line && root.limit >= 0: Path {
+        y: root.height * root.limit / 100 - 1px;
+        height: 2px;
+        viewbox-width: 1000;
+        viewbox-height: 2;
+        fit: fill;
+        commands: "M0 1 L1000 1";
+        stroke: Theme.hot;
+        stroke-width: 1.5px;
+        stroke-dash-array: [5px, 4px];
+    }
+    if root.has-line && root.limit >= 0: Label {
+        x: 0;
+        // Out of the way of the line, on whichever side of the limit that is.
+        y: root.height * root.limit / 100 + (root.dot >= 0 && root.dot < root.limit + 14 ? 4px : -20px);
+        height: 18px;
+        text: root.limit-text;
+        font-size: Theme.small;
+        color: Theme.hot;
+        accessible-role: none;
+    }
+    if root.has-line && root.dot >= 0: Rectangle {
+        x: root.width - self.width / 2;
+        y: root.height * root.dot / 100 - self.height / 2;
+        width: root.heavy * 4;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.ink;
+        border-width: 2px;
+        border-color: Theme.dock;
+    }
+}

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Captured readings from liquidctl tests/test_corsair_hid_psu.py, GPL-3.0-or-later.
+mod failures;
+mod fake;
+
+use std::sync::atomic::Ordering;
+
+use nocue_core::{
+    device::{Family, Fault, Measured},
+    option::Options,
+    sensor::SensorKind,
+};
+
+use crate::data::{MODELS, linear11};
+use fake::*;
+
+fn find(readings: &[Measured], id: &str) -> Option<f64> {
+    readings.iter().find(|m| m.id == id).map(|m| m.value)
+}
+
+#[test]
+fn captured_rmi_sample_and_page_order() {
+    let rig = Rig::new(0x1c0d);
+    let dev = rig.open().unwrap();
+    assert!(dev.options().is_empty());
+    assert_eq!(dev.identity().name, "RM1000i");
+    let readings = dev.read(&limit()).unwrap();
+    for (id, value) in [
+        ("temperature.vrm", 33.5),
+        ("temperature.case", 26.5),
+        ("fan.rpm", 968.0),
+        ("voltage.in", 230.0),
+        ("power.out", 140.0),
+        ("12v.voltage", 11.984375),
+        ("12v.current", 10.75),
+        ("12v.power", 124.0),
+        ("5v.voltage", 5.015625),
+        ("5v.current", 1.6875),
+        ("5v.power", 8.0),
+        ("3v3.voltage", 3.296875),
+        ("3v3.current", 0.5625),
+        ("3v3.power", 1.5),
+    ] {
+        assert_eq!(find(&readings, id), Some(value), "{id}");
+    }
+    assert_eq!(find(&readings, "current.in"), None);
+    assert_eq!(find(&readings, "power.in.estimated"), Some(159.0));
+    assert_eq!(find(&readings, "efficiency.estimated"), Some(88.0));
+    assert!(readings.iter().any(|m| m.kind == SensorKind::Current));
+    let mut expected = vec![[0xfe, 3, 0], [3, 0x88, 0], [3, 0x89, 0], [3, 0x8d, 0], [3, 0x8e, 0], [3, 0x90, 0], [3, 0xee, 0]];
+    for page in 0..=2 {
+        expected.extend([[2, 0, page], [3, 0x8b, 0], [3, 0x8c, 0], [3, 0x96, 0], [3, 0x8b, 0]]);
+        if page != 0 {
+            expected.push([2, 0, 0]);
+        }
+    }
+    assert_eq!(&*rig.shared.sent.lock().unwrap(), &expected);
+    assert_eq!(rig.shared.page.load(Ordering::Acquire), 0);
+    drop(dev);
+    assert!(rig.shared.closed.load(Ordering::Acquire));
+}
+
+#[test]
+fn all_fifteen_hid_models_and_only_their_own_curves() {
+    assert_eq!(MODELS.len(), 15);
+    for model in MODELS {
+        let rig = Rig::new(model.pid);
+        let found = rig.family.find().unwrap();
+        assert_eq!(rig.shared.opened.load(Ordering::Relaxed), 0);
+        assert_eq!(found.len(), 1);
+        let dev = rig.open().unwrap();
+        assert_eq!(dev.identity().id, found[0].id);
+        assert_eq!(dev.identity().name, found[0].name);
+        assert!(!dev.identity().is_tested);
+        let values = dev.read(&limit()).unwrap();
+        assert_eq!(find(&values, "power.out"), Some(140.0));
+        let expected = !matches!(model.pid, 0x1c03 | 0x1c04 | 0x1c09 | 0x1c1f);
+        for id in ["power.in.estimated", "efficiency.estimated"] {
+            assert_eq!(find(&values, id).is_some(), expected);
+        }
+    }
+}
+
+#[test]
+fn hxi_curve_matches_liquidctl_and_never_invents_missing_inputs() {
+    let model = MODELS.iter().find(|m| m.pid == 0x1c05).unwrap();
+    let mut values = Vec::new();
+    for (mains, output) in
+        [(Some(230.0), None), (None, Some(140.0)), (Some(230.0), Some(74.9)), (Some(230.0), Some(751.0)), (Some(10.0), Some(140.0))]
+    {
+        model.estimates(mains, output, &mut values);
+        assert!(values.is_empty());
+    }
+    model.estimates(Some(230.0), Some(140.0), &mut values);
+    assert_eq!(find(&values, "power.in.estimated"), Some(153.0));
+    assert_eq!(find(&values, "efficiency.estimated"), Some(92.0));
+    assert!(values.iter().all(|m| m.name.starts_with("Estimated")));
+}
+
+#[test]
+fn ignores_dongle_non_control_interfaces_and_other_vendors() {
+    let rig = Rig::new(0x1c0d);
+    let mut infos = rig.hid.infos.lock().unwrap();
+    let mut other = infos[0].clone();
+    other.serial = None;
+    other.product_id = 0x1c06;
+    infos.push(other.clone());
+    other.product_id = 0x1c00;
+    infos.push(other.clone());
+    other.product_id = 0x1c03;
+    other.interface = Some(1);
+    infos.push(other.clone());
+    other.interface = Some(0);
+    other.vendor_id = 1234;
+    infos.push(other);
+    drop(infos);
+    let found = rig.family.find().unwrap();
+    assert!(found.iter().map(|f| f.id.as_str()).eq(["psu-hid:1C06", "psu-hid:abc"]));
+    rig.hid.infos.lock().unwrap().clear();
+    assert!(rig.family.open(&found[0].id, &Options::new(), &limit()).unwrap().is_none());
+    assert_eq!(rig.shared.opened.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn wrong_lengths_and_inaccessible_psu_never_open() {
+    for (input_len, output_len) in [(0, 0), (65, 64), (64, 65), (usize::MAX, 65)] {
+        let rig = Rig::new(0x1c05);
+        let mut infos = rig.hid.infos.lock().unwrap();
+        infos[0].input_len = input_len;
+        infos[0].output_len = output_len;
+        drop(infos);
+        assert_eq!(rig.open().err().unwrap().fault, Fault::BadReply);
+        assert_eq!(rig.shared.opened.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn both_fields_of_every_linear11_word_are_signed() {
+    for raw in 0..=u16::MAX {
+        let mut mantissa = i32::from(raw % 2048);
+        if mantissa >= 1024 {
+            mantissa -= 2048;
+        }
+        let mut exponent = i32::from(raw / 2048);
+        if exponent >= 16 {
+            exponent -= 32;
+        }
+        assert_eq!(linear11(raw.to_le_bytes()), f64::from(mantissa) * 2.0_f64.powi(exponent));
+    }
+}
+
+#[test]
+fn missing_and_absurd_readings_are_independent_and_zero_rpm_is_real() {
+    let rig = Rig::new(0x1c05);
+    let dev = rig.open().unwrap();
+    rig.shared.intercept(|_, command, r| match command {
+        [3, 0x89, 0] => r[2..5].copy_from_slice(&[0x89, 1, 0]),
+        [3, 0x90, 0] => r[3..5].fill(0),
+        [3, 0x8d | 0xee | 0x8c, 0] => r[3..5].fill(0xff),
+        _ => {}
+    });
+    let values = dev.read(&limit()).unwrap();
+    for id in ["power.out", "temperature.vrm", "power.in.estimated", "efficiency.estimated", "5v.current"] {
+        assert_eq!(find(&values, id), None);
+    }
+    assert_eq!(find(&values, "current.in"), Some(1.0));
+    assert_eq!(find(&values, "fan.rpm"), Some(0.0));
+    assert_eq!(find(&values, "temperature.case"), Some(26.5));
+    assert_eq!(find(&values, "5v.power"), Some(8.0));
+}
+
+#[test]
+fn invalid_serial_uses_the_product_number() {
+    let rig = Rig::new(0x1c0d);
+    rig.hid.infos.lock().unwrap()[0].serial = Some("A\u{1b}B".into());
+    assert_eq!(rig.family.find().unwrap()[0].id, "psu-hid:1C0D");
+}

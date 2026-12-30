@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Package the sources on disk, including new files that Cargo uses before they are committed.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+$root = Split-Path -Parent $PSScriptRoot
+
+function Assert-RegularPath($item) {
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to follow a link or junction: $($item.FullName)"
+    }
+}
+
+# List the files without following links. Only the public paths selected below can reach the zip.
+function Get-SourceNames([string]$folder) {
+    $dir = Get-Item -LiteralPath (Join-Path $root $folder) -Force
+    Assert-RegularPath $dir
+    foreach ($item in Get-ChildItem -LiteralPath $dir.FullName -Force) {
+        Assert-RegularPath $item
+        if ($item.Name -notmatch '^[a-z0-9_][a-z0-9_.-]*$') { continue }
+        $name = "$folder/$($item.Name)"
+        if ($item.PSIsContainer) {
+            if ($item.Name -notin 'target', 'artifacts', 'node_modules') { Get-SourceNames $name }
+        } else {
+            $name
+        }
+    }
+}
+
+Assert-RegularPath (Get-Item -LiteralPath $root -Force)
+$required = @(
+    '.gitattributes', '.gitignore', '.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml',
+    'LICENSE', 'README.md', 'THIRD-PARTY.md', 'installer/noCUE.iss', 'installer/licenses/taffy.txt',
+    'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1',
+    'crates/app/app.manifest', 'crates/app/assets/noCUE.ico', 'crates/app/ui/app.slint',
+    'crates/app/ui/fonts/HostGrotesk.ttf', 'crates/app/ui/fonts/OFL-HostGrotesk.txt',
+    'crates/app/assets/demo/Hills.jpg', 'crates/app/assets/demo/Rings.gif', 'crates/app/assets/demo/Sunset.png',
+    'crates/board/README.md', 'crates/board/modules/COPYING', 'crates/screen/DESIGNS.md',
+    'crates/engine/fixtures/icue/cooling/configurations', 'crates/known/devices.csv',
+    'crates/peripheral/facts/make.py', 'crates/peripheral/facts/keyboards.txt', 'crates/peripheral/facts/mice.txt',
+    'tests/fixtures/commander-core-fw2.0.19.json'
+)
+foreach ($tray in 'dark', 'dark-alert', 'light', 'light-alert') { $required += "crates/app/assets/tray-$tray.ico" }
+foreach ($module in 'AMDFamily10', 'AMDFamily17', 'IntelMSR', 'SmbusI801', 'SmbusPIIX4') {
+    $required += "crates/board/modules/$module.bin"
+}
+$optional = @('CHANGELOG.md', 'SECURITY.md', 'CONTRIBUTING.md', '.github/SECURITY.md', '.github/FUNDING.yml')
+$public = @(
+    foreach ($name in ($required + $optional)) {
+        if (!$name.Contains('/') -and (Test-Path -LiteralPath (Join-Path $root $name))) {
+            Assert-RegularPath (Get-Item -LiteralPath (Join-Path $root $name) -Force)
+            $name
+        }
+    }
+    foreach ($dir in '.cargo', '.github', 'crates', 'docs', 'installer', 'tests', 'tools') {
+        if ($dir -eq '.github' -and !(Test-Path -LiteralPath (Join-Path $root $dir))) { continue }
+        foreach ($name in Get-SourceNames $dir) {
+            if ($name -in $required -or $name -in $optional -or
+                $name -match '^(crates/[\w-]+|tools/(fake-pc|hardware-check|liar))/(Cargo\.toml|build\.rs|(src|tests)/[\w/-]+\.rs)$' -or
+                $name -match '^crates/app/ui/[\w-]+\.slint$' -or
+                $name -match '^docs/((?!AGENTS\.md$)[\w-]+\.md|releases/[\w.-]+\.md|images/[\w-]+\.(svg|png|jpg|webp))$') {
+                $name
+            }
+        }
+    }
+)
+foreach ($name in $required) {
+    if ($name -cnotin $public) { throw "Missing required source: $name" }
+}
+
+Push-Location -LiteralPath $root
+try {
+    $metadata = & cargo metadata --format-version 1 --locked --no-deps
+    if ($LASTEXITCODE) { throw 'Could not read workspace metadata.' }
+    $workspace = $metadata | ConvertFrom-Json
+    $version = ($workspace.packages | Where-Object name -eq 'nocue-service').version
+    if ($version -notmatch '^\d+\.\d+\.\d+([.-][\w.-]+)?$') { throw 'Invalid noCUE version.' }
+    foreach ($package in $workspace.packages) {
+        foreach ($path in @($package.manifest_path) + $package.targets.src_path) {
+            if (!$path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) -or
+                $path.Substring($root.Length + 1).Replace('\', '/') -cnotin $public) { throw "Missing Cargo source: $path" }
+        }
+    }
+} finally { Pop-Location }
+
+# Fix the order and DOS timestamps so two runs on an unchanged checkout give the same archive.
+[Array]::Sort($public, [StringComparer]::Ordinal)
+$stamp = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+$private = @($root, $env:USERPROFILE) | ForEach-Object { [regex]::Escape($_.Replace('\','/')) }
+$private += '-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_)[a-zA-Z0-9_]{30,}'
+$archive = [IO.MemoryStream]::new()
+try {
+    $zip = [IO.Compression.ZipArchive]::new($archive, 'Create', $true)
+    try {
+        foreach ($name in $public) {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $root $name))
+            $text = [Text.Encoding]::UTF8.GetString($bytes) -replace '\\+', '/'
+            if ($text -match ($private -join '|')) { throw "Check $name for a private path or credential." }
+            $entry = $zip.CreateEntry("noCUE-$version/$name")
+            $entry.LastWriteTime = $stamp
+            $stream = $entry.Open()
+            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+
+    # Read back every entry before publishing. Catch files edited during packaging as well.
+    $archive.Position = 0
+    $zip = [IO.Compression.ZipArchive]::new($archive, 'Read', $true)
+    try {
+        if ($zip.Entries.Count -ne $public.Count) { throw 'Incomplete source archive.' }
+        for ($i = 0; $i -lt $public.Count; $i++) {
+            $name = $public[$i]
+            $entry = $zip.Entries[$i]
+            if ($entry.FullName -cne "noCUE-$version/$name") { throw "Unexpected entry: $($entry.FullName)" }
+            $stream = $entry.Open()
+            try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+            if ($hash -ne (Get-FileHash -LiteralPath (Join-Path $root $name)).Hash) { throw "Source changed: $name" }
+        }
+    } finally { $zip.Dispose() }
+
+    $out = $root
+    foreach ($folder in 'artifacts', 'package') {
+        $out = Join-Path $out $folder
+        Assert-RegularPath ([IO.Directory]::CreateDirectory($out))
+    }
+    $result = Join-Path $out "noCUE-$version-source.zip"
+    if (Test-Path -LiteralPath $result) { Assert-RegularPath (Get-Item -LiteralPath $result -Force) }
+    [IO.File]::WriteAllBytes($result, $archive.ToArray())
+    Write-Host "$((Get-FileHash -LiteralPath $result).Hash)  $result ($($public.Count) files)"
+} finally { $archive.Dispose() }

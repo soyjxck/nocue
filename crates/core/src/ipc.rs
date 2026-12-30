@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    config::{CoolingConfig, DeviceConfig, FanGroup, GeneralConfig, LightingConfig, NoCueConfig, ScreenConfig},
+    key::{Hands, KeyJobs, KeyNews},
+    scene::Scene,
+    state::SystemState,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceInfo {
+    pub version: String,
+    pub memory_driver_installed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItem {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: usize,
+    pub bytes: u64,
+}
+
+/// At most this many bytes in one picture.
+pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+
+/// At most this many bytes of JSON in one message, in either direction. The settings with all their profiles are the largest there is,
+/// and far smaller. Settings that would not fit cannot be saved.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(clippy::large_enum_variant, reason = "there is only ever one at a time")]
+pub enum Request {
+    Info,
+    Config,
+    SetCooling(CoolingConfig),
+    SetLighting(LightingConfig),
+    /// For every screen that has no settings of its own.
+    SetScreen(ScreenConfig),
+    /// For one screen. `None` takes its own settings away again.
+    SetScreenOf {
+        device_id: String,
+        config: Option<ScreenConfig>,
+    },
+    /// The name and the options of one device. `None` forgets them.
+    SetDevice {
+        device_id: String,
+        config: Option<DeviceConfig>,
+    },
+    SetGeneral(GeneralConfig),
+    /// All of them.
+    SetGroups(Vec<FanGroup>),
+    /// All of them.
+    SetScenes(Vec<Scene>),
+    /// By its id. `None`: everything as usual. Either way, whatever is up by itself at this moment is over until it comes again.
+    ChooseScene(Option<String>),
+    /// The scenes whose program is in front or running, and so on, for whoever is in front of the PC now. Holds until there is another list, or
+    /// until the connection ends.
+    Cued(Vec<String>),
+    /// Everything as it was in a backup. Whether noCUE may control a cooler never comes out of a file.
+    Restore(NoCueConfig),
+    ListMedia,
+    /// The picture itself travels beside the message, not inside it.
+    AddMedia {
+        name: String,
+    },
+    GetMedia {
+        id: String,
+    },
+    DeleteMedia {
+        id: String,
+    },
+    /// Flashes one zone white for a few seconds so the user can see which it is. "deviceId/zoneId".
+    Identify {
+        zone: String,
+    },
+    /// Ends iCUE's processes so noCUE can use the cooler. Only ever sent from a button the user pressed.
+    CloseIcue,
+    /// Plain text for a bug report, without serial numbers or user names.
+    Diagnostics,
+    /// From now on this app presses keys, until its connection ends: it gets `ServiceEvent::Key`. These keys are to report. May be sent again with
+    /// others, also with none, because some devices need somebody who presses their usual keys.
+    Hands(KeyJobs),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(clippy::large_enum_variant, reason = "there is only ever one at a time")]
+pub enum Response {
+    Done,
+    Info(ServiceInfo),
+    /// The settings as the service stored them, after normalising. The answer to `Config` and to every `Set...`.
+    Config(NoCueConfig),
+    Media(Vec<MediaItem>),
+    Added(MediaItem),
+    /// The answer to `GetMedia`. The picture travels beside the message.
+    File,
+    Text(String),
+    /// Refused. Written for the user.
+    Error(String),
+}
+
+/// A response, and the picture that goes with it if there is one.
+pub type Reply = (Response, Option<Vec<u8>>);
+
+/// The service's side of the pipe. Called from several threads at once.
+pub trait Handler: Send + Sync {
+    /// `file` belongs to `AddMedia`. Must not panic, and must not contain paths or technical details in an error.
+    fn handle(&self, request: Request, file: Option<Vec<u8>>) -> Reply;
+
+    /// Sent to every client once a second.
+    fn state(&self) -> Arc<SystemState>;
+
+    /// Sent to every client when it is another `Arc` than before.
+    fn config(&self) -> Arc<NoCueConfig>;
+
+    /// For `Request::Hands`, which only the pipe can answer. Whatever the same connection has lent before is over.
+    fn lend(&self, hands: Arc<dyn Hands>, jobs: KeyJobs);
+
+    /// The same for `Request::Cued`. `app` presses no keys because of this.
+    fn cued(&self, app: Arc<dyn Hands>, scenes: Vec<String>);
+}
+
+#[derive(Clone, Debug)]
+pub enum ServiceEvent {
+    Connected,
+    /// Also when there is no service. The client keeps trying by itself.
+    Disconnected,
+    /// The service speaks another version of the protocol: one of the two needs an update.
+    VersionMismatch,
+    State(Arc<SystemState>),
+    Config(Arc<NoCueConfig>),
+    /// None of them is ever left out, and they come in order.
+    Key(KeyNews),
+}
+
+/// The app's side of the pipe. Implemented by the pipe client, and by a fake for designing the app.
+pub trait ServiceClient: Send + Sync {
+    /// Called on a thread of the client. Nothing arrives after `close`.
+    fn listen(&self, listener: Box<dyn Fn(ServiceEvent) + Send + Sync>);
+
+    /// Waits for the answer, so never call it on the UI thread. Errors are written for the user. `Response::Error` is one of them: a
+    /// refusal by the service is always an `Err`.
+    fn call(&self, request: Request, file: Option<Vec<u8>>) -> Result<Reply, String>;
+    fn close(&self);
+}

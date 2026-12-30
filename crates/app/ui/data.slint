@@ -1,0 +1,877 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the app tells the window, and what the window asks of the app. Rust fills in everything here: the .slint files only show it.
+
+export enum Mood { busy, good, notice, warning, critical }
+
+export struct MessageCard {
+    mood: Mood,
+    /// The mood in words, for people who can't see the badge.
+    word: string,
+    title: string,
+    text: string,
+    /// What the button says. Empty when there is nothing to press.
+    fix: string,
+    /// The other answer, if the message is a question.
+    or: string,
+}
+
+export struct Choice {
+    id: string,
+    name: string,
+    detail: string,
+}
+
+/// A list to choose from, and which one is chosen. -1 when none is.
+export struct Choices {
+    items: [Choice],
+    current: int,
+}
+
+/// A whole number that can be typed, the range it has to stay in, and how far apart the numbers in it are.
+export struct Number {
+    value: int,
+    least: int,
+    most: int,
+    step: int,
+    unit: string,
+    /// Minutes after midnight, read and written like "22:30".
+    is-clock: bool,
+}
+
+export struct Swatch {
+    color: color,
+    /// Its place, everyday name and code, for people who can't see it.
+    spoken: string,
+    label: string,
+}
+
+// The window around the pages
+
+export enum Page { home, cooling, lighting, screen, scenes, devices, sensors, settings }
+
+export struct TickRow {
+    name: string,
+    detail: string,
+    ticked: bool,
+}
+
+export global ShellData {
+    in property <Page> page;
+    in property <bool> attention;
+    /// What needs attention can't wait.
+    /// How bad the worst of it is: a warning, something critical, or a question that waits.
+    in property <Mood> attention-mood: Mood.notice;
+    in property <bool> has-banner;
+    in property <MessageCard> banner;
+    /// One message at the bottom of the window. Empty when there is none.
+    in property <string> notice;
+    in property <bool> notice-is-problem;
+    /// The service is there and will store what is changed.
+    in property <bool> can-change;
+    /// At the foot of the sidebar, on every page. Empty when there is no reading.
+    in property <string> coolant;
+    in property <Mood> coolant-mood: Mood.good;
+    in property <string> coolant-spoken;
+    callback open(page: Page);
+    callback dismiss-notice();
+    callback undo();
+}
+
+/// A question in the middle of the window. Only ever opened by something the user pressed.
+export global QuestionData {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> text;
+    in property <string> accept;
+    in property <string> cancel;
+    in property <bool> can-accept;
+    // A line of text to fill in
+    in property <bool> has-entry;
+    in property <string> entry-label;
+    in-out property <string> entry;
+    in property <string> entry-problem;
+    // Things to tick
+    in property <[TickRow]> profiles;
+    in property <[TickRow]> pictures;
+    in property <[string]> notes;
+    callback entry-edited(text: string);
+    callback tick-profile(index: int, on: bool);
+    callback tick-picture(index: int, on: bool);
+    callback accepted();
+    callback refused();
+}
+
+/// Reads and writes numbers the way Windows is set to.
+export global Numbers {
+    /// What somebody typed, held within the range. The old number when it isn't one.
+    pure callback read(text: string, number: Number) -> int;
+    /// A time of day from the minutes after midnight.
+    pure callback clock(minutes: int) -> string;
+}
+
+export enum DeviceLook { cooler, lights, screen, power, keyboard, mouse, headset, other }
+
+// Home
+
+export struct Temperature {
+    name: string,
+    value: string,
+    unit: string,
+    detail: string,
+    /// Good, close to the limit, or past it.
+    mood: Mood,
+    /// The last five minutes as path commands on a field of 300 by 100.
+    line: string,
+    area: string,
+    has-line: bool,
+    /// Where the newest value is, from the top in percent. Below 0 when there is none.
+    dot: float,
+    /// Where the limit is, from the top in percent. Below 0 without one.
+    limit: float,
+    limit-text: string,
+    /// How far away from it: "19.8° below its limit".
+    spare: string,
+    spoken: string,
+}
+
+/// A device that isn't a cooler, with the one thing worth knowing about it, such as how full its battery is.
+export struct Chip {
+    id: string,
+    look: DeviceLook,
+    name: string,
+    value: string,
+    needs-attention: bool,
+    spoken: string,
+}
+
+export global HomeData {
+    in property <MessageCard> status;
+    in property <[MessageCard]> others;
+    /// The coolant first, if there is any.
+    in property <[Temperature]> temperatures;
+    in property <Choices> profiles;
+    /// The scene that decides the profile now. Empty while it is the usual one.
+    in property <string> profile-of;
+    in property <[Chip]> chips;
+    callback fix-status(other: bool);
+    callback fix-other(index: int, other: bool);
+    callback choose-profile(id: string);
+    /// A click on something on the stage.
+    callback open-group(key: string);
+    callback open-device(id: string);
+}
+
+// The hardware, on the home page and with the lights
+
+/// A pump, a fan, a strip of LEDs, a single light or a keyboard.
+export struct StagePart {
+    key: string,
+    name: string,
+    spoken: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    /// Round like a pump, and not a box with round corners.
+    is-round: bool,
+    is-pump: bool,
+    /// How fast it turns. It is written on the fan itself, or below the pump.
+    value: string,
+    is-stuck: bool,
+    has-own-effect: bool,
+}
+
+/// What stands together, because it hangs on one device.
+export struct StageGroup {
+    key: string,
+    /// Below it. Empty when there is only one.
+    name: string,
+    detail: string,
+    spoken: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    has-own-effect: bool,
+    /// The words below it have their middle here, as far as there is room.
+    middle: length,
+    /// Where the words below it can be without touching those of its neighbours.
+    words-x: length,
+    words-width: length,
+}
+
+/// A radiator.
+export struct StageBody {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+/// From a pump through its radiators and back, in logical pixels of the stage.
+export struct StageHoses {
+    path: string,
+    thick: length,
+}
+
+export global StageData {
+    in property <[StageGroup]> groups;
+    in property <[StageBody]> bodies;
+    in property <[StageHoses]> hoses;
+    in property <[StagePart]> parts;
+    /// A picture of each part, as it is lit.
+    in property <[image]> pictures;
+    /// The stage has another size or scale now.
+    callback resized(width: length, height: length);
+}
+
+// Cooling
+
+/// A line in the list of everything that turns.
+export struct SpeedRow {
+    id: string,
+    name: string,
+    speed: string,
+    percent: string,
+    /// A controller, with its channels below it.
+    is-head: bool,
+    /// It doesn't do what the others do.
+    has-own: bool,
+    /// It should turn, but doesn't.
+    is-stuck: bool,
+    can-choose: bool,
+    spoken: string,
+}
+
+/// A pump or a fan as a small picture, with how fast it turns.
+export struct TurningPart {
+    picture: image,
+    speed: string,
+    is-pump: bool,
+    is-stuck: bool,
+}
+
+/// What shares one speed: the pump, the fans, or one fan alone.
+export struct SpeedGroup {
+    id: string,
+    name: string,
+    spoken: string,
+    parts: [TurningPart],
+}
+
+export global CoolingData {
+    in property <Choices> profiles;
+    in property <string> name;
+    in property <bool> is-built-in;
+    in property <bool> can-undo;
+    /// The parts of the only controller, and which of them is chosen.
+    in property <[SpeedGroup]> groups;
+    in property <int> group: -1;
+    /// Fans that don't have a speed of their own yet.
+    in property <[Choice]> single-fans;
+    /// There are several controllers, so there is a list of everything instead of the parts.
+    in property <bool> is-many;
+    in property <[SpeedRow]> rows;
+    in property <int> row: -1;
+    in property <string> title;
+    /// Whose rule it is.
+    in property <string> source;
+    /// The sensor that decides now, and what comes out of it. Empty when the curve says it all.
+    in property <string> decides;
+    /// It has a rule of its own, which can be taken away again.
+    in property <bool> can-follow;
+    in property <string> follow-label;
+    /// Which fans have a rule although they aren't there. Empty when there are none.
+    in property <string> absent;
+    in property <string> part-name;
+    /// Between the temperature and the speed of a point: "the fans run at".
+    in property <string> runs-at;
+    in property <Choices> kinds;
+    in property <bool> is-curve;
+    in property <Choices> sensors;
+    in property <Number> fixed;
+    in property <string> fixed-note;
+    in property <Number> limit;
+    callback choose-profile(id: string);
+    callback new();
+    callback copy();
+    callback rename();
+    callback delete();
+    callback undo();
+    callback choose-part(id: string);
+    callback add-single-fan(id: string);
+    callback follow-others();
+    callback forget-absent();
+    callback choose-kind(id: string);
+    callback choose-sensor(id: string);
+    callback set-fixed(percent: int);
+    callback set-limit(degrees: int);
+}
+
+/// One point of a curve. Both are parts of the plot: 0 is the left or the bottom edge, 1 the right or the top one.
+export struct CurvePoint {
+    x: float,
+    y: float,
+    spoken: string,
+}
+
+export struct AxisTick {
+    at: float,
+    label: string,
+}
+
+/// A short text next to something in the plot.
+export struct Bubble {
+    shown: bool,
+    x: float,
+    y: float,
+    text: string,
+    strong: bool,
+}
+
+/// The curve of another part, to compare with.
+export struct OtherCurve {
+    line: string,
+    name: string,
+    /// Where it begins, as part of the height.
+    y: float,
+}
+
+/// Where the mouse is, or something has to go, inside a plot of this size.
+export struct Spot {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+export enum CurveKey { left, right, up, down, next, previous, first, last, add, remove }
+
+export global CurveData {
+    in property <[CurvePoint]> points;
+    /// The curve on a field of 1000 by 1000, from the left edge to the right one, and the same closed along the bottom.
+    in property <string> line;
+    in property <string> area;
+    in property <[OtherCurve]> others;
+    in property <int> selected: -1;
+    in property <bool> read-only;
+    /// The lowest speed that is allowed, as part of the height.
+    in property <float> least;
+    in property <string> least-text;
+    /// Where the coolant limit is, as part of the width. 1 or more when it isn't on the axis.
+    in property <float> limit: 1;
+    in property <string> limit-text;
+    in property <Bubble> now;
+    /// The point that is being talked about, which is marked on both axes.
+    in property <Bubble> chosen;
+    in property <string> chosen-degrees;
+    in property <string> chosen-percent;
+    in property <CurvePoint> ghost;
+    in property <bool> has-ghost;
+    in property <int> hot: -1;
+    /// The ends of the temperature axis, in the unit shown.
+    in property <float> axis-from: 20;
+    in property <float> axis-to: 60;
+    /// Changes with everything that has a place in the plot.
+    in property <int> revision;
+    in property <string> point-title;
+    in property <bool> has-point;
+    in property <bool> can-remove;
+    in property <Number> point-degrees;
+    in property <Number> point-percent;
+    in property <string> hint;
+
+    pure callback ticks(width: length, from: float, to: float) -> [AxisTick];
+    /// Where the two bubbles go, so that they hide neither a point nor each other. The first is "now", the second the other one.
+    pure callback place(second: bool, now-width: length, chosen-width: length, height: length, limit-width: length, plot-width: length, plot-height: length, revision: int) -> Spot;
+    callback press(at: Spot);
+    callback move(at: Spot, pressed: bool);
+    callback release();
+    callback leave();
+    /// True when there is a point to remove here.
+    callback right-press(at: Spot) -> bool;
+    callback focus(on: bool);
+    callback key(what: CurveKey, big: bool);
+    callback select(index: int);
+    callback remove();
+    callback set-degrees(degrees: int);
+    callback set-percent(percent: int);
+}
+
+// Colours
+
+/// The colour being edited, on whichever page it is.
+export global ColorData {
+    in property <color> now;
+    in property <color> pure-hue;
+    /// All from 0 to 1.
+    in property <float> hue;
+    in property <float> strength;
+    in property <float> brightness;
+    in property <string> code;
+    in property <string> spoken;
+    in property <[Swatch]> presets;
+    callback preset(index: int);
+    callback set-hue(hue: float);
+    callback set-square(strength: float, brightness: float);
+    callback set-code(text: string);
+}
+
+// Lighting
+
+export struct Effect {
+    id: string,
+    name: string,
+    sample: image,
+}
+
+export global LightingData {
+    in property <bool> is-on;
+    in property <int> brightness;
+    in property <bool> can-undo;
+    /// Whether there are any lights, and if not, why.
+    in property <bool> has-lights;
+    in property <string> no-lights;
+    /// The devices, when there are too many parts to choose from all at once. Each with what it does.
+    in property <Choices> devices;
+    /// The chosen part of those on the stage.
+    in property <int> selected-part: -1;
+    /// The stage shows whole devices, and a click chooses one of them.
+    in property <bool> shows-devices;
+    /// Everything, the device and the part: what a change goes for.
+    in property <Choices> targets;
+    /// Whose effect it has, in a sentence.
+    in property <string> note;
+    /// It has something of its own that can be taken away again.
+    in property <bool> can-follow;
+    in property <string> follow-label;
+    /// It is a single light, which can be flashed.
+    in property <bool> has-light;
+    in property <bool> can-identify;
+    in property <string> identify-label;
+    in property <[Effect]> effects;
+    in property <int> effect: -1;
+    in property <bool> has-colors;
+    in property <string> colors-title;
+    in property <[Swatch]> colors;
+    in property <int> color: -1;
+    in property <bool> can-add-color;
+    /// Why there is no way to add another one. Empty when there is.
+    in property <string> colors-note;
+    in property <bool> can-remove-color;
+    in property <bool> is-temperature;
+    in property <Choices> sensors;
+    in property <Number> cold;
+    in property <Number> hot;
+    in property <bool> has-speed;
+    in property <int> speed;
+    in property <bool> has-direction;
+    in property <bool> is-backwards;
+    in property <bool> has-nothing;
+    callback set-on(on: bool);
+    callback set-brightness(percent: int);
+    callback undo();
+    /// "*everything", the id of a device, or the key of a part.
+    callback choose-part(key: string);
+    callback follow-others();
+    callback identify();
+    callback choose-effect(id: string);
+    /// The mouse is over this effect, or over none with -1. Its sample then moves.
+    callback hover-effect(index: int);
+    callback choose-color(index: int);
+    callback add-color();
+    callback remove-color(index: int);
+    callback choose-sensor(id: string);
+    callback set-cold(degrees: int);
+    callback set-hot(degrees: int);
+    callback set-speed(speed: int);
+    callback set-backwards(on: bool);
+}
+
+// Screen
+
+export struct Picture {
+    id: string,
+    name: string,
+    thumbnail: image,
+    has-thumbnail: bool,
+    is-animated: bool,
+}
+
+export global ScreenData {
+    /// There are several, so there is something to choose.
+    in property <bool> is-many;
+    in property <Choices> targets;
+    in property <string> note;
+    /// The chosen one has settings of its own, which can be taken away again.
+    in property <bool> can-follow;
+    in property <bool> has-screen;
+    in property <string> no-screen;
+    in property <bool> is-on;
+    in property <int> brightness;
+    in property <bool> can-undo;
+    in property <image> preview;
+    in property <string> preview-text;
+    in property <bool> is-loading;
+    in property <Choices> faces;
+    /// What each of them would look like. An empty picture where there is nothing to show yet.
+    in property <[image]> face-pictures;
+    in property <bool> has-first;
+    in property <bool> has-second;
+    in property <string> first-label;
+    in property <Choices> first;
+    in property <Choices> second;
+    in property <bool> is-clock;
+    in property <Choices> clocks;
+    in property <bool> is-picture;
+    in property <[Picture]> pictures;
+    in property <int> picture: -1;
+    /// What to do about it when the settings ask for a picture and none is chosen. Otherwise empty.
+    in property <string> nothing-chosen;
+    in property <string> picture-problem;
+    in property <string> add-label;
+    in property <bool> can-add;
+    in property <bool> can-delete;
+    in property <bool> has-reading;
+    in property <[Swatch]> colors;
+    in property <int> color: -1;
+    in property <Choices> rotations;
+    /// A file is being held over the page.
+    in property <bool> is-drop-target;
+    callback set-on(on: bool);
+    callback set-brightness(percent: int);
+    callback undo();
+    callback choose-target(id: string);
+    callback follow-others();
+    /// The preview has another size now.
+    callback resized(size: length);
+    callback choose-face(id: string);
+    callback choose-first(id: string);
+    callback choose-second(id: string);
+    callback choose-clock(id: string);
+    callback choose-picture(id: string);
+    callback add();
+    callback delete();
+    callback set-reading(on: bool);
+    callback choose-color(index: int);
+    callback choose-rotation(id: string);
+}
+
+// Devices
+
+export struct DeviceRow {
+    id: string,
+    name: string,
+    /// What is wrong with it, or else the one thing worth knowing.
+    detail: string,
+    look: DeviceLook,
+    /// It is drawn on the stage. The others get a symbol.
+    has-picture: bool,
+    needs-attention: bool,
+    /// Only its settings are left.
+    is-absent: bool,
+    /// How full its battery is. Empty without one.
+    battery: string,
+    /// From 0 to 10.
+    battery-level: int,
+    is-nearly-empty: bool,
+    spoken: string,
+}
+
+export struct Reading {
+    name: string,
+    value: string,
+    spoken: string,
+}
+
+/// A fan, a light, or a fan with lights in it.
+export struct PartRow {
+    name: string,
+    detail: string,
+    can-flash: bool,
+}
+
+export enum OptionLook { toggle, list, number, shade }
+
+/// Something that the driver of a device says can be set.
+export struct OptionRow {
+    id: string,
+    /// The heading above it. Empty when it belongs to the same group as the one before.
+    group: string,
+    name: string,
+    note: string,
+    look: OptionLook,
+    on: bool,
+    choices: Choices,
+    number: Number,
+    swatch: Swatch,
+    is-picking: bool,
+    /// It isn't as it usually is, and `usual` is what the button says that takes it back.
+    is-changed: bool,
+    usual: string,
+}
+
+export global DevicesData {
+    in property <bool> has-fans;
+    in property <bool> grouping;
+    callback edit-groups();
+    in property <[DeviceRow]> devices;
+    /// Why there are none. Empty when there are.
+    in property <string> nothing;
+    /// Names what is plugged in as well, but can't be controlled yet. Empty when there is nothing like that.
+    in property <string> strangers;
+    in property <bool> can-undo;
+    /// The page of one device is open. `last` is the one that was open last.
+    in property <bool> is-open;
+    in property <string> last;
+    // That page
+    in property <string> name;
+    in property <DeviceLook> look;
+    in property <string> facts;
+    in property <bool> is-absent;
+    /// It has something to see on the stage.
+    in property <bool> has-picture;
+    in property <[MessageCard]> messages;
+    in property <bool> is-untested;
+    /// Whether it is a cooler, which the user can keep noCUE away from.
+    in property <bool> has-control;
+    in property <bool> is-controlled;
+    in property <bool> has-cooling;
+    in property <bool> has-lights;
+    in property <bool> has-screen;
+    in property <[Reading]> readings;
+    in property <[PartRow]> parts;
+    /// Its lights are all one, so there is nothing to tell apart on it.
+    in property <bool> is-single-light;
+    in property <bool> can-flash;
+    in property <[OptionRow]> options;
+    callback open(id: string);
+    callback back();
+    callback undo();
+    callback rename();
+    callback rename-part(index: int);
+    callback flash(index: int);
+    callback fix(index: int, other: bool);
+    callback copy-report();
+    callback permit(on: bool);
+    callback forget();
+    callback open-cooling();
+    callback open-lighting();
+    callback open-screen();
+    callback turn(option: string, on: bool);
+    callback choose(option: string, id: string);
+    /// `held`: the mouse is still on the slider.
+    callback set-number(option: string, value: int, held: bool);
+    callback let-go();
+    callback choose-color(option: string);
+    callback back-to-usual(option: string);
+}
+
+/// One of the fans that may be on the radiator.
+export struct FanTick {
+    key: string,
+    name: string,
+    picture: image,
+    /// How fast it turns, for whoever goes by that.
+    speed: string,
+    is-on: bool,
+    /// Its lights flash at this moment.
+    is-flashing: bool,
+    spoken: string,
+}
+
+/// Asked on the home page, once, when a cooler has more fans than its radiator has room for: only the user knows which are where.
+export global RadiatorData {
+    in property <bool> can-flash;
+    callback flash();
+    in property <bool> asks;
+    in property <string> title;
+    in property <string> text;
+    in property <[FanTick]> fans;
+    /// What the button says, for as many as are chosen.
+    in property <string> accept;
+    in property <bool> can-accept;
+    callback tick(index: int);
+    callback accepted();
+    callback skipped();
+}
+
+export struct GroupFan {
+    key: string,
+    name: string,
+    detail: string,
+    member: bool,
+    can-flash: bool,
+    can-move-up: bool,
+    can-move-down: bool,
+}
+
+export global FanGroupsData {
+    in property <Choices> groups;
+    in property <Choices> locations;
+    in property <[GroupFan]> fans;
+    in property <bool> can-add;
+    in property <bool> can-undo;
+    in property <bool> full;
+    callback select(id: string);
+    callback create();
+    callback rename();
+    callback remove();
+    callback mount(device: string);
+    callback assign(key: string, member: bool);
+    callback move-fan(key: string, direction: int);
+    callback flash(key: string);
+}
+
+// Scenes
+
+/// One of them, or everything as usual, which has no id.
+export struct SceneRow {
+    id: string,
+    name: string,
+    /// What is different in it, and what brings it up or why it is on.
+    what: string,
+    when: string,
+    is-on: bool,
+    spoken: string,
+}
+
+/// Something that brings a scene up by itself.
+export struct CueRow {
+    text: string,
+    /// Every day between these two.
+    is-daily: bool,
+    from: Number,
+    until: Number,
+    /// A program, that has to be in front or only has to run.
+    is-program: bool,
+    is-front: bool,
+}
+
+export global SceneData {
+    /// Everything as usual comes first. Several can be on at once.
+    in property <[SceneRow]> scenes;
+    /// The same for a short list, with the one on top.
+    in property <Choices> brief;
+    /// There is more than what is usual.
+    in property <bool> has-any;
+    in property <bool> can-undo;
+    /// Why something else than what is usual is on. Empty while nothing is.
+    in property <string> why;
+
+    // The page of one of them
+    in property <bool> is-open;
+    /// The one that was open last.
+    in property <string> last;
+    in property <string> name;
+    in property <bool> is-on;
+    in property <string> when;
+    in property <Choices> profiles;
+    in property <bool> has-lights;
+    in property <string> lights;
+    in property <bool> has-screen;
+    in property <string> screen;
+    /// How many settings of devices it changes, in words. Empty for none.
+    in property <string> options;
+    in property <[CueRow]> cues;
+    in property <bool> can-add;
+    /// Which others lie below it and above it, in words. Empty when it is the only one.
+    in property <string> order;
+    in property <bool> can-lower;
+    in property <bool> can-raise;
+
+    /// Everything as usual, if the id is empty.
+    callback choose(id: string);
+    callback new();
+    /// "night", "program" or "dark".
+    callback add-idea(id: string);
+    callback open(id: string);
+    callback back();
+    callback rename();
+    callback copy();
+    callback delete();
+    callback undo();
+    callback choose-profile(id: string);
+    callback edit(page: Page);
+    /// The same as usual again.
+    callback leave(page: Page);
+    callback forget-options();
+    callback add-time();
+    callback add-program();
+    callback add-locked();
+    callback add-dark();
+    callback remove-cue(index: int);
+    callback set-from(index: int, minutes: int);
+    callback set-until(index: int, minutes: int);
+    callback set-front(index: int, front: bool);
+    callback move-by(by: int);
+}
+
+/// Whose settings the page on show changes: what is usual, or what a scene does instead.
+export global WhoseData {
+    /// Only once there are scenes.
+    in property <bool> is-needed;
+    in property <bool> is-scene;
+    /// The name of the scene.
+    in property <string> name;
+    in property <string> text;
+    /// "Usual" and every scene.
+    in property <Choices> choices;
+    /// The scene has something of its own here, and can go back to what is usual.
+    in property <bool> can-follow;
+    /// The quickest way to what the user probably means, and its words. Empty when there is none.
+    in property <string> other-label;
+    in property <string> other;
+    callback choose(id: string);
+    callback follow();
+}
+
+// Sensors
+
+/// Everything is already written the way it is shown. "–" stands for a sensor that says nothing right now.
+export struct SensorRow {
+    name: string,
+    value: string,
+    /// Of the last five minutes.
+    lowest: string,
+    highest: string,
+    /// Path commands on a field of 300 by 100. Empty without any reading.
+    line: string,
+    /// Where the newest value is, from the top in percent. Below 0 when there is none.
+    dot: float,
+    spoken: string,
+}
+
+export struct SensorGroup {
+    /// "This PC", or a device.
+    name: string,
+    rows: [SensorRow],
+}
+
+export global SensorsData {
+    in property <[SensorGroup]> left;
+    /// Only filled in a wide window.
+    in property <[SensorGroup]> right;
+    /// Why there is nothing to see. Empty when there is.
+    in property <string> nothing;
+}
+
+// Settings
+
+export global SettingsData {
+    in property <Choices> units;
+    in property <bool> starts-with-windows;
+    in property <bool> can-test;
+    /// What became of the test warning. Empty before there was one.
+    in property <string> test-result;
+    in property <bool> can-import;
+    in property <string> import-label;
+    in property <string> version;
+    callback choose-unit(id: string);
+    callback set-starts-with-windows(on: bool);
+    callback test-warning();
+    callback import();
+    callback copy-diagnostics();
+    callback quit();
+    callback read-licence();
+}

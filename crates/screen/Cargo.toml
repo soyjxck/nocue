@@ -1,0 +1,31 @@
+[package]
+name = "nocue-screen"
+description = "Draws the pump screen and decodes the user's pictures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+# Decoders for files from users: pure Rust, and all of them forbid unsafe code in the way they are used here. About zune-jpeg, see
+# `jpeg::reading`.
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+image-webp = "0.2.5"
+png = "0.18.1"
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+# Only for pictures drawn here.
+jpeg-encoder = "0.7.1"
+# Reads the outlines of a variable font.
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
+# Designs as files.
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# Counts what the decoders allocate, to prove that they stay within their limits.
+peak_alloc = "0.3.0"
+
+[lints]
+workspace = true

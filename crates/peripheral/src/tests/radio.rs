@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Receivers, and who is behind them.
+use std::{
+    sync::{Arc, MutexGuard},
+    thread,
+    time::Duration,
+};
+
+use nocue_core::{
+    color::Rgb,
+    device::{Family, Fault, Found, LightingDevice, MeterDevice},
+    key::{KeyChange, KeyDevice, Press},
+    limit::Limit,
+    option::Options,
+    sensor::SensorKind,
+    state::DeviceKind,
+};
+use nocue_fakes::{Bragi, Fault as Trouble, Format, Plug, World};
+
+use super::bench::*;
+use crate::{
+    Pace, PeripheralFamily,
+    mice::KATAR_PRO_WIRELESS,
+    model::{Model, Speech, all},
+    receiver::{DONGLES, Dongle},
+};
+
+const RED: Rgb = Rgb::new(255, 0, 0);
+
+fn model(name: &str) -> &'static Model {
+    if name == KATAR_PRO_WIRELESS.name { &KATAR_PRO_WIRELESS } else { all().find(|model| model.name == name).unwrap() }
+}
+
+/// One receiver with everybody who is behind it.
+pub struct Radio {
+    dongle: &'static Dongle,
+    format: Format,
+    main: Plug<Bragi>,
+    events: Plug<Bragi>,
+    children: Vec<(u8, &'static Model)>,
+}
+
+/// What iCUE does. `online`: those that are awake, one bit for each number.
+fn pair(firmware: &mut Bragi, product: u16, children: &[(u8, &str, &str)], online: u8) {
+    let mut list = vec![1, 0, children.len() as u8];
+    for (number, name, id) in children {
+        let model = model(name);
+        let [low, high] = model.products.first().copied().unwrap_or(product).to_le_bytes();
+        if product == 0x2B07 {
+            list.extend([0x1C, 0x1B, low, high, id.len() as u8]);
+        } else {
+            list.extend([0x1C, 0x1B, 0, 0, low, high, *number, id.len() as u8]);
+        }
+        list.extend(id.as_bytes());
+        let target = firmware.target(*number);
+        fill(target, model);
+        target.properties.insert(0x40, vec![0, 0]);
+        target.properties.insert(0xE1, vec![0]);
+        target.silent = online >> number & 1 == 0;
+    }
+    // The file comes in one report for each of them.
+    list.resize(60 * children.len().max(1), 0);
+    firmware.main().files.insert(0x24, list);
+    firmware.main().properties.insert(0x36, vec![online]);
+}
+
+impl Radio {
+    /// `children`: number, name and id. `online`: those that are awake, one bit for each number.
+    pub fn plug(world: &World, product: u16, children: &[(u8, &str, &str)], online: u8) -> Self {
+        let dongle = DONGLES.iter().find(|dongle| dongle.products.contains(&product)).unwrap();
+        let format = if dongle.speech == Speech::First { Format::V1 } else { Format::Session };
+        let mut firmware = Bragi::new(format, 65);
+        pair(&mut firmware, product, children, online);
+        firmware.main().properties.insert(0xE1, vec![0]);
+        if !dongle.rates.is_empty() {
+            firmware.main().properties.insert(1, vec![4]);
+        }
+        let [main, events] = infos(product, "D0NGLE");
+        let children = children.iter().map(|(number, name, _)| (*number, model(name))).collect();
+        Self { dongle, format, main: world.plug(main, firmware), events: world.plug(events, Bragi::new(format, 65)), children }
+    }
+
+    fn firmware(&self) -> MutexGuard<'_, Bragi> {
+        self.main.firmware.lock().unwrap()
+    }
+
+    pub fn mode(&self, number: u8) -> u8 {
+        self.firmware().target(number).mode
+    }
+
+    pub fn colors(&self, number: u8) -> Vec<Rgb> {
+        let model = self.children.iter().find(|(of, _)| *of == number).unwrap().1;
+        let writes = self.firmware().target(number).writes.clone();
+        colors(model, &writes)
+    }
+
+    /// They fall asleep or wake up, and forget everything meanwhile. `tells`: the receiver says so by itself.
+    pub fn online(&self, bits: u8, tells: bool) {
+        {
+            let mut firmware = self.firmware();
+            firmware.main().properties.insert(0x36, vec![bits]);
+            for (number, _) in &self.children {
+                let target = firmware.target(*number);
+                target.silent = bits >> number & 1 == 0;
+                if target.silent {
+                    target.mode = 1;
+                }
+            }
+        }
+        if tells {
+            self.events.inject(event(self.format, 0, 1, &[0x36, 0, bits, 0]));
+        }
+    }
+
+    pub fn unplug(&self) {
+        self.main.unplug();
+        self.events.unplug();
+    }
+
+    fn open(&self, family: &Arc<PeripheralFamily>) -> Arc<dyn MeterDevice> {
+        let found = family.found_meters();
+        family.meter(&found.iter().find(|found| found.name == self.dongle.name).unwrap().id)
+    }
+
+    pub fn is_let_go(&self) -> bool {
+        self.main.open_count() + self.events.open_count() == 0
+    }
+}
+
+fn brief(found: &[Found]) -> Vec<(&str, &str, Option<&str>)> {
+    found.iter().map(|one| (&*one.id, &*one.name, one.parent.as_deref())).collect()
+}
+
+fn next(keys: &Arc<dyn KeyDevice>) -> Option<(String, KeyChange, Option<Press>)> {
+    let event = keys.next_key(&Limit::time_only(Duration::from_millis(60))).unwrap();
+    event.map(|event| (keys.keys()[event.key].id.clone(), event.change, keys.keys()[event.key].usual))
+}
+
+#[test]
+fn nobody_finds_anything_behind_a_closed_receiver() {
+    let world = World::new();
+    let children = [(1, "M75 WIRELESS", "MOUSE1"), (2, "K100 AIR WIRELESS", "BOARD2"), (3, "SCIMITAR RGB ELITE WIRELESS", "MOUSE3")];
+    let radio = Radio::plug(&world, 0x1BDC, &children, 0b110);
+    let family = family(&world, QUICK);
+    let receiver = [("receiver:D0NGLE", "SLIPSTREAM receiver", None)];
+    assert_eq!(brief(&family.found_meters()), receiver);
+    assert!(family.found_lights().is_empty() && family.found_keys().is_empty());
+    assert!(radio.main.reports().is_empty() && radio.is_let_go());
+
+    let hub = radio.open(&family);
+    assert_eq!((hub.kind(), &*hub.identity().name, hub.read(&soon())), (Some(DeviceKind::Accessory), "SLIPSTREAM receiver", Ok(vec![])));
+    // It only had to be asked, so it stays in its own mode, and so does everybody behind it.
+    assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+    let parent = Some("receiver:D0NGLE");
+    let board = ("keyboard:BOARD2", "K100 AIR WIRELESS", parent);
+    let mouse = ("mouse:MOUSE1", "M75 WIRELESS", parent);
+    // The third is not there now. Of a wireless keyboard, only the battery.
+    assert_eq!(brief(&family.found_meters()), [board, mouse, receiver[0]]);
+    assert_eq!(brief(&family.found_lights()), [mouse]);
+    assert_eq!(brief(&family.found_keys()), [mouse]);
+    assert!(Family::<dyn LightingDevice>::open(&*family, board.0, &Options::new(), &soon()).unwrap().is_none());
+    assert!(Family::<dyn LightingDevice>::open(&*family, "mouse:MOUSE3", &Options::new(), &soon()).unwrap().is_none());
+
+    hub.close();
+    assert!(radio.is_let_go());
+    assert_eq!(brief(&family.found_meters()), receiver);
+    assert!(hub.read(&soon()).unwrap_err().is_lost());
+}
+
+/// Every receiver with everything that can be behind it: all wireless mice and keyboards of its generation.
+#[test]
+fn every_wireless_model_behind_its_receiver() {
+    for dongle in DONGLES {
+        let is_new = dongle.speech != Speech::First;
+        let models: Vec<&str> = match dongle.products[0] {
+            0x1B94 => vec![KATAR_PRO_WIRELESS.name],
+            0x2B07 => vec!["K65 PLUS WIRELESS"],
+            _ => {
+                let fits = |model: &&Model| model.has_battery && (model.speech != Speech::First) == is_new;
+                all().filter(fits).map(|model| model.name).collect()
+            }
+        };
+        for (n, name) in models.iter().enumerate() {
+            let world = World::new();
+            let product = dongle.products[n % dongle.products.len()];
+            let radio = Radio::plug(&world, product, &[(1, name, "ABC123")], 2);
+            let family = family(&world, QUICK);
+            let hub = radio.open(&family);
+            let model = model(name);
+            let found = family.found_meters();
+            let found = found.iter().find(|found| found.name == *name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(found.id.ends_with(":ABC123"), !model.is_nameless && *name != KATAR_PRO_WIRELESS.name, "{}", found.id);
+
+            let meter = family.meter(&found.id);
+            let values: Vec<_> = meter.read(&soon()).unwrap().into_iter().map(|one| (one.id, one.kind, one.value)).collect();
+            assert_eq!(values, [("battery".into(), SensorKind::Battery, 75.0), ("charging".into(), SensorKind::Switch, 0.0)], "{name}");
+            assert_eq!(meter.options().is_empty(), model.shines(false) || model.keyboard().is_some(), "{name}");
+
+            let is_lit = model.shines(false);
+            assert_eq!(family.found_lights().len(), usize::from(is_lit), "{name}");
+            if is_lit {
+                let (lights, keys) = (family.lights(&found.id), family.keys(&found.id));
+                let hands = keys.needs_hands().then(|| Hands::on(&keys));
+                assert!(!lights.options().iter().any(|option| option.id == "polling.rate"), "{name}");
+                lights.set_option("dpi.light", &switch(false), &soon()).unwrap();
+                eventually("lit", || {
+                    lights.show(&vec![RED; lights.led_count()], &soon()).unwrap();
+                    radio.mode(1) == 2 && radio.firmware().target(1).writes.len() > 1 && radio.colors(1).contains(&RED)
+                });
+                assert_eq!(radio.mode(0), 2, "{name}");
+                drop(hands);
+                lights.close();
+                keys.close();
+            }
+            assert_eq!(radio.mode(1), 1, "{name}");
+            assert_eq!(radio.firmware().target(1).kept_writes, 0, "{name}");
+            hub.close();
+            assert!(radio.is_let_go() && radio.mode(0) == 1, "{name}");
+        }
+    }
+}
+
+/// The mice first, then the receiver, also if nobody has said goodbye to the mice yet.
+#[test]
+fn a_receiver_takes_its_children_along() {
+    let world = World::new();
+    let children = [(1, "M75 WIRELESS", "MOUSE1"), (2, "IRONCLAW RGB WIRELESS", "MOUSE2")];
+    let radio = Radio::plug(&world, 0x1B81, &children, 0b110);
+    let family = family(&world, CALM);
+    let hub = radio.open(&family);
+    let (one, two) = (family.lights("mouse:MOUSE1"), family.lights("mouse:MOUSE2"));
+    for lights in [&one, &two] {
+        lights.show(&vec![RED; lights.led_count()], &soon()).unwrap();
+    }
+    assert_eq!([0, 1, 2].map(|number| radio.mode(number)), [2; 3]);
+    radio.main.clear();
+    hub.close();
+    assert_eq!([0, 1, 2].map(|number| radio.mode(number)), [1; 3]);
+    let goodbyes: Vec<_> = radio.main.reports().iter().filter(|report| report[2..6] == [1, 3, 0, 1]).map(|report| report[1]).collect();
+    assert_eq!(goodbyes, [9, 10, 8]);
+    assert!(one.show(&vec![RED; one.led_count()], &soon()).unwrap_err().is_lost());
+}
+
+#[test]
+fn buttons_find_their_mouse() {
+    let world = World::new();
+    let children = [(1, "M75 WIRELESS", "MOUSE1"), (2, "SCIMITAR RGB ELITE WIRELESS", "MOUSE2")];
+    let radio = Radio::plug(&world, 0x2B00, &children, 0b110);
+    let family = family(&world, CALM);
+    let _hub = radio.open(&family);
+    let (keys, other) = (family.keys("mouse:MOUSE2"), family.keys("mouse:MOUSE1"));
+    let lights = family.lights("mouse:MOUSE2");
+    assert_eq!((next(&keys), next(&other)), (None, None));
+    lights.show(&vec![RED; lights.led_count()], &soon()).unwrap();
+    let press = |from, numbers: &[u8]| radio.events.inject(event(Format::V1, from, 2, &bitmap(numbers)));
+    press(1, &[5]);
+    press(2, &[5]);
+    press(3, &[5]);
+    assert_eq!(next(&keys), Some(("side1".into(), KeyChange::Down, Some(Press::Key(30)))));
+    assert_eq!((next(&keys), next(&other)), (None, None));
+    // The battery tells its own news.
+    let meter = family.meter("mouse:MOUSE2");
+    let level = || meter.read(&soon()).unwrap()[0].value;
+    assert_eq!(level(), 75.0);
+    radio.events.inject(event(Format::V1, 2, 1, &[0x0F, 0, 0x2C, 1]));
+    eventually("30 %", || level() == 30.0);
+}
+
+#[test]
+fn asleep_and_awake_again() {
+    for (product, name) in [(0x1BDC, "M75 WIRELESS"), (0x2B1B, "NIGHTSWORD V2 WIRELESS")] {
+        for tells in [true, false] {
+            let world = World::new();
+            let radio = Radio::plug(&world, product, &[(1, name, "MOUSE1")], 2);
+            let family = family(&world, QUICK);
+            let hub = radio.open(&family);
+            let (lights, meter) = (family.lights("mouse:MOUSE1"), family.meter("mouse:MOUSE1"));
+            // Another colour each time, so that there is always something to send.
+            let count = std::cell::Cell::new(0u8);
+            let show = || {
+                count.set(count.get().wrapping_add(1));
+                lights.show(&vec![Rgb::new(255, count.get(), 0); lights.led_count()], &soon())
+            };
+            show().unwrap();
+            assert_eq!(meter.read(&soon()).unwrap()[0].value, 75.0);
+
+            radio.online(0, tells);
+            let read = || hub.read(&soon()).unwrap();
+            eventually("nobody talks to it any more", || {
+                read();
+                show().unwrap();
+                let before = radio.main.reports().len();
+                (0..3).for_each(|_| show().unwrap());
+                before == radio.main.reports().len()
+            });
+            // It is still there, with the battery that it had, and it can be set.
+            assert_eq!(meter.read(&soon()).unwrap()[0].value, 75.0);
+            assert_eq!(family.found_lights().len(), 1);
+            lights.set_option("angle.snapping", &switch(true), &soon()).unwrap();
+            assert_eq!(radio.firmware().target(1).properties[&7], [0]);
+
+            radio.online(2, tells);
+            eventually("lit again", || {
+                read();
+                show().unwrap();
+                radio.mode(1) == 2
+            });
+            eventually("what was set meanwhile", || radio.firmware().target(1).properties[&7] == [1]);
+            assert_eq!(radio.firmware().target(1).kept_writes, 1, "{name}");
+        }
+    }
+}
+
+#[test]
+fn somebody_who_stays_away_is_gone() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "MOUSE1")], 2);
+    let family = family(&world, Pace { patience: Duration::from_millis(100), ..QUICK });
+    let _hub = radio.open(&family);
+    let lights = family.lights("mouse:MOUSE1");
+    radio.online(0, true);
+    eventually("gone", || lights.show(&vec![RED; lights.led_count()], &soon()).is_err_and(|e| e.is_lost()));
+    assert!(family.found_lights().is_empty());
+    lights.close();
+    radio.online(2, true);
+    eventually("back", || family.found_lights().len() == 1);
+    let lights = family.lights("mouse:MOUSE1");
+    lights.show(&[RED; 2], &soon()).unwrap();
+    assert_eq!(radio.mode(1), 2);
+}
+
+/// In software mode a mouse does not sleep by itself, so noCUE lets go of it when nobody uses it.
+#[test]
+fn a_mouse_that_nobody_uses_may_sleep() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "MOUSE1")], 2);
+    let family = family(&world, QUICK);
+    let _hub = radio.open(&family);
+    let lights = family.lights("mouse:MOUSE1");
+    let show = || lights.show(&[RED; 2], &soon()).unwrap();
+    let idle = |seconds: u16| _ = radio.firmware().target(1).properties.insert(0x40, seconds.to_le_bytes().to_vec());
+    let stays = |mode: u8| {
+        for _ in 0..30 {
+            show();
+            thread::sleep(Duration::from_millis(5));
+            assert_eq!(radio.mode(1), mode);
+        }
+    };
+    // A number that has always been high says nothing.
+    idle(60_000);
+    show();
+    stays(2);
+    // A quarter of an hour is what the mouse says.
+    idle(3);
+    stays(2);
+    idle(899);
+    stays(2);
+    idle(900);
+    eventually("let go", || {
+        show();
+        radio.mode(1) == 1
+    });
+    stays(1);
+    idle(0);
+    eventually("in use again", || {
+        show();
+        radio.mode(1) == 2
+    });
+    // Unless the user does not want that.
+    lights.set_option("sleep.time", &choice("never"), &soon()).unwrap();
+    idle(60_000);
+    stays(2);
+}
+
+#[test]
+fn the_cable_comes_first() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "ABC123")], 2);
+    let family = family(&world, QUICK);
+    let _hub = radio.open(&family);
+    let by_radio = family.lights("mouse:ABC123");
+    by_radio.show(&[RED; 2], &soon()).unwrap();
+    assert!(by_radio.max_fps() < 30);
+
+    // Somebody plugs it in, and it leaves its receiver.
+    let toy = Toy::plug(&world, model("M75 WIRELESS"));
+    radio.online(0, true);
+    assert_eq!(brief(&family.found_lights()), [("mouse:ABC123", "M75 WIRELESS", None)]);
+    assert!(by_radio.show(&[RED; 2], &soon()).unwrap_err().is_lost());
+    by_radio.close();
+    let by_cable = family.lights("mouse:ABC123");
+    by_cable.show(&[RED; 2], &soon()).unwrap();
+    assert_eq!((toy.mode(), by_cable.max_fps()), (2, 30));
+    assert!(by_cable.options().iter().any(|option| option.id == "polling.rate"));
+
+    toy.unplug();
+    radio.online(2, true);
+    assert!(by_cable.show(&[Rgb::WHITE; 2], &soon()).unwrap_err().is_lost());
+    eventually("behind its receiver again", || {
+        family.found_lights().first().is_some_and(|found| found.parent.as_deref() == Some("receiver:D0NGLE"))
+    });
+}
+
+#[test]
+fn a_polling_rate_for_everybody() {
+    for (product, highest) in [(0x1BDC, "1000"), (0x2B1B, "8000")] {
+        let world = World::new();
+        let radio = Radio::plug(&world, product, &[], 0);
+        let family = family(&world, CALM);
+        let hub = radio.open(&family);
+        let options = hub.options();
+        assert_eq!((options.len(), &*options[0].id, &options[0].value), (1, "polling.rate", &choice("1000")));
+        hub.set_option("polling.rate", &choice(highest), &soon()).unwrap();
+        hub.set_option("polling.rate", &choice("500"), &soon()).unwrap();
+        hub.set_option("polling.rate", &choice("500"), &soon()).unwrap();
+        assert_eq!(radio.firmware().main().properties[&1], [3]);
+        assert_eq!(radio.firmware().main().kept_writes, if highest == "1000" { 1 } else { 2 });
+        for value in [choice("9000"), choice(""), switch(true)] {
+            assert_eq!(hub.set_option("polling.rate", &value, &soon()).unwrap_err().fault, Fault::NotAllowed);
+        }
+        hub.close();
+        // What the user has chosen comes back, without writing it once more.
+        let options: Options = [("polling.rate".into(), choice("500"))].into();
+        let writes = radio.firmware().main().kept_writes;
+        let hub = Family::<dyn MeterDevice>::open(&*family, "receiver:D0NGLE", &options, &soon()).unwrap().unwrap();
+        assert_eq!((hub.options()[0].value.clone(), radio.firmware().main().kept_writes), (choice("500"), writes));
+    }
+}
+
+/// A new receiver wants to know who talks to it, and so does everybody behind it, each time it wakes up.
+#[test]
+fn everybody_logs_in() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x2B1B, &[(1, "SABRE V3 PRO", "x"), (2, "VANGUARD 96 WIRELESS", "y")], 0b110);
+    let family = family(&world, QUICK);
+    let hub = radio.open(&family);
+    let logins = || {
+        let is_login = |report: &&Vec<u8>| report[4..6] == [0x1B, 1];
+        radio.main.reports().iter().filter(is_login).map(|report| (report[1], report[3])).collect::<Vec<_>>()
+    };
+    assert_eq!(logins(), [(0, 1)]);
+    // Everything else goes to the second session.
+    assert!(radio.main.reports().iter().skip(1).filter(|report| report[1] == 0).all(|report| report[2..4] == [1, 2]));
+    // Neither has an id that counts, so they go by their products.
+    let lights = family.lights("mouse:2B43");
+    assert_eq!(logins(), [(0, 1), (1, 1)]);
+    family.meter("keyboard:2B0F").read(&soon()).unwrap();
+    assert_eq!(logins(), [(0, 1), (1, 1), (2, 1)]);
+    lights.show(&[RED], &soon()).unwrap();
+    radio.online(0b100, true);
+    radio.online(0b110, true);
+    eventually("lit again", || {
+        hub.read(&soon()).unwrap();
+        lights.show(&[RED], &soon()).unwrap();
+        logins().len() == 4 && radio.mode(1) == 2
+    });
+    assert_eq!(logins()[3], (1, 1));
+}
+
+/// The receiver is pulled out after each single answer, or something is wrong with that answer.
+#[test]
+fn a_receiver_in_any_trouble() {
+    let troubles = [
+        Trouble::Unplug,
+        Trouble::Silent,
+        Trouble::Short(5),
+        Trouble::Double,
+        Trouble::Wrong { at: 3, byte: 7 },
+        Trouble::Wrong { at: 5, byte: 0xFF },
+    ];
+    let run = |product: u16, trouble: Trouble, after: usize| {
+        let world = World::new();
+        let is_new = product == 0x2B1B;
+        let names = if is_new { ["NIGHTSWORD V2 WIRELESS", "VANGUARD 99 AIR"] } else { ["DARKSTAR RGB WIRELESS", "K57 RGB WIRELESS"] };
+        let radio = Radio::plug(&world, product, &[(1, names[0], "MOUSE1"), (2, names[1], "BOARD2")], 0b110);
+        let family = family(&world, CALM);
+        (0..after).for_each(|_| radio.main.fault(Trouble::Pass));
+        radio.main.fault(trouble);
+        let result = (|| {
+            let hub = Family::<dyn MeterDevice>::open(&*family, "receiver:D0NGLE", &Options::new(), &soon())?
+                .ok_or_else(nocue_core::device::DeviceError::stopped)?;
+            let mut result = Ok(());
+            for found in family.found_meters().iter().filter(|found| found.parent.is_some()) {
+                let meter = Family::<dyn MeterDevice>::open(&*family, &found.id, &Options::new(), &soon());
+                result = result.and(meter.and_then(|meter| meter.map_or(Ok(vec![]), |meter| meter.read(&soon()))).map(|_| ()));
+            }
+            for found in family.found_lights() {
+                let lights = Family::<dyn LightingDevice>::open(&*family, &found.id, &Options::new(), &soon());
+                let lit = lights.and_then(|lights| lights.map_or(Ok(()), |lights| lights.show(&vec![RED; lights.led_count()], &soon())));
+                result = result.and(lit);
+            }
+            let read = hub.read(&soon()).map(|_| ());
+            hub.close();
+            result.and(read)
+        })();
+        eventually("closed", || radio.is_let_go());
+        if !matches!(trouble, Trouble::Unplug) {
+            assert_eq!([0, 1, 2].map(|number| radio.mode(number)), [1; 3], "{product:04X} {trouble:?} {after}: {result:?}");
+        }
+        result
+    };
+    thread::scope(|scope| {
+        for product in [0x1BDC, 0x2B1B] {
+            for trouble in troubles {
+                scope.spawn(move || (0..70).step_by(2).for_each(|after| _ = run(product, trouble, after)));
+            }
+        }
+    });
+}
+
+/// Without its second collection, everybody behind it still tells the battery, but nobody gets lights.
+#[test]
+fn a_deaf_receiver() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "MOUSE1")], 2);
+    radio.events.unplug();
+    let family = family(&world, QUICK);
+    let _hub = radio.open(&family);
+    assert_eq!(family.meter("mouse:MOUSE1").read(&soon()).unwrap().len(), 2);
+    let error = family.lights("mouse:MOUSE1").show(&[RED; 2], &soon()).unwrap_err();
+    assert!(error.message.contains("cannot hear"), "{error}");
+    assert_eq!([radio.mode(0), radio.mode(1)], [1, 1]);
+}
+
+/// Some may not say at once who is awake. Then everybody is asked.
+#[test]
+fn a_receiver_that_does_not_know_who_is_there() {
+    let world = World::new();
+    let children = [(1, "M75 WIRELESS", "MOUSE1"), (2, "HARPOON RGB WIRELESS", "MOUSE2")];
+    let radio = Radio::plug(&world, 0x1BA6, &children, 0b100);
+    radio.firmware().main().properties.remove(&0x36);
+    let family = family(&world, QUICK);
+    let hub = radio.open(&family);
+    assert_eq!(brief(&family.found_lights()), [("mouse:MOUSE2", "HARPOON RGB WIRELESS", Some("receiver:D0NGLE"))]);
+    radio.firmware().target(1).silent = false;
+    eventually("both", || {
+        hub.read(&soon()).unwrap();
+        family.found_lights().len() == 2
+    });
+}
+
+#[test]
+fn numbers_for_the_app() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "MOUSE1")], 2);
+    radio.firmware().target(1).properties.insert(0x0F, vec![0, 0]);
+    radio.firmware().target(1).properties.insert(0x10, vec![1]);
+    let family = family(&world, QUICK);
+    let _hub = radio.open(&family);
+    let meter = family.meter("mouse:MOUSE1");
+    let read = || meter.read(&soon()).unwrap().into_iter().map(|one| (one.name, one.value)).collect::<Vec<_>>();
+    // 0 means that it does not know.
+    assert_eq!(read(), [("Charging".to_owned(), 1.0)]);
+    radio.firmware().target(1).properties.insert(0x0F, 1001u16.to_le_bytes().to_vec());
+    radio.firmware().target(1).properties.insert(0x10, vec![9]);
+    eventually("nonsense is nothing", || read().is_empty());
+}
+
+/// The receiver does not know yet that the mouse sleeps, and the user sets something.
+#[test]
+fn a_setting_for_one_that_has_just_fallen_asleep() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "MOUSE1")], 2);
+    let family = family(&world, QUICK);
+    let hub = radio.open(&family);
+    let lights = family.lights("mouse:MOUSE1");
+    lights.show(&[RED; 2], &soon()).unwrap();
+    radio.firmware().target(1).silent = true;
+    lights.set_option("lift.height", &choice("high"), &soon()).unwrap();
+    lights.set_option("lift.height", &choice("medium"), &soon()).unwrap();
+    let height = || radio.firmware().target(1).properties[&6].clone();
+    assert_eq!(height(), [2]);
+    // It was only out of reach for a moment.
+    radio.firmware().target(1).silent = false;
+    eventually("set", || {
+        hub.read(&soon()).unwrap();
+        height() == [3]
+    });
+    assert_eq!(radio.firmware().target(1).kept_writes, 1);
+}
+
+/// iCUE pairs another mouse while noCUE is running.
+#[test]
+fn somebody_new() {
+    let world = World::new();
+    // Alone it has number 1, whatever the list says.
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "MOUSE1")], 2);
+    let family = family(&world, QUICK);
+    let hub = radio.open(&family);
+    let lights = family.lights("mouse:MOUSE1");
+    lights.show(&[RED; 2], &soon()).unwrap();
+    let both = [(1, "M75 WIRELESS", "MOUSE1"), (2, "HARPOON RGB WIRELESS", "MOUSE2")];
+    pair(&mut radio.firmware(), 0x1BDC, &both, 0b110);
+    eventually("both", || {
+        hub.read(&soon()).unwrap();
+        family.found_lights().len() == 2
+    });
+    // The first one has not noticed anything.
+    lights.show(&[Rgb::WHITE; 2], &soon()).unwrap();
+    assert_eq!(radio.mode(1), 2);
+
+    // A number that nobody knows, such as that of a headset, is looked up once and not again and again.
+    radio.firmware().main().properties.insert(0x36, vec![0b1110]);
+    let looks = || radio.main.reports().iter().filter(|report| report[..5] == [0, 8, 0x0D, 0, 0x24]).count();
+    let before = looks();
+    for _ in 0..20 {
+        hub.read(&soon()).unwrap();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(looks(), before + 1);
+
+    // Now another mouse has number 1.
+    let other = [(1, "IRONCLAW RGB WIRELESS", "MOUSE3"), (2, "HARPOON RGB WIRELESS", "MOUSE2"), (4, "K57 RGB WIRELESS", "BOARD4")];
+    pair(&mut radio.firmware(), 0x1BDC, &other, 0b10110);
+    eventually("the new ones", || {
+        hub.read(&soon()).unwrap();
+        family.found_meters().len() == 4
+    });
+    assert!(lights.show(&[RED; 2], &soon()).unwrap_err().is_lost());
+    assert_eq!(brief(&family.found_lights()).iter().map(|one| one.0).collect::<Vec<_>>(), ["mouse:MOUSE2", "mouse:MOUSE3"]);
+}

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// OpenLinkHub src/devices/{k55,k68rgb,k70rgbRF,k95platinum}/<model>.go setupPerformance,
+// setupKeyAssignment and triggerKeyAssignment, with key numbers from the corresponding hardware maps.
+// src/devices/{glaivergb,m65prorgb,ironclaw,nightswordrgb,scimitarrgb,...}/<model>.go
+// loadKeyAssignments, backendListener and writeKeyAssignmentData (GPL-3.0-or-later).
+use crate::{
+    layout::Map,
+    model::{Block, Format, Keyboard, Model, MouseKind},
+};
+use nocue_core::{
+    device::Place,
+    key::{KeyInfo, Press},
+};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Native,
+    Brightness(u8),
+    Lock,
+    Profile,
+    Cycle,
+    Up,
+    Down,
+    Sniper,
+    Side,
+}
+
+pub(crate) struct Binding {
+    pub bit: u8,
+    pub action: Action,
+}
+
+#[derive(Default)]
+pub(crate) struct Bindings {
+    pub info: Vec<KeyInfo>,
+    pub bindings: Vec<Binding>,
+    // (assignment address, default mode). Normal typing is never decoded from the reports.
+    table: Vec<(u8, u8)>,
+}
+
+impl Bindings {
+    pub fn new(model: Model, iso: bool, map: &Map) -> Self {
+        let mut list = Self::default();
+        if let Block::KeyboardControls(kb) = model.block {
+            list.keyboard(kb, iso, map);
+        }
+        if let Format::Mouse(kind) = model.format {
+            list.mouse(kind);
+        }
+        list
+    }
+
+    fn add(&mut self, bit: u8, id: &str, name: &str, action: Action, place: Option<Place>) {
+        self.bindings.push(Binding { bit, action });
+        self.info.push(KeyInfo { id: id.into(), name: name.into(), usual: None, is_dial: false, place });
+    }
+
+    fn keyboard(&mut self, kb: Keyboard, iso: bool, map: &Map) {
+        use Keyboard::*;
+        let place = |slot| {
+            let idx = map.slots.iter().position(|x| *x == slot)?;
+            map.zones.first()?.places.get(idx).copied()
+        };
+        let step = if matches!(kb, K55 | Platinum) { 20 } else { 33 };
+        self.add(71, "brightness", "Brightness key", Action::Brightness(step), place(137));
+        self.add(96, "lock", "Windows lock key", Action::Lock, place(8));
+        if kb == Platinum {
+            self.add(70, "profile", "Profile key", Action::Profile, place(125));
+        }
+        if matches!(kb, K55 | Platinum) {
+            for i in 0..6 {
+                self.add(120 + i, &format!("g{}", i + 1), &format!("G{}", i + 1), Action::Native, place(10 + 12 * i));
+            }
+        }
+        // OLH leaves media with the firmware. Assign them to the app only when explicitly requested.
+        for (bit, id, name, slot) in [
+            (97, "mute", "Mute key", 20),
+            (98, "stop", "Stop key", 32),
+            (99, "previous", "Previous track key", 44),
+            (100, "play", "Play key", 56),
+            (101, "next", "Next track key", 68),
+            (130, "volume.up", "Volume up", 130),
+            (131, "volume.down", "Volume down", 142),
+        ] {
+            self.add(bit, id, name, Action::Native, place(slot));
+            if bit >= 130
+                && matches!(kb, Rapid | Platinum)
+                && let Some(key) = self.info.last_mut()
+            {
+                key.is_dial = true;
+            }
+        }
+        // Keep every ordinary key on the device. K55 and RAPIDFIRE have only US maps in OLH.
+        for id in 0..=146 {
+            let skip = match id {
+                49 => !iso,
+                63 | 65 | 66 | 83 | 85 | 111 | 126..=129 | 133..=145 => true,
+                68 => kb == K55,
+                70 => kb != Platinum,
+                71 | 96 => kb == Rapid,
+                80 => iso,
+                81 => !iso,
+                120..=125 => !matches!(kb, K55 | Platinum),
+                132 | 146 => kb != K55,
+                _ => false,
+            };
+            if !skip {
+                self.table.push((id, if id == 71 { 0xc1 } else { 0xc0 }));
+            }
+        }
+    }
+
+    fn mouse(&mut self, kind: MouseKind) {
+        use MouseKind::*;
+        let side = matches!(kind, Scimitar | ScimitarElite);
+        self.table.extend(if kind == HarpoonPro { [(1, 0xc0), (3, 0xc0), (2, 0xc0)] } else { [(1, 0xc0), (2, 0xc0), (3, 0xc0)] });
+        if !side {
+            self.add(3, "back", "Back button", Action::Native, None);
+            self.add(4, "forward", "Forward button", Action::Native, None);
+        }
+        if side {
+            self.add(5, "profile", "Profile button", Action::Profile, None);
+            self.add(6, "dpi", "DPI button", Action::Cycle, None);
+            for i in 0..12 {
+                self.add(8 + i, &format!("side{}", i + 1), &format!("Side button {}", i + 1), Action::Side, None);
+                if let Some(key) = self.info.last_mut() {
+                    key.usual = Some(Press::Key(if i < 10 { 0x1e + i } else { 0x2d + i - 10 }));
+                }
+            }
+        } else if matches!(kind, Glaive | HarpoonPro | Ironclaw) {
+            self.add(5, "dpi", "DPI button", Action::Cycle, None);
+        } else {
+            self.add(5, "dpi.up", "DPI up", Action::Up, None);
+            self.add(6, "dpi.down", "DPI down", Action::Down, None);
+        }
+        if matches!(kind, M65Pro | M65Elite | Nightsword | DarkCore { .. }) {
+            self.add(7, "sniper", "Sniper button", Action::Sniper, None);
+        }
+        // The profile buttons are in the fourth byte of the bitmap, not next to DPI.
+        if matches!(kind, Ironclaw | DarkCore { .. }) {
+            self.add(24, "profile", "Profile button", Action::Profile, None);
+        } else if kind == Nightsword {
+            self.add(24, "profile.up", "Profile up", Action::Profile, None);
+            self.add(25, "profile.down", "Profile down", Action::Profile, None);
+        }
+        for b in &self.bindings {
+            let mode = if matches!(b.action, Action::Sniper | Action::Side) { 0x40 } else { 0xc0 };
+            self.table.push((b.bit + 1, mode));
+        }
+    }
+
+    pub fn needs_hands(&self) -> bool {
+        self.info.iter().any(|k| k.usual.is_some())
+    }
+
+    pub fn packets(&self, keyboard: bool, taken: &BTreeSet<String>) -> Vec<Vec<u8>> {
+        self.table
+            .chunks(30)
+            .map(|pairs| {
+                let mut bytes = vec![7, 0x40, pairs.len() as u8, 0];
+                for &(address, default) in pairs {
+                    let selected =
+                        self.bindings.iter().zip(&self.info).any(|(b, k)| b.bit + u8::from(!keyboard) == address && taken.contains(&k.id));
+                    bytes.extend([address, if selected { 0x40 } else { default }]);
+                }
+                bytes
+            })
+            .collect()
+    }
+
+    // Only retain bits from the extra-key allow list. Never record or compare a whole typing bitmap.
+    pub fn pressed(&self, report: &[u8]) -> u32 {
+        let mut mask = 0;
+        for (i, b) in self.bindings.iter().enumerate() {
+            if report.get(1 + usize::from(b.bit / 8)).is_some_and(|v| v & (1 << (b.bit % 8)) != 0) {
+                mask |= 1 << i;
+            }
+        }
+        mask
+    }
+}

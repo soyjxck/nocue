@@ -1,0 +1,16 @@
+[package]
+name = "nocue-nodes"
+description = "Corsair Lighting Node controllers and Commander Pro hubs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nocue-core.workspace = true
+nocue-custody.workspace = true
+nocue-hid.workspace = true
+
+[lints]
+workspace = true

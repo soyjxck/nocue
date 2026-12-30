@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use nocue_core::{
+    config::{CoolingProfile, MAX_PROFILES},
+    import::{IcueImage, IcueImport, default_icue_folder},
+    ipc::{Request, Response},
+};
+use nocue_window::{Choice, MainWindow, SettingsData};
+use slint::ComponentHandle;
+
+use crate::{
+    app::{App, Core, Cx},
+    desktop,
+    logic::{
+        advice::Notifications,
+        names, profiles,
+        session::{Link, Pace},
+        units,
+    },
+    parts::AppParts,
+    rows::{Rows, choice},
+    shell::{Body, ImportPlan, Question, Tick},
+    troubles,
+};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Default)]
+pub struct SettingsPage {
+    /// Asked once per window. Windows doesn't say when it changes.
+    starts_with_windows: Option<bool>,
+    test: Option<Test>,
+    is_importing: bool,
+    import: Option<Import>,
+    units: Rows<Choice>,
+}
+
+/// How far the test warning has come.
+#[derive(Clone, Copy, PartialEq)]
+enum Test {
+    Asked,
+    Out(Notifications),
+    CameBack,
+}
+
+/// An import on its way. The profiles go through the settings like any other change, and the pictures one by one beside that.
+struct Import {
+    ids: Vec<String>,
+    /// How many were added and how many weren't. `None` while that is still going on.
+    pictures: Option<(usize, usize)>,
+}
+
+impl SettingsPage {
+    pub fn choose_unit(&mut self, cx: &mut Cx<'_>, id: &str) {
+        let now = cx.now();
+        cx.core.session.change_general(Pace::Click, now, |general| general.fahrenheit = id == "f");
+    }
+
+    pub fn set_starts_with_windows(&mut self, cx: &mut Cx<'_>, on: bool) {
+        if !cx.core.desk.set_starts_with_windows(on) {
+            cx.shell.complain("Windows didn't allow that change. You can turn noCUE on or off in Task Manager, under Startup apps.");
+        }
+        self.starts_with_windows = Some(cx.core.desk.starts_with_windows());
+    }
+
+    // Warnings
+
+    pub fn test_warning(&mut self, cx: &mut Cx<'_>) {
+        if self.test != Some(Test::Asked) {
+            self.test = Some(Test::Asked);
+            cx.core.test_warning();
+        }
+    }
+
+    pub fn test_is_out(&mut self, outcome: Notifications) {
+        // Somebody may be quick with the mouse.
+        if self.test == Some(Test::Asked) {
+            self.test = Some(Test::Out(outcome));
+        }
+    }
+
+    /// The user clicked it. The window may be another one than the one it was asked for in.
+    pub fn test_came_back(&mut self) {
+        self.test = Some(Test::CameBack);
+    }
+
+    // iCUE
+
+    pub fn import(&mut self, cx: &mut Cx<'_>) {
+        if self.is_importing || !cx.core.session.can_change() {
+            return;
+        }
+        self.is_importing = true;
+        let importer = cx.core.parts.importer.clone();
+        cx.core.mail.run(
+            move || Ok(default_icue_folder().map(|folder| importer.read(&folder)).unwrap_or_default()),
+            |app, found| {
+                app.settings(|page, cx| match found {
+                    Ok(found) => page.ask_about(cx, found),
+                    Err(_) => {
+                        page.is_importing = false;
+                        cx.shell.complain("iCUE's settings couldn't be read. Close iCUE and try again.");
+                    }
+                });
+            },
+        );
+    }
+
+    fn ask_about(&mut self, cx: &mut Cx<'_>, found: IcueImport) {
+        if found.profiles.is_empty() && found.images.is_empty() {
+            self.is_importing = false;
+            let now = cx.now();
+            cx.shell.tell(found.notes.first().map_or("There was nothing to bring over from iCUE.", String::as_str), now);
+            return;
+        }
+        let plan = plan(found, cx.core.session.cooling().map_or(&[], |c| &c.profiles));
+        cx.shell.ask(Question {
+            title: "Bring these over from iCUE?".into(),
+            text: "Nothing changes in iCUE, and noCUE keeps using the profile it has now.".into(),
+            accept: "Import",
+            body: Body::Import(Box::new(plan)),
+            then: Box::new(|app: &mut App, body| {
+                if let Body::Import(plan) = body {
+                    app.settings(|page, cx| page.carry_out(cx, *plan));
+                }
+            }),
+        });
+    }
+
+    /// The user said no.
+    pub fn import_is_over(&mut self) {
+        self.is_importing = false;
+    }
+
+    fn carry_out(&mut self, cx: &mut Cx<'_>, plan: ImportPlan) {
+        fn ticked<T>(items: Vec<T>, ticks: &[Tick]) -> Vec<T> {
+            items.into_iter().zip(ticks).filter(|(_, tick)| tick.on).map(|(item, _)| item).collect()
+        }
+        let profiles = ticked(plan.found.profiles, &plan.profiles);
+        let pictures = ticked(plan.found.images, &plan.pictures);
+        let mut ids = Vec::new();
+        if !profiles.is_empty() {
+            let (now, catalog) = (cx.now(), cx.core.parts.profiles.clone());
+            cx.core.session.change_cooling(Pace::Click, now, |config| {
+                for profile in profiles {
+                    let (id, name) = (profiles::free_id(config), profiles::free_name(&*catalog, config, &profile.name));
+                    if config.profiles.len() < MAX_PROFILES {
+                        config.profiles.push(CoolingProfile { id: id.clone(), name, built_in: false, ..profile });
+                    }
+                    ids.push(id);
+                }
+            });
+        }
+        self.import = Some(Import { ids, pictures: pictures.is_empty().then_some((0, 0)) });
+        if !pictures.is_empty() {
+            let (parts, all) = (cx.core.parts.clone(), pictures.len());
+            cx.core.mail.run(
+                move || Ok(add_pictures(&parts, &pictures)),
+                move |app, result| {
+                    app.settings(|page, _| {
+                        if let Some(import) = &mut page.import {
+                            import.pictures = Some(result.unwrap_or((0, all)));
+                        }
+                    });
+                    app.screen(|page, _| page.forget_library());
+                },
+            );
+        }
+    }
+
+    /// Says how the import went once everything about it has been answered.
+    pub fn follow_import(&mut self, cx: &mut Cx<'_>) {
+        let Some((pictures, failed)) = self.import.as_ref().and_then(|i| i.pictures).filter(|_| cx.core.session.is_cooling_settled())
+        else {
+            return;
+        };
+        let ids = self.import.take().map(|i| i.ids).unwrap_or_default();
+        self.is_importing = false;
+        // Only counts what the service really stored.
+        let stored = cx.core.session.stored().map_or(0, |c| c.cooling.profiles.iter().filter(|p| ids.contains(&p.id)).count());
+        let missing = ids.len() - stored.min(ids.len());
+        let both = |profiles, pictures| {
+            let some = [(profiles, "profile"), (pictures, "picture")].into_iter().filter(|(count, _)| *count > 0);
+            some.map(|(count, what)| names::count(count, what)).collect::<Vec<_>>().join(" and ")
+        };
+        let (done, not_done) = (both(stored, pictures), both(missing, failed));
+        if !not_done.is_empty() {
+            let done = if done.is_empty() { "Nothing" } else { &done };
+            cx.shell.complain(format!("{done} brought over. {not_done} couldn't be added."));
+        } else if !done.is_empty() {
+            let place = match (stored > 0, pictures > 0) {
+                (true, true) => "profiles under Cooling and pictures under Screen",
+                (true, false) => "profiles under Cooling",
+                _ => "pictures under Screen",
+            };
+            let now = cx.now();
+            cx.shell.tell(format!("{done} brought over. You'll find {place}."), now);
+        }
+    }
+
+    // Help
+
+    pub fn copy_diagnostics(&mut self, cx: &mut Cx<'_>) {
+        let (service, desk) = (cx.core.parts.service.clone(), cx.core.desk.clone());
+        let link = cx.core.session.link();
+        cx.core.mail.run(
+            move || {
+                let service = match link {
+                    Link::Connected => match service.call(Request::Diagnostics, None) {
+                        Ok((Response::Text(text), _)) => text,
+                        Ok(_) => "The service gave no report.".into(),
+                        Err(reason) => reason,
+                    },
+                    _ => "The service isn't answering.".into(),
+                };
+                Ok(desk.copy(&report(&service, link, desk.notifications())))
+            },
+            |app, is_copied| {
+                app.settings(|_, cx| {
+                    let now = cx.now();
+                    if is_copied == Ok(true) {
+                        cx.shell.tell("Copied. Paste it into your bug report. It holds no serial numbers or names.", now);
+                    } else {
+                        cx.shell.complain("The clipboard is in use by another program. Please try again.");
+                    }
+                });
+            },
+        );
+    }
+
+    pub fn read_licence(&mut self, cx: &mut Cx<'_>) {
+        let desk = cx.core.desk.clone();
+        cx.core.mail.run(
+            move || Ok(desk.open_licence()),
+            |app, is_open| {
+                if is_open != Ok(true) {
+                    app.complain(
+                        "The licence couldn't be opened. It's the GNU General Public License, version 3, at gnu.org/licenses/gpl-3.0.",
+                    );
+                }
+            },
+        );
+    }
+
+    pub fn show(&mut self, core: &Core, window: &MainWindow) {
+        let data = window.global::<SettingsData>();
+        let session = &core.session;
+        let units = [choice("c", "°C", "Celsius"), choice("f", "°F", "Fahrenheit")];
+        data.set_units(self.units.choices(units, if session.fahrenheit() { "f" } else { "c" }));
+        data.set_starts_with_windows(*self.starts_with_windows.get_or_insert_with(|| core.desk.starts_with_windows()));
+        data.set_can_test(self.test != Some(Test::Asked));
+        data.set_test_result(
+            match self.test {
+                None => "",
+                Some(Test::Asked) => "Asking Windows…",
+                Some(Test::Out(outcome)) => outcome.about_test(),
+                Some(Test::CameBack) => "Your click led back here, so warnings reach you.",
+            }
+            .into(),
+        );
+        data.set_can_import(session.can_change() && !self.is_importing);
+        data.set_import_label(if self.is_importing { "Working…" } else { "Import from iCUE…" }.into());
+        data.set_version(
+            match session.info() {
+                Some(service) if service.version != VERSION => format!("Version {VERSION}, service {}", service.version),
+                _ => format!("Version {VERSION}"),
+            }
+            .into(),
+        );
+    }
+}
+
+/// Everything is ticked, except for profiles that are already here.
+fn plan(found: IcueImport, have: &[CoolingProfile]) -> ImportPlan {
+    let tick = |name: &str, detail: String, on| Tick { name: name.into(), detail, on };
+    let is_known = |name: &str| have.iter().any(|p| p.name.to_lowercase() == name.to_lowercase());
+    ImportPlan {
+        profiles: found
+            .profiles
+            .iter()
+            .map(|p| if is_known(&p.name) { tick(&p.name, "already here".into(), false) } else { tick(&p.name, String::new(), true) })
+            .collect(),
+        pictures: found.images.iter().map(|i| tick(&i.name, megabytes(i.bytes), true)).collect(),
+        found,
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{} MB", units::number((bytes as f64 / 1_048_576.0).max(0.1), 1))
+}
+
+/// How many were added and how many weren't. Takes a while, so not for the window's thread.
+fn add_pictures(parts: &AppParts, pictures: &[IcueImage]) -> (usize, usize) {
+    let add = |picture: &IcueImage| {
+        let file = std::fs::read(&picture.path).ok()?;
+        parts.service.call(Request::AddMedia { name: picture.name.clone() }, Some(file)).ok()
+    };
+    let added = pictures.iter().filter(|p| add(p).is_some()).count();
+    (added, pictures.len() - added)
+}
+
+fn report(service: &str, link: Link, notifications: Notifications) -> String {
+    let (service, build) = (service.trim_end(), desktop::windows_build());
+    let app = format!("App {VERSION}, link {link:?}\nWindows build {build}\nNotifications {}", notifications.brief());
+    format!("{service}\n\n{app}\n{}", troubles::report()).trim_end().to_string()
+}

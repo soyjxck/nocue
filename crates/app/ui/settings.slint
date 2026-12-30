@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { Theme, Density } from "theme.slint";
+import { ShellData, SettingsData } from "data.slint";
+import { Title, Button, Switch, Scroller } from "controls.slint";
+import { Pills } from "choices.slint";
+import { Section, Row } from "rows.slint";
+
+export component SettingsPage inherits Scroller {
+    content-height: body.preferred-height;
+    body := VerticalLayout {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: min(root.width, Theme.column);
+        height: self.preferred-height;
+        padding-top: Theme.edge;
+        padding-right: Theme.edge;
+        padding-bottom: Theme.edge;
+        spacing: Density.compact ? 8px : 12px;
+
+        HorizontalLayout {
+            padding-left: 4px;
+            Title {
+                text: "Settings";
+                height: Theme.pill;
+            }
+        }
+
+        Section {
+            title: "General";
+            Row {
+                is-first: true;
+                title: "Temperatures";
+                text: "Used in this app and on the pump screen.";
+                Pills {
+                    label: "Temperature unit";
+                    choices: SettingsData.units;
+                    enabled: ShellData.can-change;
+                    choose-id(id) => { SettingsData.choose-unit(id); }
+                }
+            }
+            Row {
+                title: "Start with Windows";
+                text: "Shows the icon by the clock when you sign in, so that noCUE can warn you. Your cooling runs either way.";
+                Switch {
+                    label: "Start with Windows";
+                    on: SettingsData.starts-with-windows;
+                    toggled(on) => { SettingsData.set-starts-with-windows(on); }
+                }
+            }
+            Row {
+                title: "Warnings";
+                text: "Windows shows a notification when the cooler has a problem and you aren't looking at this window.";
+                result: SettingsData.test-result;
+                Button {
+                    text: "Show a test";
+                    enabled: SettingsData.can-test;
+                    clicked => { SettingsData.test-warning(); }
+                }
+            }
+        }
+
+        Section {
+            title: "Coming from iCUE";
+            Row {
+                is-first: true;
+                title: "Bring over your own curves and pictures";
+                text: "You see what was found before anything is copied. iCUE itself isn't changed.";
+                Button {
+                    text: SettingsData.import-label;
+                    enabled: SettingsData.can-import;
+                    clicked => { SettingsData.import(); }
+                }
+            }
+        }
+
+        Section {
+            title: "Help and about";
+            Row {
+                is-first: true;
+                title: "Something not working?";
+                text: "Copies a short text for a bug report, without serial numbers or names.";
+                Button {
+                    text: "Copy diagnostics";
+                    clicked => { SettingsData.copy-diagnostics(); }
+                }
+            }
+            Row {
+                title: "Quit the app";
+                text: "The noCUE service keeps cooling your PC, but nothing warns you if the cooler has a problem.";
+                Button {
+                    text: "Quit noCUE";
+                    clicked => { SettingsData.quit(); }
+                }
+            }
+            Row {
+                title: "noCUE " + SettingsData.version;
+                text: "Free software under the GNU GPL, version 3 or later. Built on the protocol work of OpenLinkHub, OpenRGB and liquidctl. Not affiliated with Corsair.";
+                Button {
+                    text: "Read the licence";
+                    clicked => { SettingsData.read-licence(); }
+                }
+            }
+        }
+    }
+}

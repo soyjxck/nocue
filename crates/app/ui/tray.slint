@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The icon by the clock. It is all that remains while the window is closed.
+
+import { Choice } from "data.slint";
+
+export component Tray inherits SystemTrayIcon {
+    in property <image> picture;
+    in property <string> tip;
+    in property <[Choice]> profiles;
+    /// The profile in use. -1 when there are none to choose from.
+    in property <int> current: -1;
+    in property <[Choice]> scenes;
+    /// The one on top. -1 while everything is as usual.
+    in property <int> scene: -1;
+    callback open();
+    callback choose-profile(id: string);
+    /// Everything as usual, if the id is empty.
+    callback choose-scene(id: string);
+    callback quit();
+    icon: root.picture;
+    tooltip: root.tip;
+    clicked => { root.open(); }
+    Menu {
+        MenuItem {
+            title: "Open noCUE";
+            activated => { root.open(); }
+        }
+        MenuSeparator { }
+        if root.profiles.length == 0: MenuItem {
+            title: "The noCUE service isn't answering";
+            enabled: false;
+        }
+        for profile[i] in root.profiles: MenuItem {
+            title: profile.name;
+            checkable: true;
+            checked: i == root.current;
+            activated => { root.choose-profile(profile.id); }
+        }
+        MenuSeparator { }
+        if root.scenes.length > 0: Menu {
+            title: "Scenes";
+            MenuItem {
+                title: "As usual";
+                checkable: true;
+                checked: root.scene < 0;
+                activated => { root.choose-scene(""); }
+            }
+            for scene[i] in root.scenes: MenuItem {
+                title: scene.name;
+                checkable: true;
+                checked: i == root.scene;
+                activated => { root.choose-scene(scene.id); }
+            }
+        }
+        MenuItem {
+            title: "Quit (cooling keeps running)";
+            activated => { root.quit(); }
+        }
+    }
+}

@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Is everything all right? The hardware as it is now, the coolant with its limit and the last minutes, and the profile to change it all.
+
+import { Theme, Density, Icons } from "theme.slint";
+import { ShellData, HomeData, RadiatorData, SceneData, StageData, Mood, Temperature, Chip, DeviceLook } from "data.slint";
+import { Words, Soft, Label, Caption, Dock, Rule, Pill, IconCell, Pressable, Scroller } from "controls.slint";
+import { PillList } from "choices.slint";
+import { Plate, CalmLine, Standstill } from "messages.slint";
+import { HomeStage } from "stage.slint";
+import { DeviceSymbols } from "looks.slint";
+import { Trace } from "trace.slint";
+import { SceneSwitch } from "scenes.slint";
+import { RadiatorQuestion } from "radiator.slint";
+
+/// What the whole page is about.
+component Coolant inherits HorizontalLayout {
+    in property <Temperature> tile;
+    property <color> ink: root.tile.mood == Mood.critical ? Theme.hot : root.tile.mood == Mood.warning ? Theme.warm : Theme.ink;
+    spacing: Density.compact ? 18px : 28px;
+    accessible-role: groupbox;
+    accessible-label: root.tile.spoken;
+    VerticalLayout {
+        alignment: start;
+        horizontal-stretch: 0;
+        min-width: Density.wide ? 230px : Density.compact ? 120px : 160px;
+        Soft {
+            text: root.tile.name;
+            font-weight: 500;
+            height: 20px;
+            overflow: elide;
+            accessible-role: none;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            height: Theme.hero * 1.12;
+            Words {
+                text: root.tile.value;
+                font-size: Theme.hero;
+                font-weight: 500;
+                letter-spacing: Theme.hero * -0.045;
+                color: root.ink;
+                accessible-role: none;
+            }
+            VerticalLayout {
+                alignment: start;
+                padding-top: Theme.hero * 0.20;
+                Soft {
+                    text: root.tile.unit;
+                    font-size: Density.compact ? 16px : 20px;
+                    accessible-role: none;
+                }
+            }
+        }
+        Words {
+            text: root.tile.spare;
+            color: root.tile.mood == Mood.good ? Theme.soft : root.ink;
+            font-weight: root.tile.mood == Mood.good ? 400 : 650;
+            height: 20px;
+            accessible-role: none;
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        padding-top: 2px;
+        spacing: 5px;
+        Trace {
+            line: root.tile.line;
+            area: root.tile.area;
+            dot: root.tile.dot;
+            limit: root.tile.limit;
+            limit-text: root.tile.limit-text;
+            ink: root.ink;
+            vertical-stretch: 1;
+        }
+        if root.tile.has-line: HorizontalLayout {
+            vertical-stretch: 0;
+            Caption {
+                text: "5 minutes ago";
+                horizontal-stretch: 1;
+                accessible-role: none;
+            }
+            Caption {
+                text: "Now";
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+/// The processor or the graphics card.
+component Chipset inherits VerticalLayout {
+    in property <Temperature> tile;
+    spacing: Density.compact ? 6px : 12px;
+    accessible-role: groupbox;
+    accessible-label: root.tile.spoken;
+    HorizontalLayout {
+        alignment: start;
+        spacing: 10px;
+        vertical-stretch: 0;
+        height: Theme.figure * 1.2;
+        Words {
+            text: root.tile.value + (root.tile.unit == "" ? "" : "°");
+            font-size: Theme.figure;
+            font-weight: 500;
+            letter-spacing: -1px;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            Label {
+                text: root.tile.name;
+                accessible-role: none;
+            }
+            Caption {
+                text: root.tile.detail;
+                accessible-role: none;
+            }
+        }
+    }
+    Trace {
+        line: root.tile.line;
+        dot: root.tile.dot;
+        ink: Theme.soft;
+        heavy: 1.7px;
+        vertical-stretch: 1;
+        min-height: Density.compact ? 18px : 26px;
+    }
+}
+
+/// Another device, with the one thing worth knowing about it.
+component ChipPill inherits Pressable {
+    in property <Chip> chip;
+    height: 32px;
+    horizontal-stretch: 0;
+    label: root.chip.spoken;
+    clicked => { HomeData.open-device(root.chip.id); }
+    Pill {
+        hover: root.has-hover;
+        down: root.pressed;
+        floats: true;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 14px;
+            spacing: 8px;
+            IconCell {
+                icon: DeviceSymbols.of(root.chip.look);
+                ink: root.chip.needs-attention ? Theme.warm : Theme.soft;
+            }
+            Soft {
+                text: root.chip.name;
+                font-size: Theme.label-size;
+                accessible-role: none;
+            }
+            Label {
+                text: root.chip.value;
+                color: root.chip.needs-attention ? Theme.warm : Theme.ink;
+                font-weight: 650;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+export component HomePage inherits Scroller {
+    /// Nothing is known of any hardware, so there is only the message to show.
+    property <bool> is-bare: StageData.groups.length == 0;
+    property <bool> is-calm: HomeData.status.fix == "" && HomeData.status.or == "" && HomeData.status.mood != Mood.warning && HomeData.status.mood != Mood.critical;
+    property <bool> has-readings: HomeData.temperatures.length > 0;
+    property <bool> has-profiles: HomeData.profiles.items.length > 0;
+    content-height: body.min-height;
+    body := VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: max(self.min-height, root.height);
+        padding-top: Theme.edge;
+        padding-bottom: Theme.edge;
+        padding-right: Theme.edge;
+        spacing: Density.compact ? 8px : 12px;
+
+        // How it is, in words
+        if !root.is-bare && root.is-calm: HorizontalLayout {
+            vertical-stretch: 0;
+            min-height: Density.compact ? 26px : 36px;
+            CalmLine {
+                horizontal-stretch: 1;
+                card: HomeData.status;
+            }
+            if SceneData.has-any: SceneSwitch {
+                horizontal-stretch: 1;
+            }
+        }
+        if !root.is-bare && !root.is-calm: Plate {
+            vertical-stretch: 0;
+            card: HomeData.status;
+            large: true;
+            fix(other) => { HomeData.fix-status(other); }
+        }
+        for card[i] in HomeData.others: Plate {
+            vertical-stretch: 0;
+            card: card;
+            fix(other) => { HomeData.fix-other(i, other); }
+        }
+
+        // The hardware, or else why there is none
+        if root.is-bare: Standstill {
+            vertical-stretch: 1;
+            card: HomeData.status;
+            room: root.width;
+            fix(other) => { HomeData.fix-status(other); }
+        }
+        if !root.is-bare && RadiatorData.asks: RadiatorQuestion {
+            vertical-stretch: 1;
+            room: root.width;
+        }
+        if !root.is-bare && !RadiatorData.asks: Rectangle {
+            vertical-stretch: 1;
+            min-height: Density.compact ? 128px : 150px;
+            HomeStage { }
+        }
+        if HomeData.chips.length > 0: HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            spacing: 8px;
+            for chip in HomeData.chips: ChipPill {
+                chip: chip;
+            }
+        }
+
+        if root.has-readings || root.has-profiles: Dock {
+            vertical-stretch: 0;
+            min-height: !root.has-readings ? 0px : Density.wide ? 340px : Density.compact ? 236px : 288px;
+            preferred-height: root.has-readings && !Density.wide ? (root.height * 0.47).clamp(self.min-height, 420px) : self.min-height;
+            max-height: self.preferred-height;
+            HorizontalLayout {
+                padding-left: Theme.pad;
+                padding-right: Density.compact ? 10px : 16px;
+                spacing: Density.compact ? 10px : 16px;
+                // One beside the other where the window is wide enough
+                if root.has-readings && Density.wide: HorizontalLayout {
+                    horizontal-stretch: 1;
+                    padding-top: 26px;
+                    padding-bottom: 28px;
+                    padding-right: 14px;
+                    spacing: Theme.pad;
+                    Coolant {
+                        tile: HomeData.temperatures[0];
+                        horizontal-stretch: 9;
+                        preferred-width: 0px;
+                    }
+                    for i in [1, 2]: HorizontalLayout {
+                        horizontal-stretch: 4;
+                        preferred-width: 0px;
+                        spacing: Theme.pad;
+                        Rule {
+                            width: 1px;
+                        }
+                        if HomeData.temperatures.length > i: Chipset {
+                            horizontal-stretch: 1;
+                            tile: HomeData.temperatures[i];
+                        }
+                    }
+                }
+                if root.has-readings && !Density.wide: VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding-top: Density.compact ? 12px : 20px;
+                    padding-bottom: Density.compact ? 14px : 22px;
+                    padding-right: Density.compact ? 6px : 8px;
+                    spacing: Density.compact ? 10px : 16px;
+                    Coolant {
+                        tile: HomeData.temperatures[0];
+                        vertical-stretch: 1;
+                    }
+                    Rule {
+                        height: 1px;
+                        vertical-stretch: 0;
+                    }
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        min-height: Density.compact ? 62px : 96px;
+                        spacing: 24px;
+                        // The first one is the coolant.
+                        for i in [1, 2]: Rectangle {
+                            horizontal-stretch: 1;
+                            preferred-width: 100px;
+                            if HomeData.temperatures.length > i: Chipset {
+                                tile: HomeData.temperatures[i];
+                            }
+                        }
+                    }
+                }
+                if root.has-readings && root.has-profiles: VerticalLayout {
+                    padding-top: Theme.pad;
+                    padding-bottom: Theme.pad;
+                    Rule {
+                        width: 1px;
+                    }
+                }
+                if root.has-profiles: VerticalLayout {
+                    horizontal-stretch: root.has-readings ? 0 : 1;
+                    padding-top: Density.compact ? 10px : 20px;
+                    padding-bottom: self.padding-top;
+                    if HomeData.profile-of != "": HorizontalLayout {
+                        height: 24px;
+                        padding-left: Density.compact ? 16px : 20px;
+                        Caption {
+                            text: "Cooling in " + HomeData.profile-of;
+                            vertical-alignment: top;
+                            overflow: elide;
+                        }
+                    }
+                    PillList {
+                        width: !root.has-readings ? root.width - 2 * Theme.pad - 20px : Density.wide ? 370px : Density.compact ? 186px : 280px;
+                        min-height: root.has-readings ? 0px : min(5, HomeData.profiles.items.length) * 46px;
+                        label: "Cooling profile";
+                        choices: HomeData.profiles;
+                        enabled: ShellData.can-change;
+                        choose-id(id) => { HomeData.choose-profile(id); }
+                    }
+                }
+            }
+        }
+    }
+}

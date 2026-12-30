@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A temperature-to-speed curve that can be dragged, clicked and driven from the keyboard. It only draws and passes on what the
+// user does: which point that means, and what becomes of the curve, is decided in Rust.
+
+import { Theme, Density } from "theme.slint";
+import { CurveData, CurveKey, Spot, OtherCurve } from "data.slint";
+import { Words, Soft, Label, Caption, Focus, FocusRing, Sheet } from "controls.slint";
+
+/// A value on one of the axes: where the point is that is being talked about.
+component AxisFlag inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    width: max(44px, words.preferred-width + 18px);
+    height: 23px;
+    border-radius: root.height / 2;
+    background: root.strong ? Theme.chosen : Theme.dock;
+    border-width: root.strong ? 0px : 1.5px;
+    border-color: Theme.soft;
+    words := Label {
+        text: root.text;
+        color: root.strong ? Theme.on-chosen : Theme.ink;
+        font-weight: 700;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component CurveEditor inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    min-height: 176px;
+    accessible-role: list;
+    accessible-label: root.label;
+    accessible-description: CurveData.read-only ? "This curve is built in. Copy the profile to change it."
+        : "Arrow keys move a point, Shift makes bigger steps. Page Up and Page Down go to the next point. Insert adds a point and Delete removes it.";
+    accessible-delegate-focus: max(0, CurveData.selected);
+    accessible-enabled: root.enabled;
+    forward-focus: focus;
+
+    property <length> line-width: 3.2px;
+    // Nothing can be changed while the service is away, and the curve looks like it.
+    property <color> ink: root.enabled ? Theme.ink : Theme.off;
+    property <color> danger: root.enabled ? Theme.hot : Theme.off;
+    property <color> live: root.enabled ? Theme.good : Theme.off;
+    property <color> soft: root.enabled ? Theme.faint : Theme.off;
+    /// The point that is being talked about: the chosen one, the one under the mouse, or one that could be added.
+    property <bool> has-flags: CurveData.chosen.shown;
+
+    // The axes. Whole pixels keep the hairlines sharp.
+    for percent in plot.height < 170px ? [0, 50, 100] : [0, 25, 50, 75, 100]: Rectangle {
+        x: 0;
+        y: plot.y + plot.height * (1 - percent / 100);
+        width: plot.x + plot.width;
+        height: 1phx;
+        Rectangle {
+            x: plot.x;
+            width: plot.width;
+            background: Theme.rule;
+        }
+        // A flag takes the place of the number it lies on.
+        if !root.has-flags || abs(CurveData.chosen.y * 100 - percent) * plot.height / 100 > 17px: Caption {
+            x: 0;
+            width: plot.x - 12px;
+            height: 16px;
+            text: percent + "%";
+            color: root.soft;
+            horizontal-alignment: right;
+            accessible-role: none;
+        }
+    }
+    for tick in CurveData.ticks(plot.width, CurveData.axis-from, CurveData.axis-to): Rectangle {
+        x: plot.x + plot.width * tick.at - 0.5phx;
+        y: plot.y + plot.height;
+        width: 1phx;
+        height: 7px;
+        background: Theme.off;
+        if !root.has-flags || abs(CurveData.chosen.x - tick.at) * plot.width > 40px: Caption {
+            x: min(-self.width / 2, root.width - parent.x - self.width);
+            y: 11px;
+            text: tick.label;
+            color: root.soft;
+            accessible-role: none;
+        }
+    }
+
+    plot := Rectangle {
+        x: 54px;
+        y: 10px;
+        width: root.width - 54px - 12px;
+        height: root.height - 10px - 36px;
+        property <length> limit-x: self.width * min(1, CurveData.limit);
+        property <bool> has-limit: CurveData.limit < 1;
+
+        // Slower than this isn't allowed
+        if CurveData.least > 0: Rectangle {
+            y: parent.height * (1 - CurveData.least);
+            height: parent.height * CurveData.least;
+            background: Theme.contrast ? transparent : Theme.well.with-alpha(55%);
+        }
+        if plot.has-limit: Rectangle {
+            x: plot.limit-x;
+            width: parent.width - self.x;
+            border-top-right-radius: 12px;
+            background: Theme.contrast ? transparent : root.danger.with-alpha(11%);
+        }
+
+        // What the other parts do meanwhile
+        for other in CurveData.others: Rectangle {
+            x: 0;
+            width: plot.has-limit ? plot.limit-x : parent.width;
+            clip: true;
+            Path {
+                x: 0;
+                width: plot.width;
+                height: plot.height;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                fit: fill;
+                commands: other.line;
+                stroke: Theme.off;
+                stroke-width: 1.5px;
+                stroke-line-join: round;
+            }
+            Caption {
+                x: 9px;
+                y: parent.height * (1 - other.y) - (other.y > 0.93 ? -3px : 19px);
+                height: 16px;
+                text: other.name;
+                color: root.soft;
+                accessible-role: none;
+            }
+        }
+
+        // Past the limit everything runs at full speed anyway, so the curve ends there.
+        Rectangle {
+            x: 0;
+            y: -2px;
+            width: plot.limit-x;
+            height: parent.height + 4px;
+            clip: true;
+            if !Theme.contrast: Path {
+                x: 0;
+                y: 2px;
+                width: plot.width;
+                height: plot.height;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                fit: fill;
+                commands: CurveData.area;
+                fill: @linear-gradient(180deg, root.ink.with-alpha(18%) 0%, root.ink.with-alpha(1%) 100%);
+            }
+            Path {
+                x: 0;
+                y: 2px;
+                width: plot.width;
+                height: plot.height;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                fit: fill;
+                commands: CurveData.line;
+                stroke: root.ink;
+                stroke-width: root.line-width;
+                stroke-line-join: round;
+            }
+        }
+        if plot.has-limit: Rectangle {
+            x: plot.limit-x - 0.75px;
+            width: 1.5px;
+            background: root.danger;
+        }
+        limit-words := Label {
+            visible: plot.has-limit && plot.width - plot.limit-x > 84px;
+            x: plot.limit-x + 13px;
+            y: 11px;
+            width: plot.width - plot.limit-x - 16px;
+            text: CurveData.limit-text;
+            color: root.danger;
+            font-weight: 650;
+            wrap: word-wrap;
+            vertical-alignment: top;
+            accessible-role: none;
+        }
+
+        // The point that is being talked about, on both axes
+        if root.has-flags && !Theme.contrast: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fit: fill;
+            commands: "M0 \{(1 - CurveData.chosen.y) * 1000} L\{CurveData.chosen.x * 1000} \{(1 - CurveData.chosen.y) * 1000} L\{CurveData.chosen.x * 1000} 1000";
+            stroke: root.ink.with-alpha(50%);
+            stroke-width: 1.2px;
+            stroke-dash-array: [4px, 4px];
+        }
+
+        // Now
+        if CurveData.now.shown: Rectangle {
+            x: plot.width * CurveData.now.x - 1px;
+            y: plot.height * (1 - CurveData.now.y);
+            width: 2px;
+            height: plot.height * CurveData.now.y;
+            background: root.live;
+        }
+
+        for point[i] in CurveData.points: Rectangle {
+            x: plot.width * point.x - 16px;
+            y: plot.height * (1 - point.y) - 16px;
+            width: 32px;
+            height: 32px;
+            property <bool> is-selected: i == CurveData.selected && !CurveData.read-only;
+            property <bool> is-hot: i == CurveData.hot && !CurveData.read-only;
+            accessible-role: list-item;
+            accessible-label: point.spoken;
+            accessible-item-selectable: true;
+            accessible-item-selected: i == CurveData.selected;
+            accessible-item-index: i;
+            accessible-item-count: CurveData.points.length;
+            accessible-action-default => { CurveData.select(i); }
+            // Small on a built-in curve, which can only be looked at.
+            Rectangle {
+                width: CurveData.read-only ? 10px : parent.is-selected ? 25px : parent.is-hot ? 20px : 17px;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: parent.is-selected ? root.ink : Theme.dock;
+                border-width: CurveData.read-only ? 2.4px : parent.is-selected ? 4px : 3px;
+                border-color: parent.is-selected ? Theme.dock : root.ink;
+            }
+            if focus.is-shown && i == CurveData.selected: FocusRing {
+                x: 6px;
+                y: 6px;
+                width: 20px;
+                height: 20px;
+                radius: 10px;
+                distance: 4px;
+            }
+        }
+        if CurveData.now.shown: Rectangle {
+            x: plot.width * CurveData.now.x - 8px;
+            y: plot.height * (1 - CurveData.now.y) - 8px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: root.live;
+            border-width: 3px;
+            border-color: Theme.dock;
+        }
+        if CurveData.has-ghost && !CurveData.read-only: Rectangle {
+            x: plot.width * CurveData.ghost.x - 10px;
+            y: plot.height * (1 - CurveData.ghost.y) - 10px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: Theme.dock;
+            border-width: 1.5px;
+            border-color: root.ink;
+            Rectangle { width: 9px; height: 1.6px; background: root.ink; }
+            Rectangle { width: 1.6px; height: 9px; background: root.ink; }
+        }
+        // What it means. Above the points, so that no point ever covers the words.
+        if CurveData.least > 0: Caption {
+            x: 10px;
+            y: parent.height - self.height - 8px;
+            text: CurveData.least-text;
+            color: root.soft;
+            accessible-role: none;
+        }
+        now-words := Rectangle {
+            property <Spot> spot: CurveData.place(false, self.width, 0px, self.height, 0px, plot.width, plot.height, CurveData.revision);
+            visible: CurveData.now.shown;
+            x: self.spot.x;
+            y: self.spot.y;
+            width: now-text.preferred-width + 18px;
+            height: 24px;
+            border-radius: 12px;
+            background: Theme.dock;
+            now-text := Label {
+                text: CurveData.now.text;
+                color: root.live;
+                font-weight: 650;
+                horizontal-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+    if root.has-flags: AxisFlag {
+        x: plot.x - self.width - 5px;
+        y: plot.y + plot.height * (1 - CurveData.chosen.y) - self.height / 2;
+        text: CurveData.chosen-percent;
+        strong: CurveData.chosen.strong;
+    }
+    if root.has-flags: AxisFlag {
+        x: min(root.width - self.width, plot.x + plot.width * CurveData.chosen.x - self.width / 2);
+        y: plot.y + plot.height + 8px;
+        text: CurveData.chosen-degrees;
+        strong: CurveData.chosen.strong;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: CurveData.hot >= 0 ? pointer : CurveData.has-ghost && !CurveData.read-only ? crosshair : default;
+        property <Spot> spot: { x: self.mouse-x - plot.x, y: self.mouse-y - plot.y, width: plot.width, height: plot.height };
+        property <length> menu-x;
+        property <length> menu-y;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                CurveData.move(self.spot, self.pressed);
+            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                focus.take();
+                CurveData.press(self.spot);
+            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                if CurveData.right-press(self.spot) {
+                    focus.take();
+                    self.menu-x = self.mouse-x;
+                    self.menu-y = self.mouse-y;
+                    menu.show();
+                }
+            } else if event.kind != PointerEventKind.down && event.button == PointerEventButton.left {
+                CurveData.release();
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover && !self.pressed {
+                CurveData.leave();
+            }
+        }
+    }
+
+    focus := Focus {
+        enabled: root.enabled && CurveData.points.length > 0;
+        property <bool> shown: self.is-shown;
+        changed shown => {
+            CurveData.focus(self.shown);
+        }
+        function press(key: CurveKey, big: bool) -> EventResult {
+            self.by-keys = true;
+            CurveData.key(key, big);
+            accept
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt {
+                return reject;
+            }
+            let big = event.modifiers.shift;
+            if event.text == Key.LeftArrow { return self.press(CurveKey.left, big); }
+            if event.text == Key.RightArrow { return self.press(CurveKey.right, big); }
+            if event.text == Key.UpArrow { return self.press(CurveKey.up, big); }
+            if event.text == Key.DownArrow { return self.press(CurveKey.down, big); }
+            if event.text == Key.PageDown || event.text == "+" { return self.press(CurveKey.next, false); }
+            if event.text == Key.PageUp || event.text == "-" { return self.press(CurveKey.previous, false); }
+            if event.text == Key.Home { return self.press(CurveKey.first, false); }
+            if event.text == Key.End { return self.press(CurveKey.last, false); }
+            if event.text == Key.Insert || event.text == Key.Return { return self.press(CurveKey.add, false); }
+            if event.text == Key.Delete || event.text == Key.Backspace { return self.press(CurveKey.remove, false); }
+            reject
+        }
+    }
+
+    menu := PopupWindow {
+        x: touch.menu-x - Theme.reach;
+        y: touch.menu-y - Theme.reach;
+        width: 220px + 2 * Theme.reach;
+        height: Theme.row + 12px + 2 * Theme.reach;
+        close-policy: close-on-click-outside;
+        forward-focus: keys;
+        Sheet {
+            keys := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == " " {
+                        menu.close();
+                        CurveData.remove();
+                        return accept;
+                    }
+                    reject
+                }
+                remove := TouchArea {
+                    accessible-role: button;
+                    accessible-label: "Remove this point";
+                    accessible-action-default => { menu.close(); CurveData.remove(); }
+                    clicked => {
+                        menu.close();
+                        CurveData.remove();
+                    }
+                    Rectangle {
+                        border-radius: Theme.row / 2;
+                        background: remove.has-hover ? Theme.well-hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            Words {
+                                text: "Remove this point";
+                                horizontal-stretch: 1;
+                                accessible-role: none;
+                            }
+                            Caption {
+                                text: "Delete";
+                                accessible-role: none;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

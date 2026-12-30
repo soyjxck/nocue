@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// OpenLinkHub src/devices/virtuosorgbXTWU/virtuosorgbXTWU.go transfer, headsetdongle/headsetdongle.go
+// transferToDevice (GPL-3.0-or-later). Wired SE target verified in HeadsetControl USB test data.
+use crate::{
+    Handle, Headset, Role, Transport, gone, lock,
+    model::{MODELS, Model},
+};
+use nocue_bragi::{SharedDevice, SoftwareMode, Wire, Wrapping};
+use nocue_core::{
+    device::{DeviceError, DeviceIdentity, DeviceResult, Family, Found, LightingDevice, MeterDevice},
+    hid::{HidInfo, HidSystem},
+    limit::Limit,
+    option::Options,
+};
+use nocue_hid::{CORSAIR_MUTEX, SharedMutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+const CORSAIR: u16 = 0x1b1c;
+
+#[derive(Clone)]
+pub struct HeadsetFamily {
+    hid: Arc<dyn HidSystem>,
+    mutex: Arc<SharedMutex>,
+    connections: Arc<Mutex<HashMap<String, Weak<Headset>>>>,
+}
+
+pub struct ReceiverFamily(HeadsetFamily);
+
+struct Seen {
+    found: Found,
+    info: HidInfo,
+    model: Model,
+}
+
+fn key(info: &HidInfo) -> String {
+    info.serial
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| (1..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_graphic() && !matches!(c, b'/' | b'\\' | b'@')))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{:04X}", info.product_id))
+}
+
+impl HeadsetFamily {
+    pub fn new(hid: Arc<dyn HidSystem>) -> Self {
+        Self::with_mutex(hid, Arc::new(SharedMutex::new(CORSAIR_MUTEX)))
+    }
+    pub fn with_mutex(hid: Arc<dyn HidSystem>, mutex: Arc<SharedMutex>) -> Self {
+        Self { hid, mutex, connections: Arc::default() }
+    }
+    pub fn receivers(&self) -> ReceiverFamily {
+        ReceiverFamily(self.clone())
+    }
+
+    fn existing(&self, path: &str) -> Option<Arc<Headset>> {
+        lock(&self.connections).get(path).and_then(Weak::upgrade).filter(|dev| !dev.closed.load(Ordering::Acquire))
+    }
+
+    fn scan(&self, role: Role) -> DeviceResult<Vec<Seen>> {
+        let mut entries = BTreeMap::new();
+        for info in self.hid.enumerate(CORSAIR)? {
+            let Some(&model) = MODELS.iter().find(|m| m.usb == info.product_id) else { continue };
+            if info.vendor_id != CORSAIR || info.usage_page != model.page() || info.usage != 1 || info.interface != Some(model.interface) {
+                continue;
+            }
+            entries.insert(info.path.clone(), (info, model));
+        }
+        let mut found = vec![];
+        for (info, model) in entries.values() {
+            if role == Role::Receiver && !model.wireless() || role == Role::Lights && !model.lights() {
+                continue;
+            }
+            let mut key_text = key(info);
+            if entries.values().filter(|(d, _)| key(d) == key_text).count() > 1 {
+                let mut hash = DefaultHasher::new();
+                info.path.hash(&mut hash);
+                key_text.push_str(&format!("@{:016x}", hash.finish()));
+            }
+            let receiver = format!("headset-receiver:{key_text}");
+            let (id, name, parent) = if role == Role::Receiver {
+                (receiver, format!("{} receiver", model.name), None)
+            } else if model.wireless() {
+                if !self.existing(&info.path).is_some_and(|dev| dev.online()) {
+                    continue;
+                }
+                (format!("headset:{key_text}@{:04X}", model.radio), model.name.into(), Some(receiver))
+            } else {
+                (format!("headset:{key_text}"), model.name.into(), None)
+            };
+            found.push(Seen { found: Found { id, name, parent, is_tested: false }, model: *model, info: info.clone() });
+        }
+        Ok(found)
+    }
+
+    fn connect(&self, info: &HidInfo, model: Model, role: Role, limit: &Limit) -> DeviceResult<Arc<Headset>> {
+        let busy = || DeviceError::not_allowed("This headset receiver is already open.");
+        if let Some(dev) = self.existing(&info.path) {
+            return if role == Role::Receiver { Err(busy()) } else { Ok(dev) };
+        }
+        if model.wireless() && role != Role::Receiver {
+            return Err(gone());
+        }
+        let valid = if model.bragi() {
+            info.input_len == 64 && info.output_len == 64
+        } else {
+            (5..=64).contains(&info.input_len) && (if model.lights() { 20 } else { 2 }..=64).contains(&info.output_len)
+        };
+        if !valid {
+            return Err(DeviceError::bad_reply("Unexpected headset report size. Check the headset model."));
+        }
+        limit.check()?;
+        let hid = self.hid.open(info)?;
+        limit.check()?;
+        let transport = if model.bragi() {
+            // Cable on SE 0A3D answers on 09. The other USB drivers address themselves.
+            let target = u8::from(model.wireless() || model.usb == 0x0a3d);
+            let wire = Wire::new(hid, Wrapping::ReportId(target), self.mutex.clone())?;
+            Transport::Bragi(SharedDevice::new(wire, SoftwareMode::Normal))
+        } else {
+            Transport::Classic(hid)
+        };
+        let dev = Arc::new(Headset {
+            model,
+            transport,
+            stream: Mutex::default(),
+            lights_open: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            generation: AtomicU64::new(u64::from(!model.wireless())),
+        });
+        let mut map = lock(&self.connections);
+        map.retain(|_, w| w.strong_count() > 0);
+        if let Some(other) = map.get(&info.path).and_then(Weak::upgrade).filter(|d| !d.closed.load(Ordering::Acquire)) {
+            return if role == Role::Receiver { Err(busy()) } else { Ok(other) };
+        }
+        map.insert(info.path.clone(), Arc::downgrade(&dev));
+        Ok(dev)
+    }
+
+    fn open_role(&self, id: &str, role: Role, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<Handle>>> {
+        limit.check()?;
+        let Some(seen) = self.scan(role)?.into_iter().find(|s| s.found.id == id) else { return Ok(None) };
+        limit.check()?;
+        let dev = self.connect(&seen.info, seen.model, role, limit)?;
+        let generation = dev.generation.load(Ordering::Acquire);
+        if role != Role::Receiver && generation % 2 == 0 {
+            return Ok(None);
+        }
+        if role == Role::Lights && dev.lights_open.swap(true, Ordering::AcqRel) {
+            return Err(DeviceError::not_allowed("The headset lights are already in use."));
+        }
+        let handle = Arc::new(Handle {
+            identity: DeviceIdentity { id: seen.found.id, name: seen.found.name, firmware: None, is_tested: false },
+            role,
+            headset: Mutex::new(Some(dev.clone())),
+            generation,
+            zones: if role == Role::Lights { dev.model.zones() } else { vec![] },
+            options: Mutex::default(),
+        });
+        handle.configure(&dev, options, limit)?;
+        Ok(Some(handle))
+    }
+    fn list(&self, role: Role) -> DeviceResult<Vec<Found>> {
+        Ok(self.scan(role)?.into_iter().map(|s| s.found).collect())
+    }
+}
+impl Family<dyn LightingDevice> for HeadsetFamily {
+    fn products(&self) -> Vec<u16> {
+        MODELS.iter().filter(|m| m.lights()).map(|m| m.usb).collect()
+    }
+    fn name(&self) -> &str {
+        "Headset"
+    }
+    fn find(&self) -> DeviceResult<Vec<Found>> {
+        self.list(Role::Lights)
+    }
+    fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn LightingDevice>>> {
+        Ok(self.open_role(id, Role::Lights, options, limit)?.map(|d| d as Arc<dyn LightingDevice>))
+    }
+}
+impl Family<dyn MeterDevice> for HeadsetFamily {
+    fn products(&self) -> Vec<u16> {
+        MODELS.iter().map(|m| m.usb).collect()
+    }
+    fn name(&self) -> &str {
+        "Headset"
+    }
+    fn find(&self) -> DeviceResult<Vec<Found>> {
+        self.list(Role::Meter)
+    }
+    fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
+        Ok(self.open_role(id, Role::Meter, options, limit)?.map(|d| d as Arc<dyn MeterDevice>))
+    }
+}
+impl Family<dyn MeterDevice> for ReceiverFamily {
+    fn products(&self) -> Vec<u16> {
+        MODELS.iter().filter(|m| m.wireless()).map(|m| m.usb).collect()
+    }
+    fn name(&self) -> &str {
+        "Headset receiver"
+    }
+    fn find(&self) -> DeviceResult<Vec<Found>> {
+        self.0.list(Role::Receiver)
+    }
+    fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
+        Ok(self.0.open_role(id, Role::Receiver, options, limit)?.map(|d| d as Arc<dyn MeterDevice>))
+    }
+}
