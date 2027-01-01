@@ -387,6 +387,19 @@ fn a_psu_curve_can_be_restored_but_a_pending_boost_cannot() {
     assert!(restored.scenes.iter().all(|s| s.options.values().all(|opts| !opts.contains_key("psu.fanAction"))));
 }
 
+/// It holds the same texts as the keys file, and the serial numbers of the devices.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_user_can_read_a_backup() {
+    use std::os::unix::fs::PermissionsExt;
+    let (rig, _) = full();
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let path = saved(&rig);
+    assert_eq!(mode(&path), 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(mode(&saved(&rig)), 0o600, "an older one is replaced and not filled");
+}
+
 #[test]
 fn everything_comes_back_on_another_pc() {
     let (old, _) = full();

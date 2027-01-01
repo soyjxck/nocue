@@ -8,7 +8,7 @@ mod restore;
 
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::atomic::{AtomicU32, Ordering},
@@ -203,7 +203,7 @@ pub(crate) fn save(shared: &Shared, path: &Path, stop: &Stop, progress: &mut dyn
     let mut name = path.file_name().ok_or("Choose a name for the backup.")?.to_owned();
     name.push(format!(".{}-{}.tmp", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
     let new = path.with_file_name(name);
-    let file = OpenOptions::new().write(true).create_new(true).open(&new).map_err(|error| not_saved(&error))?;
+    let file = nocue_hands::create_private(&new).map_err(|error| not_saved(&error))?;
     let done = write(shared, file, &config, &pictures, stop, progress);
     let done = done.and_then(|saved| fs::rename(&new, path).map(|()| saved).map_err(|error| not_saved(&error)));
     if done.is_err() {

@@ -39,7 +39,7 @@ pub use job::*;
 pub use remap::TypingMap;
 pub use scan::scan_code;
 pub use shortcut::{describe_shortcut, parse_shortcut};
-pub use storage::MAX_FILE_BYTES;
+pub use storage::{MAX_FILE_BYTES, create_private};
 
 /// For the app to show once alongside the key settings.
 pub const MEDIA_NOTICE: &str =

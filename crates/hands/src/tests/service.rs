@@ -210,6 +210,18 @@ fn stable_camel_case_and_independent_records_round_trip() {
     assert_eq!(fs::read_dir(&rig.folder.0).unwrap().count(), 1);
 }
 
+/// The home folder of a Linux user is often open to everybody, and a key may type a password.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_user_can_read_what_the_keys_do() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    for text in ["secret", "another one"] {
+        rig.set("g1", Job::Text(text.into()));
+        assert_eq!(fs::metadata(rig.folder.file()).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
 #[test]
 fn one_bad_record_including_a_syntax_or_utf8_error_never_loses_the_good_ones() {
     for broken in [

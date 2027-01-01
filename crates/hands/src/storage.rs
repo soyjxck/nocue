@@ -143,6 +143,15 @@ fn encode(jobs: &Bindings) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A new file for what is nobody else's business, such as the texts that keys type. On Windows a user's folders are closed to
+/// others. On Linux they are often open to everybody who uses the PC.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.write(true).create_new(true).open(path)
+}
+
 pub fn write(folder: &Path, jobs: &Bindings) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let bytes = encode(jobs)?;
@@ -152,7 +161,7 @@ pub fn write(folder: &Path, jobs: &Bindings) -> io::Result<()> {
     for _ in 0..16 {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = folder.join(format!(".keys-{}-{id}.tmp", std::process::id()));
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut file = match create_private(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
