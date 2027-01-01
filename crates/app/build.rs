@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 fn main() {
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
     // What Explorer and Task Manager show, and what Windows needs to know before the program starts. The versions come from Cargo.
     println!("cargo:rerun-if-changed=assets/noCUE.ico");
     println!("cargo:rerun-if-changed=app.manifest");

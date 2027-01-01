@@ -9,9 +9,11 @@ mod composition;
 #[cfg(any(test, debug_assertions, feature = "demo"))]
 mod demo;
 #[allow(unsafe_code)]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod desktop;
 mod firmware;
 #[cfg(any(test, feature = "demo"))]
+#[cfg(windows)]
 mod headless;
 mod icons;
 mod integrations;
@@ -27,11 +29,15 @@ mod runtime;
 mod shell;
 mod stage;
 #[cfg(test)]
+#[cfg(windows)]
 mod tests;
 mod thermal_actions;
+#[cfg_attr(target_os = "linux", path = "linux_toasts.rs")]
 mod toasts;
+#[cfg(windows)]
 mod tray;
 mod troubles;
+#[cfg_attr(target_os = "linux", path = "linux_updates.rs")]
 mod updates;
 
 use std::{
@@ -41,7 +47,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use desktop::{News, Startup, WindowId};
+#[cfg(windows)]
+use desktop::News;
+use desktop::{Startup, WindowId};
 use logic::{
     advice::{self, Notifications},
     alarms::Order,
@@ -69,6 +77,7 @@ const SERVICE: &str = "noCUE";
 fn main() -> ExitCode {
     let options: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(any(test, feature = "demo"))]
+    #[cfg(windows)]
     if let [option, folder, rest @ ..] = options.as_slice()
         && option == "--render-demo"
     {
@@ -79,6 +88,10 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if cfg!(target_os = "linux") && options.iter().any(|o| o == TRAY_ONLY) {
+        eprintln!("No tray on Linux. Launch without --tray.");
+        return ExitCode::from(2);
     }
     let has_demo = cfg!(any(test, debug_assertions, feature = "demo"));
     // A mistyped option must not open a window that nobody asked for.
@@ -97,7 +110,9 @@ fn main() -> ExitCode {
 }
 
 fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
+    #[cfg(windows)]
     let name = if is_demo { "noCUE.App.Demo" } else { "noCUE.App" };
+    #[cfg(windows)]
     let Some(_claim) = desktop::claim(name) else {
         if !tray_only {
             desktop::show_first(name);
@@ -106,8 +121,10 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
     };
     now();
     troubles::watch();
+    #[cfg(windows)]
     desktop::introduce(toasts::APP_ID);
     logic::units::use_separators(desktop::separators());
+    #[cfg(windows)]
     desktop::allow_dark_menus();
     let event_loop = runner::EventLoop::new()?;
     let mail = mail::Mail::new(runner::mail_ready);
@@ -118,10 +135,11 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
     #[cfg(any(test, debug_assertions, feature = "demo"))]
     let looks = demo::looks().filter(|_| is_demo).unwrap_or(looks);
     let mut application = app::App::new(parts, desk, mail.clone(), clock, looks);
-    application.core.integrations.available = !is_demo;
-    application.core.firmware.enabled = !is_demo;
+    application.core.integrations.available = cfg!(windows) && !is_demo;
+    application.core.firmware.enabled = cfg!(windows) && !is_demo;
     // A debug build can substitute an unverified fake service using NOCUE_PIPE.
     application.core.thermal.enabled = !is_demo && !cfg!(any(debug_assertions, test)) && desktop::ordinary_user();
+    #[cfg(windows)]
     if !is_demo {
         updates::Updates::start(&mut application.core);
     }
@@ -130,21 +148,25 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
     let ui = runtime::Ui::new(application);
 
     // Without it, colours don't follow Windows and a second launch does nothing. No reason not to start.
-    let looks_again = runtime::Timer::default();
-    let link = std::rc::Rc::downgrade(&ui);
-    let _listener = desktop::Listener::new(name, move |news| {
-        let Some(ui) = link.upgrade() else { return };
-        match news {
-            News::ShowWindow => runner::post(runner::Event::Show),
-            // Windows says so many times for one change. Once it is quiet is early enough.
-            News::LooksChanged => looks_again.start(Duration::from_millis(80), move || ui.looks_changed()),
-            News::End => ui.end(),
-        }
-    });
+    #[cfg(windows)]
+    let _listener = {
+        let looks_again = runtime::Timer::default();
+        let link = std::rc::Rc::downgrade(&ui);
+        let _listener = desktop::Listener::new(name, move |news| {
+            let Some(ui) = link.upgrade() else { return };
+            match news {
+                News::ShowWindow => runner::post(runner::Event::Show),
+                // Windows says so many times for one change. Once it is quiet is early enough.
+                News::LooksChanged => looks_again.start(Duration::from_millis(80), move || ui.looks_changed()),
+                News::End => ui.end(),
+            }
+        });
 
-    if !is_demo {
-        desktop::come_back_after_updates(TRAY_ONLY);
-    }
+        if !is_demo {
+            desktop::come_back_after_updates(TRAY_ONLY);
+        }
+        _listener
+    };
     // An app that has closed its window still owes the device its media keys. The
     // worker receives releases and disconnects even while Windows is moving a window.
     let listener = user.as_ref().map(Arc::downgrade);

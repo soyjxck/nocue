@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A user can arm a single action for this run of the app. Never put the rule in settings,
 //! backups, scenes, or the service. Only reports from the verified subscription count.
+#[cfg_attr(target_os = "linux", path = "thermal_actions/unavailable.rs")]
 mod action;
 mod gate;
-#[cfg(test)]
+#[cfg(all(windows, test))]
 mod tests;
 
 use std::time::Duration;

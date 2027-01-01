@@ -181,6 +181,14 @@ pub fn connection(link: Link) -> Option<Message> {
         Link::Connected => return None,
         Link::Connecting => Message::new(Mood::Busy, "Connecting…", "Waiting for the noCUE service."),
         Link::Reconnecting => Message::new(Mood::Busy, "Reconnecting…", "The noCUE service is restarting. The pump and fans keep running."),
+        #[cfg(target_os = "linux")]
+        Link::Unreachable => Message::new(
+            Mood::Warning,
+            "The noCUE service is offline",
+            "Start nocue-service in this desktop session. noCUE will reconnect automatically.",
+        )
+        .about(SERVICE, Fix::None),
+        #[cfg(windows)]
         Link::Unreachable => Message::new(
             Mood::Warning,
             "The noCUE service isn't answering",
@@ -254,6 +262,16 @@ pub fn headline(situation: Situation<'_>) -> Message {
                         Mood::Notice,
                         "noCUE can't control your cooler yet",
                         format!("It has found {}, which runs by itself. noCUE can't warn you if something is wrong with it.", cooler.name),
+                    ),
+                    #[cfg(target_os = "linux")]
+                    None if coolant.is_none() && state.devices.is_empty() && state.strangers.is_empty() => {
+                        Message::new(Mood::Notice, "No cooler found", "No Corsair devices detected. Linux monitoring is read-only.")
+                    }
+                    #[cfg(target_os = "linux")]
+                    None if state.devices.iter().any(|d| d.id.starts_with("hwmon:")) => Message::new(
+                        Mood::Notice,
+                        "Read-only monitoring",
+                        "Open Sensors for Linux kernel readings. noCUE does not control cooling.",
                     ),
                     // Not everybody has one.
                     None if !hardware::has_cooler(state) && state.devices.iter().any(|d| d.connected) => Message::new(

@@ -25,7 +25,7 @@ use nocue_window::{
 use crate::{
     app::{App, LAST_WORDS},
     backdrop::{self, Light},
-    desktop::{self, WindowId, notification_icon::Tray},
+    desktop::{self, WindowId},
     icons,
     logic::{colors, colors::Hsv, curve_editor::Key, units},
     pages::{
@@ -33,10 +33,9 @@ use crate::{
         cooling::{Plan, Sizes, ticks},
         devices::DevicesPage,
     },
-    rows::{Rows, place},
+    rows::place,
     runner::{self, Event},
     shell::Body,
-    tray::{self, TrayView},
 };
 
 type Step = Box<dyn FnOnce(&mut App)>;
@@ -55,10 +54,18 @@ pub struct Ui {
     alarm_at: Cell<Option<Duration>>,
     /// Draws the next frame of a preview.
     frames: Timer,
+    #[cfg(windows)]
     tray: RefCell<Option<TrayIcon>>,
     failures: RefCell<VecDeque<Duration>>,
 }
 
+#[cfg(windows)]
+use crate::{
+    desktop::notification_icon::Tray,
+    rows::Rows,
+    tray::{self, TrayView},
+};
+#[cfg(windows)]
 struct TrayIcon {
     icon: Tray,
     profiles: Rows<nocue_window::Choice>,
@@ -113,6 +120,7 @@ impl Ui {
             alarm: Timer::default(),
             alarm_at: Cell::new(None),
             frames: Timer::default(),
+            #[cfg(windows)]
             tray: RefCell::new(None),
             failures: RefCell::default(),
         });
@@ -149,6 +157,7 @@ impl Ui {
             }
         }
         self.careful(&mut app, App::show);
+        #[cfg(windows)]
         self.show_tray(&app);
         if let Some(is_watched) = is_watched(&app) {
             app.is_watched = is_watched;
@@ -274,6 +283,7 @@ impl Ui {
 
     // The tray icon
 
+    #[cfg(windows)]
     pub fn add_tray_icon(self: &Rc<Self>) -> Result<(), String> {
         let icon = Tray::new()?;
         let link = self.link();
@@ -302,6 +312,7 @@ impl Ui {
         app.core.updates.on_exit()
     }
 
+    #[cfg(windows)]
     fn show_tray(&self, app: &App) {
         let mut tray = self.tray.borrow_mut();
         let Some(tray) = tray.as_mut() else { return };
@@ -325,6 +336,7 @@ impl Ui {
 
     /// Windows looks different now: other colours, another contrast, or another size of icons.
     pub fn looks_changed(self: &Rc<Self>) {
+        #[cfg(windows)]
         if let Some(tray) = self.tray.borrow_mut().as_mut() {
             tray.shown = None;
         }

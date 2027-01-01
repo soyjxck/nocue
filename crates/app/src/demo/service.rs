@@ -606,3 +606,36 @@ fn missing(kind: DeviceKind, family: &str) -> DeviceState {
     let problem = "Check the connection and close other control software.".to_string();
     DeviceState { connected: false, problem: Some(problem), ..found(kind, family, family, None, Vec::new()) }
 }
+
+#[cfg(test)]
+#[test]
+fn standard_demo_groups_sensors_screen_and_pump_fault() {
+    let demo = DemoService::on(Pc::Small, Case::Normal);
+    let config = demo.config();
+    assert_eq!(config.groups.len(), 2);
+    assert_eq!(config.groups[0].radiator_of.as_deref(), Some(COOLER));
+    assert_eq!(config.groups[1].radiator_of, None);
+    let state = demo.state();
+    assert_eq!(state.channels.len(), 7);
+    for group in &config.groups {
+        assert_eq!(group.fans.len(), 3);
+        for id in &group.fans {
+            assert!(
+                state
+                    .channels
+                    .iter()
+                    .any(|c| c.kind == ChannelKind::Fan && nocue_core::config::channel_key(&c.device_id, &c.key) == *id && c.rpm.is_some())
+            );
+        }
+    }
+    assert!(state.devices.iter().any(|d| d.kind == DeviceKind::Screen && d.connected));
+    assert!(state.devices.iter().any(|d| !d.zones.is_empty()));
+    for id in [ids::CPU_TEMPERATURE, ids::GPU_TEMPERATURE, ids::COOLANT] {
+        assert!(state.values.contains_key(id))
+    }
+    demo.turn_to(Case::PumpStopped);
+    demo.advance();
+    let state = demo.state();
+    assert_eq!(state.cooling, CoolingStatus::Critical);
+    assert!(state.alerts.iter().any(|a| a.code == "pump-stopped"));
+}

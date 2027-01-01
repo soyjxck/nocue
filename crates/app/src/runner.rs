@@ -19,9 +19,11 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use gpui::{
-    AppContext, Application, AsyncApp, Bounds, DisplayId, GraphicalEnvironment, QuitMode, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, WindowingRequest, point, px, size,
+    AppContext, Application, AsyncApp, DisplayId, GraphicalEnvironment, QuitMode, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions, WindowingRequest, px, size,
 };
+#[cfg(windows)]
+use gpui::{Bounds, point};
 use nocue_window::{MainWindow, Page, Root};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -39,6 +41,8 @@ pub enum Event {
     Follow(String),
     Heat,
     Hide,
+    #[cfg(target_os = "linux")]
+    Copy(String),
     Quit,
 }
 
@@ -81,9 +85,13 @@ pub struct EventLoop {
 impl EventLoop {
     pub fn new() -> Result<Self, String> {
         // Keep the Windows message loop and tray available without a D3D session or a vsync thread.
+        #[cfg(windows)]
         let platform = gpui_platform_windows::WindowsPlatform::new(false).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
         let application =
             Application::with_platform(Rc::new(platform)).with_quit_mode(QuitMode::Explicit).with_windowing(WindowingRequest::Headless);
+        #[cfg(target_os = "linux")]
+        let application = Application::with_platform(gpui_platform_linux::current_platform(false)).with_quit_mode(QuitMode::Explicit);
         let (send, events) = async_channel::unbounded();
         EVENTS.set(send).map_err(|_| "The window loop is already running.".to_owned())?;
         timer::set_executor(Some(application.foreground_executor()));
@@ -114,6 +122,7 @@ async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_o
             ui.act(move |app| app.go_to(page));
         }
     }
+    #[cfg(windows)]
     ui.add_tray_icon()?;
     while let Ok(event) = events.recv().await {
         match event {
@@ -146,6 +155,10 @@ async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_o
                 }
             }
             Event::Hide => native.hide(cx).await,
+            #[cfg(target_os = "linux")]
+            Event::Copy(text) => {
+                let _ = cx.try_read(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+            }
             Event::Quit => break,
         }
     }
@@ -160,13 +173,16 @@ struct Native {
 }
 
 impl Native {
-    fn options(&self) -> WindowOptions {
+    fn options(&self, _cx: &gpui::App) -> WindowOptions {
         let previous = self.last.filter(|(bounds, scale, _)| {
             let bounds = bounds.get_bounds();
             let x = (f32::from(bounds.center().x) * scale) as i32;
             let y = (f32::from(bounds.origin.y) * scale) as i32;
             desktop::is_on_a_screen(x, y.saturating_add(16))
         });
+        #[cfg(target_os = "linux")]
+        let bounds = Some(WindowBounds::centered(None, size(px(1000.), px(700.)), _cx));
+        #[cfg(windows)]
         let bounds = previous.map(|(bounds, _, _)| bounds).or_else(|| {
             // GPUI sizes the entire frame, including the Windows title bar and borders.
             let (width, height) = (1000., 700.);
@@ -216,7 +232,8 @@ impl Native {
         }
         let main = ui.make_window()?;
         let weak = Rc::downgrade(ui);
-        let opening = cx.open_window(self.options(), move |window, cx| {
+        let options = cx.try_read(|cx| self.options(cx)).map_err(|e| e.to_string())?;
+        let opening = cx.open_window(options, move |window, cx| {
             if let Ok(handle) = HasWindowHandle::window_handle(window)
                 && let RawWindowHandle::Win32(handle) = handle.as_raw()
             {
@@ -227,6 +244,9 @@ impl Native {
             sync_window(&main, window);
             window.on_window_should_close(cx, move |_, _| {
                 if let Some(ui) = weak.upgrade() {
+                    #[cfg(target_os = "linux")]
+                    ui.end();
+                    #[cfg(windows)]
                     ui.close_window();
                     // The deferred removal lets any in-flight update finish before GPUI frees the window.
                     false

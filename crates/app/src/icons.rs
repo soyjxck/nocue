@@ -3,7 +3,7 @@
 
 use nocue_window::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use crate::desktop::{WindowId, notification_icon};
+use crate::desktop::WindowId;
 
 static APP: &[u8] = include_bytes!("../assets/noCUE.ico");
 /// For a light taskbar and for a dark one, each without a warning and with one. The files are named after the colour of the mark in them.
@@ -18,7 +18,10 @@ pub fn app(size: u32) -> Image {
 
 /// Set both window icons each time the app opens a window, including from the tray.
 pub fn apply(window: WindowId) {
-    notification_icon::apply(window);
+    #[cfg(windows)]
+    crate::desktop::notification_icon::apply(window);
+    #[cfg(target_os = "linux")]
+    let _ = window;
 }
 
 /// Light on a dark taskbar and dark on a light one, with a mark when something is wrong.

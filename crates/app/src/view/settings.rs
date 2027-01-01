@@ -9,13 +9,20 @@ pub(super) fn page(w: &MainWindow) -> Node {
     let d = w.global::<SettingsData>();
     col(vec![
         super::title(w, "Settings"),
+        #[cfg(target_os = "linux")]
+        card("Linux", vec![note("Hardware monitoring is read-only. Cooling, lighting and screen changes are available in the simulator.")]),
         general(&d, w.global::<ShellData>().get_can_change()),
+        #[cfg(windows)]
         thermal(&d),
+        #[cfg(windows)]
         updates(&d),
+        #[cfg(windows)]
         connections(&d),
+        #[cfg(windows)]
         companions(&d),
         history(&d),
         backups(&d),
+        #[cfg(windows)]
         card(
             "Coming from iCUE",
             vec![row(vec![
@@ -50,12 +57,14 @@ fn general(d: &SettingsData, can_change: bool) -> Node {
         .collect();
     let mut items = vec![
         setting("Temperatures", "Used in this app and on the pump screen.", row(choices), true),
+        #[cfg(windows)]
         setting(
             "Start with Windows",
             "Show the icon by the clock when you sign in so noCUE can warn you. Cooling runs either way.",
             mini_switch("Start with Windows", d.get_starts_with_windows(), true, edit(d, SettingsData::invoke_set_starts_with_windows)),
             false,
         ),
+        #[cfg(windows)]
         setting(
             "Warnings",
             "Windows shows a notification if the cooler has a problem while this window is in the background.",
@@ -70,6 +79,7 @@ fn general(d: &SettingsData, can_change: bool) -> Node {
     card("General", items)
 }
 
+#[cfg(windows)]
 fn thermal(d: &SettingsData) -> Node {
     let editable = d.get_thermal_edit();
     let actions = if d.get_thermal_armed() {
@@ -97,6 +107,7 @@ fn thermal(d: &SettingsData) -> Node {
     )
 }
 
+#[cfg(windows)]
 fn updates(d: &SettingsData) -> Node {
     let enabled = d.get_can_update();
     let mut items = vec![
@@ -131,6 +142,7 @@ fn updates(d: &SettingsData) -> Node {
     card("Updates", items)
 }
 
+#[cfg(windows)]
 fn connections(d: &SettingsData) -> Node {
     let enabled = d.get_can_connect();
     card(
@@ -155,6 +167,7 @@ fn connections(d: &SettingsData) -> Node {
     )
 }
 
+#[cfg(windows)]
 fn companions(d: &SettingsData) -> Node {
     let enabled = d.get_can_connect();
     card(
@@ -214,6 +227,7 @@ fn help(d: &SettingsData) -> Node {
             ]),
             note("Paste the readings, choose one device and mark what worked. Save a report to share yourself."),
             row(vec![label("Quit the app"), button("Quit noCUE", true, action(d, SettingsData::invoke_quit))]),
+            #[cfg(windows)]
             note("The noCUE service keeps cooling your PC, but you won't receive warnings if the cooler has a problem."),
             row(vec![
                 label(format!("noCUE {}", d.get_version())),
