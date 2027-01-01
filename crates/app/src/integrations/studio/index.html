@@ -1,0 +1,113 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#10141b">
+  <title>Lighting studio · noCUE</title>
+  <link rel="icon" href="/icon.ico">
+  <link rel="stylesheet" href="/studio/style.css">
+  <script defer src="/studio/core.js"></script>
+  <script defer src="/studio/studio.js"></script>
+</head>
+<body>
+  <header>
+    <a href="/" class="brand" aria-label="Back to dashboard"><img alt="" src="/icon.ico" width="36" height="36">noCUE</a>
+    <h1>Lighting studio</h1>
+    <a href="/" class="back">Dashboard</a>
+    <button id="live" aria-describedby="message" disabled>Start live lighting</button>
+  </header>
+  <noscript>Enable JavaScript to edit lighting.</noscript>
+  <div id="notice" role="alert" hidden></div>
+  <main>
+    <div class="workspace">
+      <section aria-label="Preview">
+        <div class="row">
+          <strong id="state" role="status">Preview</strong>
+          <span id="summary">Connecting…</span>
+          <button id="pause" title="Freeze wave and pulse animation. Shared video and sound continue.">Pause motion</button>
+        </div>
+        <canvas width="960" height="540" id="stage" aria-label="Zone map" tabindex="0"
+          aria-describedby="directions">Use the zone controls below to arrange your lights.</canvas>
+        <p id="directions">Drag a number to place the zone. Focus the map and use the arrow keys to fine-tune its position.</p>
+        <div class="row source" id="source" hidden>
+          <div>
+            <h2 id="sourceTitle">Share a tab, window or display</h2>
+            <p id="sourceDetails"></p>
+          </div>
+          <button id="share">Choose source</button>
+        </div>
+      </section>
+      <section id="mapping">
+        <div class="row">
+          <h2>Zone map</h2>
+          <span id="brightness"></span>
+          <button id="refresh">Refresh zones</button>
+        </div>
+        <p id="empty">Checking for connected lights…</p>
+        <div id="zoneEditor" hidden>
+          <div class="row">
+            <select id="zone" aria-label="Lighting zone"></select>
+            <label class="tick"><input id="included" type="checkbox">Include in output</label>
+          </div>
+          <div class="pair">
+            <label>Shape
+              <select id="shape">
+                <option value="strip">Strip</option>
+                <option value="ring">Ring</option>
+                <option value="grid">Grid</option>
+              </select>
+            </label>
+            <label>Width<output for="size"></output><input id="size" type="range" min="2" max="85"></label>
+            <label>Horizontal<output for="x"></output><input id="x" type="range"></label>
+            <label>Vertical<output for="y"></output><input id="y" type="range"></label>
+            <label>Rotation<output for="rotation"></output><input id="rotation" type="range" max="360"></label>
+            <label class="tick"><input id="reverse" type="checkbox">Reverse LED order</label>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="sidebar">
+      <section>
+        <div class="row"><h2>Layers</h2><span id="count"></span></div>
+        <div class="row">
+          <select id="effect" aria-label="Layer to add"></select>
+          <button id="add">Add layer</button>
+        </div>
+        <p>The top layer appears in front. Switch layers off to compare.</p>
+        <div id="stack"></div>
+        <div class="actions">
+          <button id="raise">Move up</button>
+          <button id="lower">Move down</button>
+          <button id="remove">Remove</button>
+        </div>
+        <div id="inspector">
+          <label>Effect<select id="kind"></select></label>
+          <div class="pair" id="palette">
+            <label>Colour<input id="from" type="color"></label>
+            <label>End colour<input id="to" type="color"></label>
+          </div>
+          <label>Blend
+            <select id="blend">
+              <option value="normal">Normal</option>
+              <option value="add">Add</option>
+              <option value="screen">Screen</option>
+              <option value="multiply">Multiply</option>
+            </select>
+          </label>
+          <label>Opacity<output for="opacity"></output><input id="opacity" type="range"></label>
+          <label>Direction<output for="angle"></output><input id="angle" type="range" max="360"></label>
+          <label>Cycles per minute<output for="speed"></output><input id="speed" type="range" min="1" max="30"></label>
+        </div>
+      </section>
+      <section>
+        <h2>Output</h2>
+        <p id="message" role="status"></p>
+        <p id="storage">Edits stay in this browser. Live lighting uses your saved brightness. Use one studio tab and disconnect OpenRGB first.</p>
+        <p>Keep this page visible for smooth motion. When live lighting stops, noCUE restores the saved effects within about three seconds.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

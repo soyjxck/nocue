@@ -29,6 +29,7 @@ pub const QUICK: Pace = Pace {
     hands: Duration::from_millis(250),
     ping: Duration::from_millis(100),
     radio: Duration::from_millis(40),
+    roster: Duration::from_secs(60),
     battery: Duration::from_millis(40),
     repeat: Duration::from_millis(200),
     flash: Duration::from_millis(100),

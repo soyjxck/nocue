@@ -9,6 +9,7 @@ header,.tools,.brand,.value,.row {display:flex; align-items:center; gap:12px}
 header,.tools {flex-wrap:wrap}
 .brand {font-size:1.45rem; font-weight:650; letter-spacing:-.055em}
 time {margin-left:auto; font-size:1.2rem}
+header a {color:var(--mint); text-underline-offset:4px}
 #status {color:var(--mint); font-weight:550; margin-left:.45rem}
 #status[data-warning=true],aside {color:var(--amber)}
 aside {padding:14px 18px; margin-top:var(--gap); background:#32281e; border-radius:16px}

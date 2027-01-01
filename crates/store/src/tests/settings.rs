@@ -68,6 +68,23 @@ fn code(settings: &FileSettings) -> Option<String> {
 }
 
 #[test]
+fn checked_restore_does_not_write_a_stale_preview_or_touch_the_previous_copy() {
+    let place = Place::new();
+    let settings = load(&place);
+    let reviewed = Rules::default().to_json(&settings.current().config);
+    set(&settings, 50).unwrap();
+    let current = place.read("config.json");
+    let before = place.names();
+    let change = |config: &mut NoCueConfig| config.lighting.brightness = 90;
+    assert_eq!(settings.update_if_unchanged(reviewed.as_bytes(), &change).unwrap_err(), nocue_core::ipc::RESTORE_CONFLICT);
+    assert_eq!(place.read("config.json"), current);
+    assert_eq!(place.names(), before);
+    assert_eq!(brightness(&settings.current()), 50);
+    assert_eq!(brightness(&settings.update_if_unchanged(current.as_bytes(), &change).unwrap()), 90);
+    assert_eq!(place.read("config.bak"), current);
+}
+
+#[test]
 fn a_change_is_saved_and_what_it_replaced_is_kept() {
     let place = Place::new();
     let settings = load(&place);

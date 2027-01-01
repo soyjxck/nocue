@@ -463,6 +463,47 @@ pub fn idle_time() -> Duration {
 
 // Files and the clipboard. All of these can take a while, so never call them on the thread of the window.
 
+/// The shell asks before overwriting a file. Keep the names of private backups out of Recent Items.
+pub fn choose_backup(owner: Option<WindowId>, save: bool) -> Result<Option<PathBuf>, String> {
+    use windows::Win32::{
+        Foundation::ERROR_CANCELLED,
+        UI::Shell::{FOS_DONTADDTORECENT, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog, IFileDialog},
+    };
+    const FAILED: &str = "Windows could not open the backup file picker. Try again.";
+    // SAFETY: all COM objects live on this worker thread and drop before CoUninitialize.
+    // Windows owns the dialog. Its one allocated path is copied and freed once.
+    let result = unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+            return Err(FAILED.into());
+        }
+        let ask = || -> windows::core::Result<PathBuf> {
+            let class = if save { &FileSaveDialog } else { &FileOpenDialog };
+            let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
+            let mode = if save { FOS_OVERWRITEPROMPT } else { FOS_FILEMUSTEXIST };
+            dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT | mode)?;
+            dialog.SetTitle(if save { w!("Save a noCUE backup") } else { w!("Review a noCUE backup") })?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("noCUE backups"), pszSpec: w!("*.nocue") }])?;
+            dialog.SetDefaultExtension(w!("nocue"))?;
+            if save {
+                dialog.SetFileName(w!("noCUE backup.nocue"))?;
+            }
+            dialog.Show(owner.map(WindowId::handle))?;
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = PathBuf::from(OsString::from_wide(name.as_wide()));
+            CoTaskMemFree(Some(name.0.cast_const().cast()));
+            Ok(path)
+        };
+        let result = ask();
+        CoUninitialize();
+        result
+    };
+    match result {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+        Err(_) => Err(FAILED.into()),
+    }
+}
+
 /// Lets the user choose pictures. Empty when they changed their mind.
 pub fn choose_pictures(owner: Option<WindowId>) -> Vec<PathBuf> {
     // SAFETY: COM is set up for this thread only for as long as the dialog is used, and `ask_for_pictures` lets go of all

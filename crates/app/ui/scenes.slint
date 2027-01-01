@@ -2,8 +2,8 @@
 // Scenes: other lights, another pump screen and another cooling profile for a while. A click switches, and each has a page of its own.
 
 import { Theme, Density, Icons } from "theme.slint";
-import { ShellData, SceneData, SceneRow, CueRow, Page } from "data.slint";
-import { Words, Soft, Label, Heading, Title, IconCell, Middle, Pill, Rule, Input, Pressable, Button, IconButton, UndoButton, Dropdown, NumberField, Scroller, FocusRing, Tiles } from "controls.slint";
+import { ShellData, SceneData, SceneRow, CueRow, Page, OptionLook } from "data.slint";
+import { Words, Soft, Label, Heading, Title, IconCell, Middle, Pill, Rule, Input, Pressable, Button, IconButton, UndoButton, Dropdown, NumberField, Scroller, FocusRing, Tiles, Switch } from "controls.slint";
 import { Group, Option, Pills } from "choices.slint";
 import { Section, Row } from "rows.slint";
 
@@ -244,11 +244,53 @@ component CueLine inherits VerticalLayout {
         padding-top: 9px;
         padding-bottom: 9px;
         spacing: 9px;
-        Words {
+        if !root.cue.is-sensor: Words {
             text: root.cue.text;
             font-weight: 500;
             horizontal-stretch: root.cue.is-program ? 1 : 0;
             overflow: elide;
+        }
+        if root.cue.is-alert: Middle {
+            Dropdown {
+                width: 245px;
+                label: "Alert severity";
+                is-brief: true;
+                choices: {
+                    items: [{ id: "warning", name: "Warning or critical", detail: "" }, { id: "critical", name: "Critical only", detail: "" }],
+                    current: root.cue.critical ? 1 : 0
+                };
+                enabled: ShellData.can-change;
+                choose(id) => { SceneData.set-critical(root.index, id == "critical"); }
+            }
+        }
+        if root.cue.is-sensor: Middle {
+            Dropdown {
+                width: Density.compact ? 190px : 260px;
+                label: "Sensor";
+                choices: { items: SceneData.sensors, current: root.cue.sensor };
+                enabled: ShellData.can-change;
+                choose(id) => { SceneData.choose-sensor(root.index, id); }
+            }
+        }
+        if root.cue.is-sensor: Middle {
+            Dropdown {
+                width: 136px;
+                label: "Compare reading";
+                is-brief: true;
+                choices: {
+                    items: [{ id: "above", name: "At least", detail: "" }, { id: "below", name: "At most", detail: "" }],
+                    current: root.cue.above ? 0 : 1
+                };
+                enabled: ShellData.can-change;
+                choose(id) => { SceneData.set-above(root.index, id == "above"); }
+            }
+        }
+        if root.cue.is-sensor: NumberField {
+            width: 140px;
+            label: "Trigger value";
+            number: root.cue.threshold;
+            enabled: ShellData.can-change;
+            changed-to(value) => { SceneData.set-threshold(root.index, value, false); }
         }
         if root.cue.is-daily: Soft {
             text: "from";
@@ -295,6 +337,47 @@ component CueLine inherits VerticalLayout {
                 enabled: ShellData.can-change;
                 clicked => { SceneData.remove-cue(root.index); }
             }
+        }
+    }
+    if root.cue.is-daily: HorizontalLayout {
+        padding-bottom: 10px;
+        spacing: Theme.gap;
+        alignment: start;
+        for day in [{name: "Mon", bit: 2}, {name: "Tue", bit: 4}, {name: "Wed", bit: 8}, {name: "Thu", bit: 16},
+                    {name: "Fri", bit: 32}, {name: "Sat", bit: 64}, {name: "Sun", bit: 1}]: Button {
+            text: day.name;
+            primary: mod((root.cue.days / day.bit).floor(), 2) == 1;
+            accessible-role: checkbox;
+            accessible-checkable: true;
+            accessible-checked: self.primary;
+            enabled: ShellData.can-change && root.cue.days != day.bit;
+            clicked => { SceneData.toggle-day(root.index, day.bit); }
+        }
+    }
+    if root.cue.is-daily && root.cue.from.value > root.cue.until.value: Soft {
+        text: "Starts on the selected days and ends the next morning.";
+        wrap: word-wrap;
+    }
+    if root.cue.is-sensor: HorizontalLayout {
+        padding-bottom: 9px;
+        spacing: Theme.gap;
+        Soft {
+            horizontal-stretch: 0;
+            text: "Reset margin";
+        }
+        NumberField {
+            width: 132px;
+            label: "Reset margin";
+            number: root.cue.margin;
+            enabled: ShellData.can-change;
+            changed-to(value) => { SceneData.set-threshold(root.index, value, true); }
+        }
+        Soft {
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+            text: (root.cue.above ? "Stops below " : "Stops above ")
+                + (root.cue.threshold.value + (root.cue.above ? -root.cue.margin.value : root.cue.margin.value))
+                + " " + root.cue.threshold.unit + " or if the reading is lost.";
         }
     }
 }
@@ -427,24 +510,83 @@ component ScenePage inherits VerticalLayout {
             page: Page.screen;
             has-own: SceneData.has-screen;
         }
-        if SceneData.options != "": Row {
+        if SceneData.options != "" || SceneData.available-options.items.length > 1: Row {
             title: "Devices";
-            text: SceneData.options;
-            Button {
-                text: "Same as usual";
-                quiet: true;
-                enabled: ShellData.can-change;
-                clicked => { SceneData.forget-options(); }
+            text: SceneData.options == "" ? "These settings last until the scene ends." : SceneData.options;
+            HorizontalLayout {
+                spacing: 8px;
+                if SceneData.available-options.items.length > 1: Dropdown {
+                    width: Density.compact ? 190px : 230px;
+                    label: "Add a device setting";
+                    choices: SceneData.available-options;
+                    enabled: ShellData.can-change;
+                    choose(id) => { SceneData.add-option(id); }
+                }
+                if SceneData.options != "": Button {
+                    text: "Same as usual";
+                    quiet: true;
+                    enabled: ShellData.can-change;
+                    clicked => { SceneData.forget-options(); }
+                }
+            }
+        }
+        for setting in SceneData.settings: Row {
+            title: setting.name;
+            text: setting.group;
+            result: setting.note;
+            HorizontalLayout {
+                spacing: 10px;
+                if setting.note == "" && setting.look == OptionLook.toggle: Switch {
+                    label: setting.name;
+                    on: setting.on;
+                    enabled: ShellData.can-change;
+                    toggled(on) => { SceneData.option-switch(setting.id, on); }
+                }
+                if setting.note == "" && setting.look == OptionLook.number: NumberField {
+                    width: 132px;
+                    label: setting.name;
+                    number: setting.number;
+                    enabled: ShellData.can-change;
+                    changed-to(value) => { SceneData.option-number(setting.id, value); }
+                }
+                if setting.note == "" && setting.look == OptionLook.list: Dropdown {
+                    width: Density.compact ? 170px : 210px;
+                    choices: setting.choices;
+                    label: setting.name;
+                    enabled: ShellData.can-change;
+                    choose(id) => { SceneData.option-choice(setting.id, id); }
+                }
+                IconButton {
+                    icon: Icons.cross;
+                    icon-size: 14px;
+                    quiet: true;
+                    label: "Remove " + setting.name;
+                    enabled: ShellData.can-change;
+                    clicked => { SceneData.remove-option(setting.id); }
+                }
             }
         }
     }
 
     Section {
         title: "What brings it up";
+        if SceneData.cues.length > 1: Row {
+            is-first: true;
+            title: "Activate when";
+            Pills {
+                label: "Match conditions";
+                choices: {
+                    items: [{ id: "any", name: "Any match", detail: "" }, { id: "all", name: "All match", detail: "" }],
+                    current: SceneData.require-all ? 1 : 0
+                };
+                enabled: ShellData.can-change;
+                choose-id(id) => { SceneData.require-matches(id == "all"); }
+            }
+        }
         for cue[i] in SceneData.cues: CueLine {
             cue: cue;
             index: i;
-            is-first: i == 0;
+            is-first: SceneData.cues.length == 1;
         }
         if SceneData.cues.length == 0: Soft {
             text: "Nothing yet, so it is only on when you choose it.";
@@ -480,6 +622,16 @@ component ScenePage inherits VerticalLayout {
                 text: "Monitors off";
                 enabled: ShellData.can-change && SceneData.can-add;
                 clicked => { SceneData.add-dark(); }
+            }
+            Button {
+                text: "Sensor reading";
+                enabled: ShellData.can-change && SceneData.can-add && SceneData.sensors.length > 0;
+                clicked => { SceneData.add-sensor(); }
+            }
+            Button {
+                text: "Alert";
+                enabled: ShellData.can-change && SceneData.can-add;
+                clicked => { SceneData.add-alert(); }
             }
         }
     }

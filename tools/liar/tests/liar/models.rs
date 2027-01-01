@@ -93,6 +93,11 @@ pub fn catalogue() -> Vec<Model> {
 }
 
 impl Model {
+    /// These six use an ordinary input report. The DARK CORE SE uses features.
+    pub fn legacy_battery_report(self) -> bool {
+        self.kind == Kind::Legacy && matches!(self.pid, 0x1b35 | 0x1b64 | 0x1b45 | 0x1b50 | 0x1b8c | 0x1b8f)
+    }
+
     pub fn sabre_v2(self) -> bool {
         self.kind == Kind::Peripheral && matches!(self.pid, 0x2b28 | 0x2b29 | 0x2b25 | 0x2b2a | 0x2b34 | 0x2b35)
     }

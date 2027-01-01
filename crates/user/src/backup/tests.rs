@@ -139,6 +139,163 @@ fn named(rig: &Rig) -> String {
 }
 
 #[test]
+fn migration_will_not_import_a_curve_or_unrelated_pictures() {
+    let (source, _) = full();
+    let mut backup = open(&saved(&source));
+    backup.contents.program = "noCUE iCUE migration".into();
+    let target = other();
+    let apply = |reviewed: &NoCueConfig| {
+        restore::checked(&target.shared, &backup, backup.review_parts(false), Some((reviewed, None)), &Stop::new(), &mut no_progress())
+    };
+    let (mut before, library, keys) = everything(&target);
+    assert!(apply(&before).unwrap_err().contains("fresh backup"));
+    assert!(everything(&target) == (before.clone(), library.clone(), keys.clone()));
+
+    // There is a profile with that name now, but its settings belong to the destination.
+    before.cooling.profiles.push(profile("game", 58));
+    target.service.set(before);
+    let before = target.service.config();
+    assert_eq!(apply(&before).unwrap().pictures, 1);
+    let (mut after, media, jobs) = everything(&target);
+    let id = after.scenes[0].screen.as_ref().unwrap().media_id.as_ref().unwrap();
+    assert!(media.len() == library.len() + 1 && media.iter().any(|(item, data)| item == id && *data == picture(2, 70_000)));
+    assert!(jobs == keys);
+    after.scenes.clone_from(&before.scenes);
+    assert_eq!(after, before);
+}
+
+#[test]
+#[ignore = "requires Python 3.10+"]
+fn python_migration_restores_an_inactive_scene_and_its_assignments() {
+    use nocue_core::{color::Rgb, config::EffectKind};
+    use nocue_hands::{Play, Step};
+    use std::process::Command;
+
+    let rig = other();
+    let base = saved(&rig);
+    let original = fs::read(&base).unwrap();
+    let destination = rig.folder.0.join("new.nocue");
+    let tool = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../integrations/migration");
+    let run = |approval: Option<&str>| {
+        let mut command = Command::new("python");
+        command.current_dir(&tool).args(["-B", "migrate.py", "fixtures/desk.cueprofile", "--base"]).arg(&base).args([
+            "--light",
+            "L1=board/keys",
+            "--key",
+            "K1=board/g1",
+        ]);
+        if let Some(code) = approval {
+            command.args(["--approve", code, "--output"]).arg(&destination);
+        }
+        let result = command.output().expect("Python 3.10+ must be on PATH");
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let review = run(None);
+    assert!(!destination.exists());
+    assert_eq!(review["new_scene"]["selected"], false);
+    assert_eq!(review["new_scene"]["name"], "Blue desk");
+    let id = review["new_scene"]["id"].as_str().unwrap();
+    let report = run(Some(review["review_code"].as_str().unwrap()));
+    assert_eq!(report["new_scene"], review["new_scene"]);
+    assert!(fs::read(&base).unwrap() == original);
+
+    let migrated = open(&destination);
+    assert!(migrated.is_migration() && migrated.has_keys());
+    assert!(migrated.contents().problems.is_empty());
+    assert_eq!(migrated.review_parts(false), Parts { scenes: true, ..NONE });
+    let parts = migrated.review_parts(true);
+    assert_eq!(parts, Parts { scenes: true, keys: true, ..NONE });
+    // The live machine has changed since export, even the scene selected by hand.
+    let target = other();
+    let mut config = target.service.config();
+    config.general.fahrenheit = true;
+    config.lighting.brightness = 28;
+    config.scene = Chosen { id: Some("sleep".into()), at: 17 };
+    target.service.set(config);
+    let (before, pictures, assignments) = everything(&target);
+    let result = restore::checked(&target.shared, &migrated, parts, Some((&before, Some(&assignments))), &Stop::new(), &mut no_progress());
+    assert_eq!(result.unwrap(), Restored::default());
+    let (mut after, library, keys) = everything(&target);
+    assert_eq!(library, pictures);
+    let added = after.scenes.pop().unwrap();
+    assert_eq!(after, before);
+    assert_eq!(added.id, id);
+    assert_eq!(added.name, "Blue desk");
+    assert!(added.cues.is_empty() && added.profile_id.is_none());
+    let lighting = added.lighting.unwrap();
+    let effect = &lighting.zone_overrides["board/keys"];
+    assert_eq!(effect.kind, EffectKind::Static);
+    assert_eq!(effect.colors, [Rgb::new(0, 128, 255)]);
+    assert!(keys.usual == assignments.usual && keys.scenes["sleep"] == assignments.scenes["sleep"]);
+    assert!(!keys.effective(&["sleep".into()]).0.contains_key("board"));
+    let expected = Job::Macro { play: Play::Once, steps: vec![Step::Down(Press::Key(104)), Step::Pause(45), Step::Up(Press::Key(104))] };
+    assert!(keys.effective(&[id.into()]).0["board"]["g1"] == expected);
+}
+
+#[test]
+fn a_conflict_during_restore_keeps_the_newer_settings_and_restores_only_our_edits() {
+    let (source, _) = full();
+    let backup = open(&saved(&source));
+    let target = other();
+    let (reviewed, library, assignments) = everything(&target);
+    let mut newer = reviewed.clone();
+    newer.general.fahrenheit = !newer.general.fahrenheit;
+    let mut changed = false;
+    let result =
+        restore::checked(&target.shared, &backup, Parts::ALL, Some((&reviewed, Some(&assignments))), &Stop::new(), &mut |done, _| {
+            if done == 1 {
+                target.service.set(newer.clone());
+                changed = true;
+            }
+        });
+    assert!(changed);
+    assert_eq!(result.unwrap_err(), nocue_core::ipc::RESTORE_CONFLICT);
+    assert!(everything(&target) == (newer, library, assignments));
+}
+
+#[test]
+fn a_refused_device_only_change_cannot_look_like_a_lost_reply() {
+    let target = Rig::new();
+    let source = Rig::new();
+    let mut config = source.service.config();
+    config.devices.entry("hub".into()).or_default().name = Some("Case fans".into());
+    source.service.set(config);
+    *lock(&source.keys.jobs) = Arc::new(keys(&[("", "g4", Job::Nothing)]));
+    let backup = open(&saved(&source));
+    let before = everything(&target);
+    target.service.refuse(|request| matches!(request, Request::RestoreIfUnchanged(_)).then_some("No space left."));
+    let result =
+        restore::checked(&target.shared, &backup, Parts::ALL, Some((&before.0, Some(&before.2))), &Stop::new(), &mut no_progress());
+    assert_eq!(result.unwrap_err(), "No space left.");
+    assert!(everything(&target) == before);
+}
+
+#[test]
+fn a_newer_key_assignment_survives_a_refused_restore_and_rollback() {
+    let (source, _) = full();
+    let backup = open(&saved(&source));
+    let target = other();
+    let (reviewed, library, assignments) = everything(&target);
+    let new_keys = Arc::new(keys(&[("", "g1", Job::Nothing)]));
+    let keys = target.keys.clone();
+    let newer = new_keys.clone();
+    target.service.refuse(move |request| {
+        if matches!(request, Request::RestoreIfUnchanged(_)) {
+            *lock(&keys.jobs) = newer.clone();
+            return Some(nocue_core::ipc::RESTORE_CONFLICT);
+        }
+        None
+    });
+    for _ in 0..2 {
+        let result =
+            restore::checked(&target.shared, &backup, Parts::ALL, Some((&reviewed, Some(&assignments))), &Stop::new(), &mut no_progress());
+        assert!(result.is_err());
+        assert!(everything(&target) == (reviewed.clone(), library.clone(), new_keys.clone()));
+    }
+}
+
+#[test]
 fn everything_comes_back_on_another_pc() {
     let (old, _) = full();
     let path = saved(&old);

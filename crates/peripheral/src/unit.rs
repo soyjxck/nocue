@@ -49,6 +49,9 @@ use crate::{
     },
 };
 
+mod calibration;
+pub(crate) use calibration::CALIBRATION;
+
 /// How long the driver itself takes for one thing, when nobody else has set a limit.
 pub(crate) const OWN_TIME: Duration = Duration::from_millis(400);
 /// So many frames in a row may get lost before that is an error.
@@ -111,6 +114,7 @@ struct Control {
 
 struct State {
     settings: Settings,
+    calibration: Option<calibration::Calibration>,
     /// The last one that was asked for, in the order of `Face::lights`.
     frame: Vec<Rgb>,
     /// What the device shows, and since when.
@@ -190,7 +194,7 @@ impl Unit {
             }
         }
         let settings = if is_by_cable || model.keyboard().is_none() {
-            Settings::read(model, is_by_cable, shines && problem.is_none(), &wire, limit)?
+            Settings::read(model, is_by_cable, shines && problem.is_none(), &dpi, &wire, limit)?
         } else if matches!(&link, Link::Radio { receiver, .. } if !matches!(receiver.dongle.list, List::K57)) {
             // Some firmware only answers battery queries. Do not lose those if optional queries time out.
             match Settings::wireless_keyboard(model, &wire, &limit.at_most(OWN_TIME)) {
@@ -203,6 +207,7 @@ impl Unit {
         let now = Instant::now();
         let state = State {
             settings,
+            calibration: None,
             frame: Vec::new(),
             shown: None,
             is_stale: false,
@@ -418,6 +423,10 @@ impl Unit {
             Link::Cable { events } if self.model.has_keys() => {
                 let info = events.as_ref().ok_or_else(|| self.cannot_hear())?;
                 let connection = self.hid.open(info).map_err(|e| if e.is_lost() { e } else { self.cannot_hear() })?;
+                if connection.info() != info {
+                    connection.close();
+                    return Err(self.cannot_hear());
+                }
                 Some(Ear::start(connection, self.me.clone() as Weak<dyn Listener>)?)
             }
             Link::Cable { .. } => None,
@@ -440,6 +449,7 @@ impl Unit {
             let mut state = self.state();
             (state.shown, state.misses, state.pressed, state.pinged) = (None, 0, [0; 20], Instant::now());
             state.was_used = false;
+            state.calibration = self.calibration_for(&state.settings);
             // Somebody may have asked for a picture before there were any hands.
             state.is_stale = !state.frame.is_empty();
         }
@@ -510,6 +520,7 @@ impl Unit {
         if control.is_none() {
             return Ok(());
         }
+        self.end_calibration(limit);
         // One that sleeps forgets it by itself.
         let result = if self.is_awake() { self.say_goodbye(limit) } else { Ok(()) };
         if self.is_open() && result.as_ref().is_err_and(|e| !e.is_lost()) {
@@ -871,16 +882,22 @@ impl Unit {
         if self.dpi.is_empty() {
             return Ok(());
         }
-        let wanted = {
+        let (wanted, vertical) = {
             let state = self.state();
             let steps = state.settings.dpi_steps();
             let sniper = state.settings.number(SNIPER).and_then(|value| u16::try_from(value).ok()).filter(|_| state.is_sniping);
             let is_own = state.settings.choice(DPI_STEP).is_none_or(|step| step == OWN);
-            sniper.or_else(|| self.step_now(&state).filter(|_| !is_own).and_then(|step| steps.get(step).copied()))
+            let step = self.step_now(&state).filter(|_| !is_own && sniper.is_none());
+            let vertical = step
+                .filter(|_| state.settings.is_on(settings::SEPARATE) == Some(true))
+                .and_then(|n| state.settings.number(&format!("dpi.y.{}", n + 1)))
+                .and_then(|value| u16::try_from(value).ok());
+            (sniper.or_else(|| step.and_then(|n| steps.get(n).copied())), vertical)
         };
         let wire = self.wire(limit)?;
         for &(register, own) in &self.dpi {
-            keep(wire, register.into(), wanted.unwrap_or(own).to_le_bytes(), limit)?;
+            let value = if register == 0x22 { vertical.or(wanted) } else { wanted };
+            keep(wire, register.into(), value.unwrap_or(own).to_le_bytes(), limit)?;
         }
         Ok(())
     }
@@ -939,11 +956,21 @@ impl Unit {
     // ---- Options
 
     pub fn options(&self) -> Vec<DeviceOption> {
-        self.state().settings.list()
+        let state = self.state();
+        let mut options = state.settings.list();
+        if self.is_ours()
+            && let Some(calibration) = &state.calibration
+        {
+            options.push(calibration.option());
+        }
+        options
     }
 
     pub fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         self.check(limit)?;
+        if id == CALIBRATION {
+            return self.calibrate(value, limit);
+        }
         let item = self.state().settings.find(id).cloned();
         let Some(item) = item.filter(|item| id != LOCKED && item.option.kind.fits(value)) else {
             return Err(DeviceError::not_allowed(format!("The {} does not have that setting, or not that value.", self.model.name)));
@@ -971,9 +998,15 @@ impl Unit {
                 self.state().settings.remember(id, value.clone());
                 return Ok(());
             }
-            let is_written = self.is_awake()
+            // Power and hardware brightness require immediate confirmation, even on the radio.
+            let confirm_now = matches!(register, Register::MouseBrightness | Register::Switch(0x0B | 0xD7));
+            let awake = self.is_awake();
+            if confirm_now && !awake {
+                return Err(DeviceError::not_allowed("Wake the mouse and try again."));
+            }
+            let is_written = awake
                 && match self.write(register, value, limit) {
-                    Err(e) if e.fault == Fault::Timeout && matches!(self.link, Link::Radio { .. }) => {
+                    Err(e) if !confirm_now && e.fault == Fault::Timeout && matches!(self.link, Link::Radio { .. }) => {
                         self.forgive_silence(Err(e))?;
                         false
                     }
@@ -1000,10 +1033,13 @@ impl Unit {
     /// In its own mode a device may refuse. Then it is in software mode for just as long as that takes, with every key still its own.
     fn write(&self, register: Register, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         let control = lock_within(&self.control, limit)?;
+        if matches!(register, Register::Code(0x01 | 0x06, _)) && self.calibrating() {
+            return Err(DeviceError::not_allowed("Finish or cancel calibration first."));
+        }
         let wire = self.wire(limit)?;
         let result = settings::write(register, value, wire, limit);
         if control.is_some()
-            || matches!(register, Register::FlashKey(_) | Register::Switch(0x0B | 0xD7))
+            || matches!(register, Register::FlashKey(_) | Register::Switch(0x0B | 0xD7) | Register::MouseBrightness)
             || !self.model.shines(matches!(self.link, Link::Cable { .. }))
             || !result.as_ref().is_err_and(|e| e.fault == Fault::BadReply)
         {
@@ -1049,6 +1085,7 @@ impl Unit {
     pub fn look_around(&self) {
         let now = Instant::now();
         let limit = Limit::time_only(OWN_TIME);
+        self.check_calibration(now, &limit);
         let may_try = now >= self.state().retry;
         // Whoever holds it sees for himself what is right now.
         if may_try
@@ -1120,6 +1157,15 @@ impl State {
 
 impl Listener for Unit {
     fn hear(&self, report: &[u8]) {
+        if let &[0, 0, 3, event, low, high, ..] = report
+            && let Link::Cable { events: Some(events) } = &self.link
+            && report.len() == events.input_len
+        {
+            if let Some(calibration) = &mut self.state().calibration {
+                calibration.hear(event, u16::from_le_bytes([low, high]));
+            }
+            return;
+        }
         if let Some((_, heard)) = understand(report, self.model.speech) {
             self.heard(heard);
         }

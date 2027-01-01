@@ -2,6 +2,7 @@
 // Passing lighting commands. OpenRGB, Controllers/CorsairPeripheralController/CorsairPeripheralController.cpp
 // (Adam Honse, GPL-2.0-or-later), SetLEDsKeyboardFull/Limited, StreamPacket, Submit*Colors.
 // OpenLinkHub src/devices/<model>/<model>.go writeColor, setDeviceColor (GPL-3.0-or-later).
+// K63 and 1B15 colour depths and packet lengths checked against ckb-next src/daemon/{usb.h,led_keyboard.c} (GPL-2.0, facts only).
 use crate::model::{Format, Layout, Model, MouseKind};
 use nocue_core::{color::Rgb, device::DeviceResult};
 
@@ -57,8 +58,13 @@ pub(crate) fn show(model: Model, slots: &[u8], frame: &[Rgb], send: SendPacket<'
         Limited(_) => {
             // The oldest RGB boards have three bits per channel. OLH instead attempts full RGB.
             let mut data = [0; 216];
+            // The first red STRAFE uses the packed format with its unused channels dark.
+            let red = model.format == Limited(Layout::Strafe);
+            if red {
+                data[72..].fill(0x77);
+            }
             for (slot, rgb) in pixels {
-                for (plane, level) in components(rgb).into_iter().enumerate() {
+                for (plane, level) in components(rgb).into_iter().take(if red { 1 } else { 3 }).enumerate() {
                     let at = plane * 72 + usize::from(slot / 2);
                     data[at] |= (7 - (level >> 5)) << (4 * (slot % 2));
                 }
@@ -68,7 +74,7 @@ pub(crate) fn show(model: Model, slots: &[u8], frame: &[Rgb], send: SendPacket<'
         }
         Full(_) | Red(_) => {
             // OLH k70lux/k70lux.go writeColor sends only the red plane, padded to 168 slots.
-            let mono = model.format == Red(Layout::Lux);
+            let mono = matches!(model.format, Red(Layout::Lux | Layout::K63));
             let length = if mono || model.format == Full(Layout::Platinum) { 168 } else { 144 };
             let planes = if mono { 1 } else { 3 };
             for plane in 0..planes {
@@ -79,7 +85,9 @@ pub(crate) fn show(model: Model, slots: &[u8], frame: &[Rgb], send: SendPacket<'
                     }
                 }
                 stream(&data[..length], send)?;
-                send(&[7, 0x28, plane as u8 + 1, 3, if plane + 1 == planes { 2 } else { 1 }])?;
+                // K63 takes only the first four packets of the ordinary full-range sequence.
+                let last = plane + 1 == planes && model.format != Red(Layout::K63);
+                send(&[7, 0x28, plane as u8 + 1, 3, if last { 2 } else { 1 }])?;
             }
             Ok(())
         }

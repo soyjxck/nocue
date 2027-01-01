@@ -1,0 +1,65 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "Name": "noCUE",
+  "UUID": "io.github.soyjxck.nocue",
+  "Author": "noCUE contributors",
+  "Version": "0.2.2.0",
+  "Description": "See live noCUE readings and change scenes, cooling profiles and lighting on this PC.",
+  "URL": "https://github.com/soyjxck/nocue",
+  "SupportURL": "https://github.com/soyjxck/nocue/issues",
+  "Icon": "images/plugin",
+  "Category": "noCUE",
+  "CategoryIcon": "images/category",
+  "SDKVersion": 2,
+  "Software": { "MinimumVersion": "7.1" },
+  "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
+  "Nodejs": { "Version": "24" },
+  "CodePath": "plugin.mjs",
+  "PropertyInspectorPath": "ui/inspector.html",
+  "Actions": [
+    {
+      "UUID": "io.github.soyjxck.nocue.sensor",
+      "Name": "Sensor",
+      "Tooltip": "Display a live reading. Press to refresh.",
+      "Icon": "images/sensor",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "images/sensor-key", "ShowTitle": false }],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "SupportedInKeyLogicActions": false
+    },
+    {
+      "UUID": "io.github.soyjxck.nocue.scene",
+      "Name": "Scene",
+      "Tooltip": "Choose a saved scene or clear the manual selection.",
+      "Icon": "images/scene",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "images/scene-key", "ShowTitle": false }],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "SupportedInKeyLogicActions": false
+    },
+    {
+      "UUID": "io.github.soyjxck.nocue.profile",
+      "Name": "Cooling Profile",
+      "Tooltip": "Set the base cooling profile.",
+      "Icon": "images/profile",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "images/profile-key", "ShowTitle": false }],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "SupportedInKeyLogicActions": false
+    },
+    {
+      "UUID": "io.github.soyjxck.nocue.lighting",
+      "Name": "Lighting",
+      "Tooltip": "Turn lighting on or off, set brightness or change the default effect.",
+      "Icon": "images/lighting",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "images/lighting-key", "ShowTitle": false }],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "SupportedInKeyLogicActions": false
+    }
+  ]
+}

@@ -9,12 +9,13 @@ use std::{
 };
 
 use nocue_core::{
-    config::{ConfigRules, CoolingProfile, FanGroup, NoCueConfig, ScreenConfig},
-    ipc::{Request, Response, ServiceClient},
+    config::{ConfigRules, CoolingProfile, DeviceConfig, FanGroup, NoCueConfig, ScreenConfig},
+    ipc::{RESTORE_CONFLICT, Request, Response, ServiceClient},
     limit::Stop,
     scene::Scene,
 };
 use nocue_engine::Rules;
+use nocue_hands::Bindings;
 
 use super::{Backup, ODD_ANSWER, Picture, STOPPED, is_there, library, picture, settings};
 use crate::user::{KEYS_UNREADABLE, Shared};
@@ -65,10 +66,41 @@ pub(crate) fn restore(
     stop: &Stop,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Restored, String> {
+    checked(shared, backup, parts, None, stop, progress)
+}
+
+pub(super) fn checked(
+    shared: &Shared,
+    backup: &Backup,
+    parts: Parts,
+    reviewed: Option<(&NoCueConfig, Option<&Bindings>)>,
+    stop: &Stop,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Restored, String> {
     let client = &*shared.client;
+    let migration = backup.is_migration() && parts == backup.review_parts(parts.keys);
+    let expected = if let Some((config, _)) = reviewed {
+        if settings(client)? != *config {
+            return Err(RESTORE_CONFLICT.into());
+        }
+        if migration {
+            // The converter adds one scene to a fresh copy. Never import a missing curve or switch
+            // the selected scene because an older file happens to name different ones.
+            let missing_selection = config.scene.id.as_ref().is_some_and(|id| !backup.settings.scenes.iter().any(|s| &s.id == id));
+            let missing_profile = backup.settings.scenes.iter().filter_map(|s| s.profile_id.as_ref()).any(|id| {
+                backup.settings.cooling.profiles.iter().any(|p| &p.id == id) && !config.cooling.profiles.iter().any(|p| &p.id == id)
+            });
+            if missing_selection || missing_profile {
+                return Err("A scene or cooling profile has changed. Convert the profile again with a fresh backup.".into());
+            }
+        }
+        Some(Rules.to_json(config).into_bytes())
+    } else {
+        None
+    };
     let mut added = Vec::new();
     let mut old_keys = None;
-    let mut attempt = || {
+    let attempt = || {
         let mut restored = Restored::default();
         let given = with_pictures(client, backup, parts, stop, progress, &mut added, &mut restored)?;
         if stop.is_requested() {
@@ -79,26 +111,40 @@ pub(crate) fn restore(
         {
             let keys = shared.keys.as_ref().ok_or(KEYS_UNREADABLE)?;
             let old = keys.jobs();
-            keys.replace(jobs.clone())?;
+            let seen = match reviewed {
+                Some((_, seen)) => seen.ok_or(KEYS_UNREADABLE)?,
+                None => &old,
+            };
+            keys.replace_if_unchanged(seen, jobs.clone())?;
             old_keys = Some(old);
         }
         if parts.has_settings() {
-            replace_settings(client, merged(settings(client)?, given, parts))?;
+            let before = match reviewed {
+                Some((config, _)) => config.clone(),
+                None => settings(client)?,
+            };
+            let config =
+                if migration && reviewed.is_some() { NoCueConfig { scenes: given.scenes, ..before } } else { merged(before, given, parts) };
+            replace_settings(client, config, expected)?;
         }
         restored.pictures = added.len();
         Ok(restored)
     };
-    let done = attempt();
-    if done.is_err() {
-        if let (Some(keys), Some(old)) = (&shared.keys, old_keys) {
-            // They were there a moment ago, so they can be written once more.
-            let _ = keys.replace((*old).clone());
-        }
-        for id in added {
-            let _ = client.call(Request::DeleteMedia { id }, None);
-        }
+    let mut failure = match attempt() {
+        Ok(done) => return Ok(done),
+        Err(reason) => reason,
+    };
+    // A later edit must survive even if the service refused this restore.
+    if let (Some(keys), Some(old), Some(imported)) = (&shared.keys, old_keys, &backup.keys)
+        && let Err(reason) = keys.replace_if_unchanged(imported, (*old).clone())
+    {
+        failure = format!("{failure} Check your key assignments. {reason}");
     }
-    done
+    for id in added {
+        let discard = if reviewed.is_some() { Request::DiscardMedia { id } } else { Request::DeleteMedia { id } };
+        let _ = client.call(discard, None);
+    }
+    Err(failure)
 }
 
 /// The settings of the backup with the ids that its pictures have now.
@@ -240,8 +286,14 @@ fn profiles_of_scenes(from: &NoCueConfig, groups: &[FanGroup]) -> Vec<CoolingPro
     profiles.map(on_its_own).collect()
 }
 
-fn replace_settings(client: &dyn ServiceClient, config: NoCueConfig) -> Result<(), String> {
-    let Err(reason) = client.call(Request::Restore(config.clone()), None) else { return Ok(()) };
+fn replace_settings(client: &dyn ServiceClient, config: NoCueConfig, expected: Option<Vec<u8>>) -> Result<(), String> {
+    let request = if expected.is_some() { Request::RestoreIfUnchanged(config.clone()) } else { Request::Restore(config.clone()) };
+    let reason = match client.call(request, expected) {
+        Ok((Response::Config(_), _)) => return Ok(()),
+        Ok(_) => return Err(ODD_ANSWER.into()),
+        Err(reason) if reason == RESTORE_CONFLICT => return Err(reason),
+        Err(reason) => reason,
+    };
     // If only the answer was lost, everything is as it should be. Then nothing must be taken back.
     let pause = LOST_FOR / 20;
     let now = (0..20).find_map(|_| {
@@ -251,6 +303,13 @@ fn replace_settings(client: &dyn ServiceClient, config: NoCueConfig) -> Result<(
         })
     });
     // Whether noCUE may control a cooler is the only thing that the service doesn't take from here.
-    let known = |config: NoCueConfig| NoCueConfig { devices: BTreeMap::new(), ..Rules.normalize(config) };
+    let known = |config: NoCueConfig| {
+        let mut config = Rules.normalize(config);
+        config.devices.retain(|_, device| {
+            device.control = None;
+            *device != DeviceConfig::default()
+        });
+        config
+    };
     if now.is_some_and(|now| known(now) == known(config)) { Ok(()) } else { Err(reason) }
 }

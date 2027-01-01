@@ -23,6 +23,10 @@ pub struct Assignments {
 }
 
 impl Assignments {
+    pub fn is_saving(&self) -> bool {
+        self.saving
+    }
+
     pub fn attach(&mut self, user: Option<Arc<User>>) {
         self.failed = user.as_ref().is_some_and(|user| user.hands().is_err());
         self.user = user;

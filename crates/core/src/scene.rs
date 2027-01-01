@@ -5,19 +5,58 @@
 //! the order of the list. Whatever a scene leaves open stays as it is without it.
 //!
 //! The user has the last word. Whatever was up when they chose a scene, or chose to have none, is over until it comes again.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{LightingConfig, NoCueConfig, ScreenConfig},
-    option::{OptionValue, Options},
+    option::{DeviceOption, OptionKind, OptionValue, Options},
+    sensor::Values,
+    state::{AlertLevel, DeviceState},
 };
 
 /// More than this are dropped by `ConfigRules::normalize`.
 pub const MAX_SCENES: usize = 50;
 /// For one scene.
 pub const MAX_CUES: usize = 50;
+
+/// A scene may only edit known, reversible settings. A driver can also expose commands
+/// (such as calibration and access to input) that have no persistent value or restart flag.
+/// Check the current device every time, including when a scene came from a backup.
+pub fn scene_option<'a>(device: &'a DeviceState, id: &str) -> Option<&'a DeviceOption> {
+    if !device.connected || device.needs_consent || device.problem.is_some() {
+        return None;
+    }
+    let option = device.options.iter().find(|option| option.id == id)?;
+    if option.is_kept || option.reopens || !option.kind.fits(&option.value) || !option.kind.fits(&option.usual) {
+        return None;
+    }
+    let numbered = |prefix| id.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+    let supported = match &option.kind {
+        OptionKind::Switch => matches!(id, "snap" | "dpi.light" | "dpi.separate" | "nexus.history" | "edge.charts"),
+        OptionKind::Choice(_) => matches!(id, "dpi.step" | "lift" | "nexus.layout" | "edge.dashboard" | "edge.columns"),
+        OptionKind::Number { step, .. } => {
+            *step > 0
+                && (matches!(
+                    id,
+                    "dpi"
+                        | "stage"
+                        | "dpi.count"
+                        | "dpi.sniper"
+                        | "lift"
+                        | "brightness"
+                        | "sidetone"
+                        | "nexus.brightness"
+                        | "nexus.count"
+                        | "edge.brightness"
+                        | "edge.contrast"
+                ) || ["dpi", "dpi.", "dpi.y.", "brightness"].into_iter().any(numbered))
+        }
+        OptionKind::Text { .. } | OptionKind::Color => false,
+    };
+    supported.then_some(option)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -39,14 +78,17 @@ pub struct Scene {
     /// By device id, for example the sensitivity of a mouse. Only what a device forgets by itself: an option that `is_kept` or `reopens` stays as it is.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, Options>,
-    /// What brings it up by itself. One of them is enough.
+    /// Match any condition by default, as in older profiles.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub require_all: bool,
+    /// No conditions means manual selection only, even when require_all is true.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<Cue>,
 }
 
 /// Brings a scene up, and takes it down again when it is over. Only the app knows about programs, monitors and the lock screen, and tells the
 /// service with `Request::Cued`. The service sees to the time of day, so that works without anybody signed in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Cue {
     /// While this program is in front: see `is_meant`.
@@ -59,6 +101,19 @@ pub enum Cue {
     Dark,
     /// Every day between these minutes after midnight. May go past midnight.
     Daily { from: u16, until: u16 },
+    /// Bit zero is Sunday. A span crossing midnight belongs to the day it started.
+    Weekly { from: u16, until: u16, days: u8 },
+    /// At or above (otherwise at or below) an integer in the sensor's native unit.
+    /// After activating, keep it on for a small, user-specified margin to avoid chatter.
+    Sensor {
+        id: String,
+        above: bool,
+        threshold: i32,
+        #[serde(default)]
+        margin: u16,
+    },
+    /// Critical only, or any warning or critical alert.
+    Alert { critical: bool },
 }
 
 /// Which scene the user has chosen by hand.
@@ -84,6 +139,8 @@ pub struct Moment {
     pub now: u64,
     /// Seconds since midnight, by the clock on the wall.
     pub second: u32,
+    /// Local day of week, as in WallClock (0 is Sunday).
+    pub weekday: u8,
 }
 
 const DAY: u32 = 24 * 60;
@@ -97,9 +154,23 @@ pub fn is_meant(cue: &str, path: &str) -> bool {
 }
 
 impl Cue {
+    /// Only these conditions need a desktop observer.
+    pub fn desktop(&self) -> bool {
+        matches!(self, Self::Front(_) | Self::Running(_) | Self::Locked | Self::Dark)
+    }
+
     /// Since when it has been this time of day, in milliseconds since 1970. `None` if it is not, and for every other cue.
     fn daily_since(&self, moment: Moment) -> Option<u64> {
-        let Self::Daily { from, until } = *self else { return None };
+        let (from, until, days) = match *self {
+            Self::Daily { from, until } => (from, until, 127),
+            Self::Weekly { from, until, days } => (from, until, days),
+            _ => return None,
+        };
+        let today = moment.weekday % 7;
+        let started = if moment.second / 60 % DAY < u32::from(from) % DAY { (today + 6) % 7 } else { today };
+        if days & (1 << started) == 0 {
+            return None;
+        }
         // Both count from its beginning, so it does not matter where midnight is.
         let after = |minute: u32| (minute % DAY + DAY - u32::from(from) % DAY) % DAY;
         let gone = after(moment.second / 60) * 60 + moment.second % 60;
@@ -107,14 +178,75 @@ impl Cue {
     }
 }
 
+/// Runtime state only. A held reading should not undo a manual scene choice on each new sample.
+#[derive(Default)]
+pub struct Signals(HashMap<Cue, u64>);
+
+impl Signals {
+    /// Observe one fresh report. Missing or non-finite data releases the condition even inside its margin.
+    pub fn observe(&mut self, scenes: &[Scene], now: u64, values: &Values, worst: Option<AlertLevel>) {
+        let mut next = HashMap::new();
+        for cue in scenes.iter().flat_map(|scene| &scene.cues) {
+            let met = match cue {
+                Cue::Sensor { id, above, threshold, margin } => {
+                    let Some(reading) = values.get(id).filter(|x| x.is_finite()) else { continue };
+                    let delta = reading - f64::from(*threshold);
+                    let gap = if self.0.contains_key(cue) { f64::from(*margin) } else { 0.0 };
+                    if *above { delta >= -gap } else { delta <= gap }
+                }
+                Cue::Alert { critical } => {
+                    worst.is_some_and(|level| level >= if *critical { AlertLevel::Critical } else { AlertLevel::Warning })
+                }
+                _ => continue,
+            };
+            if met {
+                next.insert(cue.clone(), self.0.get(cue).copied().unwrap_or(now).min(now));
+            }
+        }
+        self.0 = next;
+    }
+
+    fn since(&self, cue: &Cue, moment: Moment) -> Option<u64> {
+        cue.daily_since(moment).or_else(|| self.0.get(cue).copied())
+    }
+
+    /// The desktop sends only complete matches for mixed "all" groups. The same request can still
+    /// bring up a scene explicitly for as long as a key is down, independently of the conditions.
+    pub fn desktop_match(&self, scene: &Scene, met: &[Cue], moment: Moment) -> bool {
+        if scene.require_all {
+            scene.cues.iter().any(Cue::desktop)
+                && scene.cues.iter().all(|cue| if cue.desktop() { met.contains(cue) } else { self.since(cue, moment).is_some() })
+        } else {
+            scene.cues.iter().any(|cue| cue.desktop() && met.contains(cue))
+        }
+    }
+
+    fn automatic(&self, scene: &Scene, moment: Moment) -> Option<u64> {
+        let mut latest = None;
+        for cue in &scene.cues {
+            // A desktop cue has no local start, so a mixed "all" group must come from desktop_match.
+            if let Some(start) = self.since(cue, moment) {
+                latest = latest.max(Some(start));
+            } else if scene.require_all {
+                return None;
+            }
+        }
+        latest
+    }
+}
+
 impl NoCueConfig {
     /// The scenes that are on now, the one on top last. `cued`: those that somebody else has brought up.
     pub fn scenes_on(&self, cued: &[Cued], moment: Moment) -> Vec<&Scene> {
+        self.scenes_with(cued, moment, &Signals::default())
+    }
+
+    pub fn scenes_with(&self, cued: &[Cued], moment: Moment, signals: &Signals) -> Vec<&Scene> {
         // A choice from the future means that somebody has set the clock back since.
         let chosen_at = if self.scene.at > moment.now { 0 } else { self.scene.at };
         let is_up = |scene: &&Scene| {
             let cued = cued.iter().filter(|cued| cued.id == scene.id).map(|cued| cued.since);
-            cued.chain(scene.cues.iter().filter_map(|cue| cue.daily_since(moment))).any(|since| since > chosen_at)
+            cued.chain(signals.automatic(scene, moment)).any(|since| since > chosen_at)
         };
         let is_chosen = |scene: &&Scene| self.scene.id.as_ref() == Some(&scene.id);
         let chosen = self.scenes.iter().find(is_chosen).filter(|scene| !is_up(scene));
@@ -124,6 +256,11 @@ impl NoCueConfig {
     /// These settings with the scenes that are on, the one on top last. Nobody needs the scenes themselves after that, so they are left out.
     /// `passes`: whether a device forgets an option by itself, by the ids of both.
     pub fn with_scenes(&self, on: &[&Scene], passes: impl Fn(&str, &str) -> bool) -> Self {
+        self.with_scene_values(on, |device, option, _| passes(device, option))
+    }
+
+    /// Like `with_scenes`, with the proposed value for checking against the live driver's supported range or choices.
+    pub fn with_scene_values(&self, on: &[&Scene], passes: impl Fn(&str, &str, &OptionValue) -> bool) -> Self {
         let turned_like = |screen: &ScreenConfig, usual: &ScreenConfig| ScreenConfig { rotation: usual.rotation, ..screen.clone() };
         let mut config = Self {
             version: self.version,
@@ -155,7 +292,7 @@ impl NoCueConfig {
             }
             for (id, options) in &scene.options {
                 let passing: Options =
-                    options.iter().filter(|(option, _)| passes(id, option)).map(|(k, v)| (k.clone(), v.clone())).collect();
+                    options.iter().filter(|(option, value)| passes(id, option, value)).map(|(k, v)| (k.clone(), v.clone())).collect();
                 if !passing.is_empty() {
                     config.devices.entry(id.clone()).or_default().options.extend(passing);
                 }
@@ -185,10 +322,15 @@ mod tests {
 
     const HOUR: u32 = 60 * 60;
     /// Noon of some day.
-    const NOON: Moment = Moment { now: 1_800_000_000_000, second: 12 * HOUR };
+    const NOON: Moment = Moment { now: 1_800_000_000_000, second: 12 * HOUR, weekday: 1 };
 
     fn later(moment: Moment, seconds: u32) -> Moment {
-        Moment { now: moment.now + u64::from(seconds) * 1000, second: (moment.second + seconds) % (24 * HOUR) }
+        let wall = moment.second + seconds;
+        Moment {
+            now: moment.now + u64::from(seconds) * 1000,
+            second: wall % (24 * HOUR),
+            weekday: ((u32::from(moment.weekday) + wall / (24 * HOUR)) % 7) as u8,
+        }
     }
 
     fn scene(id: &str, cues: Vec<Cue>) -> Scene {
@@ -223,7 +365,7 @@ mod tests {
     #[test]
     fn a_time_of_day_may_go_past_midnight() {
         let since = |from, until, hour: u32, minute: u32| {
-            let moment = Moment { now: NOON.now, second: hour * HOUR + minute * 60 + 30 };
+            let moment = Moment { second: hour * HOUR + minute * 60 + 30, ..NOON };
             Cue::Daily { from, until }.daily_since(moment).map(|since| (NOON.now - since) / 1000)
         };
         let (evening, morning) = (23 * 60, 7 * 60);
@@ -236,6 +378,78 @@ mod tests {
         assert!((0..24).all(|hour| since(evening, evening, hour, 0).is_none()));
         // The rules do not let such numbers through, but whoever asks must not care.
         assert!((0..24).all(|hour| since(u16::MAX, 0, hour, 0).is_none() || hour >= u32::from(u16::MAX) % DAY / 60));
+    }
+
+    #[test]
+    fn weekdays_follow_the_start_even_when_the_week_wraps() {
+        for day in 0..7 {
+            let cue = Cue::Weekly { from: 22 * 60, until: 6 * 60, days: 1 << day };
+            for offset in 0..7 {
+                let beginning = Moment { second: 22 * HOUR, weekday: (day + offset) % 7, ..NOON };
+                for hours in 0..=8 {
+                    let wanted = (hours < 8 && offset == 0).then_some(beginning.now);
+                    assert_eq!(cue.daily_since(later(beginning, hours * HOUR)), wanted);
+                }
+            }
+        }
+    }
+
+    fn sensor(above: bool) -> Cue {
+        Cue::Sensor { id: "cpu".into(), above, threshold: 75, margin: 3 }
+    }
+
+    #[test]
+    fn a_held_threshold_honours_manual_choice_and_resets_on_lost_data() {
+        for above in [true, false] {
+            let direction = if above { 1.0 } else { -1.0 };
+            let mut config = NoCueConfig { scenes: vec![scene("warm", vec![sensor(above)])], ..Default::default() };
+            let mut signals = Signals::default();
+            let mut run = |seconds, delta: Option<f64>| {
+                let moment = later(NOON, seconds);
+                let values = delta.into_iter().map(|delta| ("cpu".into(), 75.0 + direction * delta)).collect();
+                signals.observe(&config.scenes, moment.now, &values, None);
+                if seconds == 4 {
+                    config.scene.at = moment.now;
+                }
+                !config.scenes_with(&[], moment, &signals).is_empty()
+            };
+            assert!(!run(0, Some(-0.1)));
+            assert!(run(1, Some(0.0)) && run(2, Some(-3.0)));
+            assert!(run(3, Some(1.0)) && !run(4, Some(5.0)) && !run(5, Some(10.0)));
+            assert!(!run(6, Some(-3.1)) && run(7, Some(1.0)));
+            assert!(!run(8, None) && !run(9, Some(-1.0)));
+            assert!(run(10, Some(0.0)) && !run(11, Some(f64::NAN)) && !run(12, Some(f64::INFINITY)));
+        }
+    }
+
+    #[test]
+    fn compound_conditions_respect_alert_severity_and_do_not_match_empty_scenes() {
+        let all = |id, cues| Scene { require_all: true, ..scene(id, cues) };
+        let during = Cue::Weekly { from: 10 * 60, until: 13 * 60, days: 2 };
+        let config = NoCueConfig {
+            scenes: vec![
+                all("manual", vec![]),
+                all("both", vec![during.clone(), Cue::Alert { critical: false }]),
+                scene("either", vec![during.clone(), Cue::Alert { critical: true }]),
+                all("mixed", vec![during, Cue::Locked, Cue::Dark, sensor(true)]),
+            ],
+            ..Default::default()
+        };
+        let mut signals = Signals::default();
+        for (time, level, expected) in [
+            (NOON, None, vec!["either"]),
+            (NOON, Some(AlertLevel::Info), vec!["either"]),
+            (NOON, Some(AlertLevel::Warning), vec!["both", "either"]),
+            (later(NOON, HOUR), Some(AlertLevel::Warning), vec![]),
+            (later(NOON, HOUR), Some(AlertLevel::Critical), vec!["either"]),
+        ] {
+            signals.observe(&config.scenes, time.now, &[("cpu".into(), 80.0)].into(), level);
+            let on = config.scenes_with(&[], time, &signals);
+            assert_eq!(on.iter().map(|s| &*s.id).collect::<Vec<_>>(), expected);
+            let mixed = &config.scenes[3];
+            assert_eq!(signals.desktop_match(mixed, &[Cue::Locked, Cue::Dark], time), time == NOON);
+            assert!(!signals.desktop_match(mixed, &[Cue::Locked], time));
+        }
     }
 
     #[test]

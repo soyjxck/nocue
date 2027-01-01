@@ -1,0 +1,26 @@
+{
+  "format": "noCUE.keyboard/1",
+  "profiles": [
+    {
+      "name": "Writing",
+      "model": "K100 RGB",
+      "profile": {
+        "keys": [{ "from": "CapsLock", "to": "LCtrl" }],
+        "shortcuts": [{ "from": "Ctrl+Enter", "to": "Ctrl+Shift+S", "targetApp": "notepad.exe" }]
+      },
+      "macros": [
+        { "button": "G1", "sequence": "Ctrl+C, 200ms, Ctrl+V" },
+        { "button": "G2", "sequence": "Ctrl+Shift+S" }
+      ]
+    },
+    {
+      "name": "Media",
+      "model": "VANGUARD PRO 96",
+      "profile": {
+        "keys": [{ "from": "NumPadEnter", "to": "MediaPlayPause" }],
+        "shortcuts": []
+      },
+      "macros": []
+    }
+  ]
+}

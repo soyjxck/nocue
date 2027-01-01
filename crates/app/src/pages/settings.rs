@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+pub(crate) mod backup;
+
 use nocue_core::{
     config::{CoolingProfile, MAX_PROFILES},
     import::{IcueImage, IcueImport, default_icue_folder},
@@ -132,7 +134,7 @@ impl SettingsPage {
     // iCUE
 
     pub fn import(&mut self, cx: &mut Cx<'_>) {
-        if self.is_importing || !cx.core.session.can_change() {
+        if self.is_importing || cx.core.backups.busy() || !cx.core.session.can_change() {
             return;
         }
         self.is_importing = true;
@@ -273,6 +275,18 @@ impl SettingsPage {
         );
     }
 
+    pub fn open_integrations(&mut self, cx: &mut Cx<'_>) {
+        let desk = cx.core.desk.clone();
+        cx.core.mail.run(
+            move || Ok(desk.open_integrations()),
+            |app, opened| {
+                if opened != Ok(true) {
+                    app.complain("Cannot open the local guide. Check for integrations\\index.html in your noCUE folder.");
+                }
+            },
+        );
+    }
+
     pub fn read_licence(&mut self, cx: &mut Cx<'_>) {
         let desk = cx.core.desk.clone();
         cx.core.mail.run(
@@ -290,7 +304,7 @@ impl SettingsPage {
     pub fn show(&mut self, core: &Core, window: &MainWindow) {
         let data = window.global::<SettingsData>();
         let updates = &core.updates;
-        data.set_can_update(updates.enabled());
+        data.set_can_update(updates.enabled() && !core.backups.writing());
         data.set_install_block(crate::firmware::install_block(core).unwrap_or_default().into());
         data.set_update_previews(updates.previews());
         data.set_update_text(
@@ -332,7 +346,8 @@ impl SettingsPage {
             }
             .into(),
         );
-        data.set_can_import(session.can_change() && !self.is_importing);
+        backup::show(core, self.is_importing, &data);
+        data.set_can_import(session.can_change() && !self.is_importing && !core.backups.busy());
         data.set_import_label(if self.is_importing { "Working…" } else { "Import from iCUE…" }.into());
         data.set_version(
             match session.info() {

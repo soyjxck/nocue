@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use nocue_core::{
     config::NoCueConfig,
     ipc::Request,
-    scene::{Chosen, Cue, Cued, Moment, Scene},
+    scene::{Chosen, Cue, Cued, Moment, Scene, Signals},
+    state::SystemState,
 };
 
 use crate::cues;
@@ -51,6 +52,7 @@ pub(crate) struct Stage {
     /// The watch has had its first look, so `met` is all there is.
     has_looked: bool,
     met: Vec<Cue>,
+    signals: Signals,
     /// By keys that are down.
     held: Vec<String>,
     /// Everything that is up because of those two, in the order of the list.
@@ -83,6 +85,7 @@ impl Stage {
     /// The keys rest until there is a service again. Whatever it has not answered yet, its settings will tell.
     pub fn disconnected(&mut self) {
         self.is_connected = false;
+        self.signals = Signals::default();
         self.config.scene.clone_from(&self.told);
         self.chosen_here = None;
         self.choices = 0;
@@ -101,8 +104,10 @@ impl Stage {
             self.config.scene.clone_from(&config.scene);
         }
         let mut orders = Vec::new();
-        let bare = |scene: &Scene| Scene { id: scene.id.clone(), cues: scene.cues.clone(), ..Default::default() };
-        let is_same = |(kept, scene): (&Scene, &Scene)| kept.id == scene.id && kept.cues == scene.cues;
+        let bare =
+            |scene: &Scene| Scene { id: scene.id.clone(), cues: scene.cues.clone(), require_all: scene.require_all, ..Default::default() };
+        let is_same =
+            |(kept, scene): (&Scene, &Scene)| kept.id == scene.id && kept.cues == scene.cues && kept.require_all == scene.require_all;
         if self.config.scenes.len() != config.scenes.len() || !self.config.scenes.iter().zip(&config.scenes).all(is_same) {
             let before = cues::wanted(&self.config.scenes);
             self.config.scenes = config.scenes.iter().map(bare).collect();
@@ -180,6 +185,11 @@ impl Stage {
         self.settle(now)
     }
 
+    pub fn observe(&mut self, state: &SystemState, now: Now) -> Vec<Order> {
+        self.signals.observe(&self.config.scenes, now.wall.now, &state.values, state.alerts.iter().map(|alert| alert.level).max());
+        self.state(&state.scenes, now)
+    }
+
     /// The word of the service, once a second. `on`: `SystemState::scenes`.
     pub fn state(&mut self, on: &[String], now: Now) -> Vec<Order> {
         if self.config.scenes.is_empty() && on.is_empty() && self.on.is_empty() && self.asked.as_ref().is_none_or(Vec::is_empty) {
@@ -209,13 +219,13 @@ impl Stage {
     }
 
     fn work_out(&self, now: Now) -> Vec<String> {
-        self.config.scenes_on(&self.cued, now.wall).into_iter().map(|scene| scene.id.clone()).collect()
+        self.config.scenes_with(&self.cued, now.wall, &self.signals).into_iter().map(|scene| scene.id.clone()).collect()
     }
 
     /// Something may be different now.
     fn settle(&mut self, now: Now) -> Vec<Order> {
         let mut orders = Vec::new();
-        let is_up = |scene: &&Scene| self.held.contains(&scene.id) || cues::is_brought_up(scene, &self.met);
+        let is_up = |scene: &&Scene| self.held.contains(&scene.id) || self.signals.desktop_match(scene, &self.met, now.wall);
         let since = |id: &str| self.cued.iter().find(|cued| cued.id == id).map_or(now.wall.now, |cued| cued.since);
         let up = self.config.scenes.iter().filter(is_up).map(|scene| Cued { id: scene.id.clone(), since: since(&scene.id) });
         self.cued = up.collect();

@@ -5,6 +5,9 @@
 //! With one controller there are the pump, the fans, and maybe a fan or two with a speed of their own. With several, a list shows what every
 //! channel does. Whatever is chosen, the page says whose rule that is and which sensor decides, and one click goes back to normal.
 
+mod calibration;
+pub use calibration::Calibration;
+
 use std::{cell::RefCell, fmt::Write, rc::Rc};
 
 use nocue_core::{
@@ -151,6 +154,7 @@ pub struct CoolingPage {
     revision: i32,
     profiles: Rows<Choice>,
     rows: Rows<SpeedRow>,
+    responses: Rows<nocue_window::FanResponse>,
     single_fans: Rows<Choice>,
     groups: Rows<SpeedGroup>,
     /// The small pictures of what is in each group.
@@ -454,6 +458,7 @@ impl CoolingPage {
         let (Some(config), Some(profile)) = (session.cooling(), shown_profile(core)) else {
             data.set_profiles(self.profiles.choices([], ""));
             data.set_name("".into());
+            data.set_fan_responses(self.responses.show([]));
             data.set_can_undo(false);
             return;
         };
@@ -512,6 +517,11 @@ impl CoolingPage {
 
         self.axis.fit(&profile.id, &part, rule, config.critical_coolant);
         self.editor.keep_within(rule.points.len());
+        let selected =
+            if is_curve { self.editor.selected().and_then(|i| rule.points.get(i)).map(|p| p.percent) } else { Some(rule.fixed_percent) };
+        let (note, responses) = core.calibration.describe(session, &followers, selected, config.critical_coolant);
+        data.set_fan_responses(self.responses.show(responses));
+        data.set_calibration_note(note.into());
         self.show_curve(core, window, config, &profile, &part, rule);
     }
 

@@ -33,8 +33,14 @@ pub trait Desk: Send + Sync {
     fn set_starts_with_windows(&self, on: bool) -> bool;
     /// Empty when the user changed their mind.
     fn choose_pictures(&self, owner: Option<WindowId>) -> Vec<PathBuf>;
+    fn choose_backup(&self, _owner: Option<WindowId>, _save: bool) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
     fn copy(&self, text: &str) -> bool;
     fn open_licence(&self) -> bool;
+    fn open_integrations(&self) -> bool {
+        false
+    }
     /// Only the real Windows desktop can open Corsair's fixed HTTPS address.
     fn open_firmware(&self) -> bool {
         false

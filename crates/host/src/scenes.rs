@@ -39,7 +39,7 @@ impl Stage {
 }
 
 pub(crate) fn moment() -> Moment {
-    let WallClock { hour, minute, second, .. } = platform::wall_clock();
+    let WallClock { hour, minute, second, weekday, .. } = platform::wall_clock();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
-    Moment { now, second: (u32::from(hour) * 60 + u32::from(minute)) * 60 + u32::from(second) }
+    Moment { now, second: (u32::from(hour) * 60 + u32::from(minute)) * 60 + u32::from(second), weekday }
 }

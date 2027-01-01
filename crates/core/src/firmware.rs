@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::DeviceKind;
 
-/// Directly wired first-generation Bragi devices from Corsair's browser compatibility list.
+/// Directly wired Bragi devices from Corsair's browser compatibility list.
 /// The driver separately checks the USB collections, serial and mode before a handoff.
 fn supported(pid: u16) -> Option<(DeviceKind, &'static str)> {
     use DeviceKind::{Keyboard, Mouse};
@@ -24,6 +24,8 @@ fn supported(pid: u16) -> Option<(DeviceKind, &'static str)> {
         // 1BC6 also has an NXP path outside the Bragi driver's reservation.
         0x1BB3 | 0x1BC4 | 0x1BD4 => (Keyboard, "K70 RGB PRO"),
         0x1BB9 => (Keyboard, "K70 RGB TKL CHAMPION SERIES"),
+        0x2B0D => (Keyboard, "VANGUARD 96"),
+        0x2B0E => (Keyboard, "VANGUARD 96 PRO"),
         _ => return None,
     })
 }
@@ -135,7 +137,7 @@ mod tests {
             }
         }
         assert_eq!(count, 3);
-        assert_eq!(wired, 23);
+        assert_eq!(wired, 25);
         for pid in [0x0C32, 0x0C33, 0x1B94, 0x1BA6, 0x1B93, 0x1BC6, 0x1B73, 0x1B98, 0x2B02] {
             assert!(model(pid).is_none());
         }

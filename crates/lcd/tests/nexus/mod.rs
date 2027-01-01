@@ -123,7 +123,7 @@ fn no_io_before_explicit_opt_in_or_when_off() {
         assert_eq!(dev.size(), (640, 48));
         assert_eq!(dev.max_fps(), 1);
         let options = dev.options();
-        assert_eq!(options.len(), 9);
+        assert!(options.iter().all(|o| !o.is_kept && !o.reopens && o.kind.fits(&o.usual) && o.value == o.usual));
         let opt = &options[0];
         assert_eq!(opt.id, SWITCH);
         assert_eq!(opt.kind, OptionKind::Switch);
@@ -132,7 +132,8 @@ fn no_io_before_explicit_opt_in_or_when_off() {
         assert!(!opt.is_kept && !opt.reopens);
         assert_eq!(fault(dev.set_option("other", &OptionValue::Switch(true), &soon())), Fault::NotAllowed);
         assert_eq!(fault(dev.set_option(SWITCH, &OptionValue::Number(1), &soon())), Fault::NotAllowed);
-        assert_eq!(fault(dev.set_brightness(50, &soon())), Fault::NotAllowed);
+        dev.set_brightness(50, &soon()).unwrap();
+        assert_eq!(fault(dev.set_brightness(101, &soon())), Fault::NotAllowed);
         assert_eq!(fault(dev.show_jpeg(&jpeg(16, 0), &soon())), Fault::NotAllowed);
         draw(&*dev).unwrap();
         dev.release(&soon()).unwrap();
@@ -409,12 +410,14 @@ fn every_declared_widget_and_button_label_can_be_selected_without_stored_writes(
     dev.set_option(LAYOUT, &pick("custom"), &soon()).unwrap();
     let options = dev.options();
     assert!(options.iter().all(|opt| !opt.is_kept && !opt.reopens && opt.kind.fits(&opt.value)));
-    let OptionKind::Choice(items) = &options[3].kind else { panic!("expected a tile picker") };
+    let tiles: Vec<_> = options.iter().filter(|o| o.id.starts_with("nexus.tile")).collect();
+    assert_eq!(tiles.len(), 6);
+    let OptionKind::Choice(items) = &tiles[0].kind else { panic!("expected a tile picker") };
     assert!(items.iter().any(|item| item.id == "MUTE"));
     for (index, item) in items.iter().enumerate() {
-        let option = &options[3 + index % 6];
+        let option = tiles[index % 6];
         dev.set_option(&option.id, &pick(&item.id), &soon()).unwrap();
-        assert_eq!(dev.options()[3 + index % 6].value, pick(&item.id));
+        assert_eq!(dev.options().iter().find(|o| o.id == option.id).unwrap().value, pick(&item.id));
     }
     assert!(screen.is_untouched());
     draw(&*dev).unwrap();
@@ -460,4 +463,125 @@ fn a_blank_tile_and_partial_contacts_from_previous_layouts_are_inert() {
     tap(&screen, 160);
     prime(&*keys);
     assert_eq!(screen.inputs.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn software_brightness_preserves_alpha_and_black_frames_cannot_trigger_buttons() {
+    let (family, screen) = setup();
+    let dev = connect(&family, OptionValue::Switch(true));
+    let keys = listen(&family);
+    dev.set_option(TOUCH, &OptionValue::Switch(true), &soon()).unwrap();
+    dev.set_option(LAYOUT, &pick("media"), &soon()).unwrap();
+    draw(&*dev).unwrap();
+    dev.set_brightness(50, &soon()).unwrap();
+    let level = "nexus.brightness";
+    assert_eq!(dev.options().iter().find(|o| o.id == level).unwrap().value, OptionValue::Number(50));
+    draw(&*dev).unwrap();
+    dev.set_option(level, &OptionValue::Number(0), &soon()).unwrap();
+    draw(&*dev).unwrap();
+    {
+        let frames = screen.shown.lock().unwrap();
+        assert_eq!(frames.len(), 3);
+        for (i, &channel) in frames[0].iter().enumerate() {
+            if i % 4 == 3 {
+                assert_eq!((frames[1][i], frames[2][i]), (255, 255));
+            } else {
+                assert_eq!((frames[1][i], frames[2][i]), (channel.div_ceil(2), 0));
+            }
+        }
+    }
+    tap(&screen, 10);
+    prime(&*keys);
+    assert_eq!(screen.flushes.load(Ordering::SeqCst), 0);
+    dev.set_brightness(100, &soon()).unwrap();
+    draw(&*dev).unwrap();
+    prime(&*keys);
+    assert!(screen.inputs.lock().unwrap().is_empty());
+    tap(&screen, 10);
+    click(&*keys, 6);
+    assert!(screen.commands().is_empty());
+    dev.release(&soon()).unwrap();
+    assert_eq!(screen.commands(), BYE);
+}
+
+#[test]
+fn weighted_custom_tiles_share_calibration_with_taps_and_ignore_hidden_bindings() {
+    let (family, screen) = setup();
+    let saved = Options::from([
+        (SWITCH.into(), OptionValue::Switch(true)),
+        (TOUCH.into(), OptionValue::Switch(true)),
+        (LAYOUT.into(), pick("custom")),
+        ("nexus.count".into(), OptionValue::Number(2)),
+        ("nexus.width1".into(), OptionValue::Number(3)),
+        ("nexus.tile1".into(), pick("button")),
+        ("nexus.label1".into(), pick("Desk + mic!")),
+        ("nexus.color1".into(), OptionValue::Color(Rgb::new(127, 215, 82))),
+        ("nexus.tile2".into(), pick("cpu.load")),
+        ("nexus.label2".into(), pick("CPU %")),
+        ("nexus.tile6".into(), pick("MUTE")),
+    ]);
+    let dev = Family::<dyn ScreenDevice>::open(&family, "nexus:BAR", &saved, &soon()).unwrap().unwrap();
+    for (key, value) in &saved {
+        assert_eq!(&dev.options().iter().find(|o| &o.id == key).unwrap().value, value);
+    }
+    let keys = listen(&family);
+    keys.take_keys(&BTreeSet::from(["tile1".into(), "tile2".into(), "tile6".into()]), &soon()).unwrap();
+    draw(&*dev).unwrap();
+    prime(&*keys);
+    // Three quarters of the display is 480px. In the 400..510 touch segment,
+    // raw 458 maps to pixel 479 and raw 459 maps to 480.
+    let frame = screen.shown.lock().unwrap()[0].clone();
+    let row = &frame.as_chunks::<4>().0[10 * 640..11 * 640];
+    assert_eq!(row[480], [40, 55, 76, 255]);
+    assert!(frame.as_chunks::<4>().0.contains(&[127, 215, 82, 255]));
+    for (x, expected) in [(0, 0), (458, 0), (459, 1), (640, 1)] {
+        tap(&screen, x);
+        click(&*keys, expected);
+    }
+    dev.set_option("nexus.label1", &pick("Desk + mic?"), &soon()).unwrap();
+    tap(&screen, 50);
+    prime(&*keys);
+    draw(&*dev).unwrap();
+    prime(&*keys);
+    assert!(screen.shown.lock().unwrap()[1] != frame);
+    dev.set_option("nexus.label1", &pick("Desk + mic!"), &soon()).unwrap();
+    dev.set_option("nexus.label2", &pick("New title"), &soon()).unwrap();
+    draw(&*dev).unwrap();
+    assert!(screen.shown.lock().unwrap()[2] != frame);
+    dev.set_option("nexus.tile2", &pick("blank"), &soon()).unwrap();
+    draw(&*dev).unwrap();
+    prime(&*keys);
+    tap(&screen, 640);
+    prime(&*keys);
+    assert!(screen.commands().is_empty());
+}
+
+#[test]
+fn malformed_custom_settings_are_ignored_on_open_and_rejected_live_without_a_partial_change() {
+    use OptionValue::{Number, Switch};
+    let (family, screen) = setup();
+    let invalid = Options::from([
+        ("nexus.label1".into(), pick("New\nline")),
+        ("nexus.label2".into(), pick(&"X".repeat(33))),
+        ("nexus.label3".into(), pick("λ")),
+        ("nexus.label0".into(), pick("bad")),
+        ("nexus.width1".into(), Number(0)),
+        ("nexus.width2".into(), Number(4)),
+        ("nexus.width99".into(), Number(1)),
+        ("nexus.count".into(), Number(i32::MIN)),
+        ("nexus.brightness".into(), Number(i32::MAX)),
+        ("nexus.color1".into(), Switch(true)),
+        ("nexus.history".into(), Number(1)),
+    ]);
+    let dev = Family::<dyn ScreenDevice>::open(&family, "nexus:BAR", &invalid, &soon()).unwrap().unwrap();
+    let before = dev.options();
+    assert!(before.iter().all(|o| o.value == o.usual));
+    for (id, value) in &invalid {
+        assert_eq!(fault(dev.set_option(id, value, &soon())), Fault::NotAllowed);
+    }
+    assert_eq!(dev.options(), before);
+    dev.set_option("nexus.label1", &pick(&"X".repeat(32)), &soon()).unwrap();
+    dev.set_option("nexus.label1", &pick(""), &soon()).unwrap();
+    assert_eq!(dev.options(), before);
+    assert!(screen.is_untouched());
 }

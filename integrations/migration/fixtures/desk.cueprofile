@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Synthetic software profile. All names, events and colours are test data. -->
+<cereal>
+  <value0>
+    <cereal_class_version>500</cereal_class_version>
+    <profile>
+      <cereal_class_version>506</cereal_class_version>
+      <name>Blue desk</name>
+      <exporterVersion>5.51.40</exporterVersion>
+      <linkedProgramsPaths size="dynamic"><value0>ignored.exe</value0></linkedProgramsPaths>
+      <properties size="dynamic">
+        <value0>
+          <key>Keyboard</key>
+          <value>
+            <properties size="dynamic">
+              <value0>
+                <polymorphic_id>2147483649</polymorphic_id>
+                <polymorphic_name>AggregatedLightingsProperty::Proxy</polymorphic_name>
+                <ptr_wrapper><valid>1</valid><data>
+                  <properties size="dynamic">
+                    <value0>
+                      <key><hidCaps>StandardRgb</hidCaps></key>
+                      <value><ptr_wrapper><data>
+                        <channelProperties size="dynamic">
+                          <value0><key>0</key><value><value0><ptr_wrapper><data><base>
+                            <layers size="dynamic">
+                              <value0>
+                                <polymorphic_id>2147483650</polymorphic_id>
+                                <polymorphic_name>AdvancedLightingLayer</polymorphic_name>
+                                <ptr_wrapper><id>2147483649</id><data>
+                                  <base>
+                                    <name>Sky</name><enabled>true</enabled>
+                                    <executionHints><startWithProfile>true</startWithProfile></executionHints>
+                                    <keys size="dynamic"><value0>A</value0><value1>B</value1></keys>
+                                    <option>ConcreteLeds</option>
+                                  </base>
+                                  <lighting>
+                                    <polymorphic_id>2147483651</polymorphic_id>
+                                    <polymorphic_name>StaticLighting</polymorphic_name>
+                                    <ptr_wrapper><id>2147483650</id><data>
+                                      <base>
+                                        <base><brightness>10</brightness></base>
+                                        <transitions size="dynamic"><value0>
+                                          <time>0</time><color>rgb(0 0.5 1)</color>
+                                        </value0></transitions>
+                                      </base>
+                                      <opacity>255</opacity>
+                                    </data></ptr_wrapper>
+                                  </lighting>
+                                </data></ptr_wrapper>
+                              </value0>
+                              <value1>
+                                <polymorphic_id>2</polymorphic_id>
+                                <ptr_wrapper><id>2147483651</id><data>
+                                  <base>
+                                    <name>Wave</name><enabled>true</enabled>
+                                    <executionHints><startWithProfile>true</startWithProfile></executionHints>
+                                    <option>AllLeds</option>
+                                  </base>
+                                  <lighting>
+                                    <polymorphic_id>2147483652</polymorphic_id>
+                                    <polymorphic_name>RainbowWaveLighting</polymorphic_name>
+                                    <ptr_wrapper><id>2147483652</id><data><speed>3</speed></data></ptr_wrapper>
+                                  </lighting>
+                                </data></ptr_wrapper>
+                              </value1>
+                            </layers>
+                          </base></data></ptr_wrapper></value0></value></value0>
+                        </channelProperties>
+                      </data></ptr_wrapper></value>
+                    </value0>
+                  </properties>
+                </data></ptr_wrapper>
+              </value0>
+              <value1>
+                <polymorphic_id>2147483653</polymorphic_id>
+                <polymorphic_name>ActionsProperty::Proxy</polymorphic_name>
+                <ptr_wrapper><valid>1</valid><data><properties size="dynamic"><value0>
+                  <key>Example keyboard</key>
+                  <value><ptr_wrapper><data><actions size="dynamic">
+                    <value0>
+                      <first>
+                        <polymorphic_id>2147483654</polymorphic_id>
+                        <polymorphic_name>MacroAction</polymorphic_name>
+                        <ptr_wrapper><id>2147483653</id><data>
+                          <base>
+                            <name>Short F13</name>
+                            <repeatOptions>
+                              <repeatCount>1</repeatCount><repeatMode>NoRepeat</repeatMode>
+                              <delay>0</delay><delayMode>Constant</delayMode>
+                            </repeatOptions>
+                            <executionHints>
+                              <terminateOnSecondExec>false</terminateOnSecondExec>
+                              <restartOnSecondExec>true</restartOnSecondExec>
+                              <execHint>OnPress</execHint><retainOriginalKeyOutput>false</retainOriginalKeyOutput>
+                            </executionHints>
+                            <actionSoundPath/><attachedActions size="dynamic"/>
+                          </base>
+                          <terminationMethod>Interrupt</terminationMethod><highPriority>false</highPriority>
+                          <events size="dynamic">
+                            <value0>
+                              <polymorphic_id>2147483655</polymorphic_id>
+                              <polymorphic_name>KeyboardMacroActionEvent</polymorphic_name>
+                              <ptr_wrapper><id>2147483654</id><data>
+                                <base/><keys size="dynamic"><value0>F13</value0></keys><sub>KeyPress</sub>
+                              </data></ptr_wrapper>
+                            </value0>
+                            <value1>
+                              <polymorphic_id>2147483656</polymorphic_id>
+                              <polymorphic_name>DelayMacroActionEvent</polymorphic_name>
+                              <ptr_wrapper><id>2147483655</id><data>
+                                <base/><useRandom>false</useRandom><delay>45</delay>
+                              </data></ptr_wrapper>
+                            </value1>
+                            <value2>
+                              <polymorphic_id>7</polymorphic_id>
+                              <ptr_wrapper><id>2147483656</id><data>
+                                <base/><keys size="dynamic"><value0>F13</value0></keys><sub>KeyRelease</sub>
+                              </data></ptr_wrapper>
+                            </value2>
+                          </events>
+                        </data></ptr_wrapper>
+                      </first>
+                      <second><key>G1</key><layer>StandardLayer</layer><event>Click</event><distance>0</distance></second>
+                    </value0>
+                    <value1>
+                      <first>
+                        <polymorphic_id>2147483657</polymorphic_id>
+                        <polymorphic_name>KeyRemapAction</polymorphic_name>
+                        <ptr_wrapper><id>2147483657</id><data>
+                          <base>
+                            <name>Shift B</name>
+                            <repeatOptions><repeatCount>1</repeatCount><repeatMode>NoRepeat</repeatMode></repeatOptions>
+                            <executionHints><execHint>OnBoth</execHint><retainOriginalKeyOutput>false</retainOriginalKeyOutput></executionHints>
+                          </base>
+                          <keyName/><keyStroke size="dynamic"><value0>LeftShift</value0><value1>B</value1></keyStroke>
+                          <holdingKeyEnabled>false</holdingKeyEnabled>
+                        </data></ptr_wrapper>
+                      </first>
+                      <second><first>G2</first><second>Click</second></second>
+                    </value1>
+                    <value2>
+                      <first>
+                        <polymorphic_id>2147483658</polymorphic_id>
+                        <polymorphic_name>LaunchAction</polymorphic_name>
+                        <ptr_wrapper><id>2147483658</id><data><base><name>Not supported</name></base></data></ptr_wrapper>
+                      </first>
+                      <second><first>G3</first><second>Click</second></second>
+                    </value2>
+                  </actions></data></ptr_wrapper></value>
+                </value0></properties></data></ptr_wrapper>
+              </value1>
+            </properties>
+          </value>
+        </value0>
+      </properties>
+    </profile>
+    <coolingModes size="dynamic"><value0/></coolingModes>
+  </value0>
+</cereal>

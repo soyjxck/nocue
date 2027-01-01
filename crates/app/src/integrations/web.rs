@@ -2,13 +2,10 @@
 //! Tiny loopback-only dashboard. No filesystem routes or general IPC proxy.
 use super::{Connection, Snapshot};
 use nocue_core::{
-    config::EffectKind,
-    cooling::ProfileCatalog,
     ipc::{Adjustment, Request},
-    option::OptionValue,
     state::SystemState,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     io::{self, Read, Write},
     time::{Duration, Instant},
@@ -53,7 +50,12 @@ fn parse(head: &str) -> Option<Query<'_>> {
                 length = Some(value.parse::<usize>().ok()?)
             }
             "content-type" if !json && value.eq_ignore_ascii_case(JSON) => json = true,
-            "x-nocue" if !action && matches!((path, value), ("/api/scene", "scene") | ("/api/control", "control")) => action = true,
+            "x-nocue"
+                if !action
+                    && matches!((path, value), ("/api/scene", "scene") | ("/api/control", "control") | ("/api/studio", "studio")) =>
+            {
+                action = true
+            }
             "origin" | "host" | "content-length" | "content-type" | "transfer-encoding" | "expect" | "sec-fetch-site" | "x-nocue" => {
                 return None;
             }
@@ -66,73 +68,15 @@ fn parse(head: &str) -> Option<Query<'_>> {
     let body = length.unwrap_or_default();
     match method {
         "GET" if body == 0 => Some(Query { path, body }),
-        "POST" if (1..=512).contains(&body) && origin && json && action => Some(Query { path, body }),
+        "POST" if (1..=if path == "/api/studio" { super::studio::MAX_BYTES } else { 512 }).contains(&body) && origin && json && action => {
+            Some(Query { path, body })
+        }
         _ => None,
     }
-}
-
-fn sensor_key(id: &str) -> String {
-    if ["cpu.", "gpu.", "memory.", "cooler."].iter().any(|prefix| id.starts_with(prefix))
-        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
-    {
-        return id.to_owned();
-    }
-    // Device-qualified sensor IDs can contain a serial or port path.
-    let key = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |n, b| (n ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    format!("sensor-{key:016x}")
 }
 
 fn public_state(s: &SystemState, snapshot: &Snapshot) -> Value {
-    let preset = s.devices.iter().filter(|d| d.connected).flat_map(|d| &d.options).find_map(|o| match &o.value {
-        OptionValue::Choice(v) if o.id == "edge.dashboard" && v != "none" => Some(v),
-        _ => None,
-    });
-    let devices = s
-        .devices
-        .iter()
-        .map(|d| {
-            json!({"name":d.name,"kind":d.kind,"connected":d.connected,
-        "firmware":d.firmware,"zones":d.zones.len()})
-        })
-        .collect::<Vec<_>>();
-    let channels = s
-        .channels
-        .iter()
-        .map(|c| {
-            json!({"name":c.name,"kind":c.kind,"rpm":c.rpm,
-        "duty":c.duty,"target":c.target})
-        })
-        .collect::<Vec<_>>();
-    let sensors = s
-        .sensors
-        .iter()
-        .map(|sensor| {
-            json!({
-                "key":sensor_key(&sensor.id),"name":sensor.name,"kind":sensor.kind,"value":s.values.get(&sensor.id)
-            })
-        })
-        .collect::<Vec<_>>();
-    let alerts = s.alerts.iter().map(|a| json!({"level":a.level,"message":a.message})).collect::<Vec<_>>();
-    let scenes = snapshot
-        .config
-        .iter()
-        .flat_map(|c| &c.scenes)
-        .map(|scene| {
-            json!({
-                "id":scene.id,"name":scene.name,"active":s.scenes.contains(&scene.id)
-            })
-        })
-        .collect::<Vec<_>>();
-    let controls = snapshot.config.as_ref().map(|config| {
-        let catalog = nocue_engine::Catalog::new();
-        let profiles =
-            catalog.built_in().iter().chain(&config.cooling.profiles).map(|p| json!({"id":p.id,"name":p.name})).collect::<Vec<_>>();
-        let effects = EffectKind::ALL.iter().map(|k| json!({"id":k,"name":k.name()})).collect::<Vec<_>>();
-        json!({"profile":config.cooling.active_profile_id,"profiles":profiles,"lights":config.lighting.enabled,
-            "brightness":config.lighting.brightness,"effect":config.lighting.effect.kind,"effects":effects})
-    });
-    json!({"controls":controls,"cooling":s.cooling,"profile":s.active_profile_id,"preset":preset,"devices":devices,
-        "channels":channels,"sensors":sensors,"alerts":alerts,"scenes":scenes})
+    nocue_engine::public::public_state(s, snapshot.config.as_deref())
 }
 
 fn control(body: &[u8], snapshot: &Snapshot) -> Option<Request> {
@@ -188,9 +132,18 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
         return send(stream, "403 Forbidden", JSON, b"{}");
     };
     let received = used - head.len();
-    if received > request.body || rest.len() < request.body {
+    if received > request.body {
         return send(stream, "400 Bad Request", JSON, b"{}");
     }
+    // Only allocate a full frame after checking the host, origin, path and length.
+    let mut frame;
+    let rest = if request.body > rest.len() {
+        frame = vec![0; request.body];
+        frame[..received].copy_from_slice(&rest[..received]);
+        frame.as_mut_slice()
+    } else {
+        rest
+    };
     if received < request.body {
         cx.fill(stream, &mut rest[received..request.body], start)?;
     }
@@ -202,6 +155,31 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
     match request.path {
         "/" | "/index.html" => ok(stream, "text/html; charset=utf-8", include_bytes!("index.html")),
         "/dashboard.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("dashboard.js")),
+        "/studio" | "/studio/" => ok(stream, "text/html; charset=utf-8", include_bytes!("studio/index.html")),
+        "/studio/core.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("studio/core.js")),
+        "/studio/studio.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("studio/studio.js")),
+        "/studio/style.css" => ok(stream, "text/css; charset=utf-8", include_bytes!("studio/style.css")),
+        "/api/studio" => {
+            let Some(state) = snapshot.current() else { return send(stream, "503 Service Unavailable", JSON, b"{}") };
+            if request.body == 0 {
+                let Some(config) = snapshot.config.as_deref() else { return send(stream, "503 Service Unavailable", JSON, b"{}") };
+                let doc = super::studio::layout(state, config);
+                return ok(stream, JSON, doc.to_string().as_bytes());
+            }
+            let Some(requests) = super::studio::decode(state, &rest[..request.body]) else {
+                return send(stream, "400 Bad Request", JSON, b"{}");
+            };
+            for request in requests {
+                if cx.stopped()
+                    || start.elapsed() > Duration::from_secs(2)
+                    || cx.snapshot().current().is_none()
+                    || cx.service.call(request, None).is_err()
+                {
+                    return send(stream, "409 Conflict", JSON, b"{}");
+                }
+            }
+            ok(stream, JSON, br#"{"ok":true}"#)
+        }
         "/style.css" => ok(stream, "text/css; charset=utf-8", include_bytes!("style.css")),
         "/manifest.webmanifest" => ok(stream, "application/manifest+json", include_bytes!("manifest.webmanifest")),
         "/icon.svg" => ok(stream, "image/svg+xml", include_bytes!("../../../../docs/images/nocue.svg")),
@@ -241,6 +219,7 @@ mod tests {
         scene::Scene,
         sensor::{SensorInfo, SensorKind},
     };
+    use nocue_engine::public::sensor_key;
     #[test]
     fn browser_writes_require_explicit_matching_origin_and_bounded_json() {
         let text = format!(

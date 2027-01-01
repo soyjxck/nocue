@@ -11,7 +11,8 @@ use std::{
 use nocue_core::{
     config::NoCueConfig,
     device::{ChannelKind, CoolingChannel, CoolingReading, DeviceIdentity, Handback, LedZone, LightingDevice, Measured},
-    scene::Moment,
+    option::OptionValue,
+    scene::{Moment, Signals, scene_option},
     sensor::{SensorInfo, SensorKind, SensorSnapshot, ids},
     state::{Alert, AlertLevel, CoolingStatus, DeviceKind, DeviceState, Stranger, SystemState},
     store::{Log, Settings, SettingsStore},
@@ -136,7 +137,7 @@ pub(crate) struct Hub {
     pub blocked: AtomicBool,
     /// Somebody else changes the duties, so perhaps iCUE is there and nobody has noticed.
     pub is_suspicious: AtomicBool,
-    refreshing: Mutex<()>,
+    refreshing: Mutex<Signals>,
     /// In the order in which the coolers turned up.
     coolers: Mutex<Vec<(String, Report)>>,
     /// Everything that is measured, put together once whenever something of it is new: lights ask for it with every frame.
@@ -324,7 +325,7 @@ impl Hub {
     /// Shows the loops the settings as they are now. Called after every change, and now and then in case one was missed.
     pub fn refresh(&self, store: &dyn SettingsStore) {
         // One at a time, or an older look could be published after a newer one. No loop ever waits for this lock.
-        let _turn = lock(&self.refreshing);
+        let mut signals = lock(&self.refreshing);
         let mut now = store.current();
         self.alert("settings", now.problem.clone());
         if now.usable {
@@ -338,9 +339,17 @@ impl Hub {
             }
         }
         let saved = now.config.clone();
-        let on = saved.scenes_on(&self.stage.of((self.session)()), (self.moment)());
+        let moment = (self.moment)();
+        let sample = self.sensors();
+        let blocked = self.blocked.load(SeqCst);
+        let fresh = !blocked && self.clock.now().saturating_sub(sample.sensors.at) < FRESH;
+        let missing = Default::default();
+        let values = if fresh { &sample.sensors.values } else { &missing };
+        let worst = lock(&self.alerts).values().map(|alert| alert.level).max().max(blocked.then_some(AlertLevel::Warning));
+        signals.observe(&saved.scenes, moment.now, values, worst);
+        let on = saved.scenes_with(&self.stage.of((self.session)()), moment, &signals);
         if !on.is_empty() {
-            now.config = saved.with_scenes(&on, |device, option| self.is_passing(device, option)).into();
+            now.config = saved.with_scene_values(&on, |device, option, value| self.passes(device, option, Some(value))).into();
         }
         if now.config.cooling.profiles.iter().any(|profile| !profile.groups.is_empty()) {
             now.config = NoCueConfig::clone(&now.config).with_group_rules().into();
@@ -351,8 +360,12 @@ impl Hub {
 
     /// Whether a device that is there forgets this option by itself, so that a scene may change it.
     pub fn is_passing(&self, device: &str, option: &str) -> bool {
+        self.passes(device, option, None)
+    }
+
+    fn passes(&self, device: &str, option: &str, value: Option<&OptionValue>) -> bool {
         let says = |state: &DeviceState| {
-            state.id == device && state.options.iter().any(|known| known.id == option && !known.is_kept && !known.reopens)
+            state.id == device && scene_option(state, option).is_some_and(|known| value.is_none_or(|value| known.kind.fits(value)))
         };
         [&self.lamps, &self.screens, &self.keys].into_iter().any(|job| lock(job).values().any(says))
             || lock(&self.meters).values().any(|(state, _)| says(state))
@@ -423,7 +436,9 @@ impl Hub {
                 }
             }
             let sample = self.sensors();
-            report.values.clone_from(&sample.sensors.values);
+            if self.clock.now().saturating_sub(sample.sensors.at) < FRESH {
+                report.values.clone_from(&sample.sensors.values);
+            }
             report.sensors.clone_from(&sample.info);
             for job in [&self.screens, &self.lamps, &self.keys] {
                 lock(job).values().for_each(|device| add_job(&mut report.devices, device));

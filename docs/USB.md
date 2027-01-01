@@ -2,7 +2,7 @@
 
 [Compatibility guide](COMPATIBILITY.md) · [OpenLinkHub feature comparison](OPENLINKHUB.md)
 
-noCUE names **301** product IDs and registers **242** of them. **188 of 188** Corsair IDs in [OpenLinkHub’s registry](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/devices/devices.go#L756) also occur in noCUE’s driver lists. The last column flags differences with [OpenLinkHub’s published list](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/docs/supported-devices.md).
+noCUE names **301** product IDs and registers **254** of them. **188 of 188** Corsair IDs in [OpenLinkHub’s registry](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/devices/devices.go#L756) also occur in noCUE’s driver lists. The last column flags differences with [OpenLinkHub’s published list](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/docs/supported-devices.md).
 
 Search for the four digits after `PID_` in a Windows hardware ID with `VID_1B1C`. A single device can have different IDs for its cable, receiver and radio connection. A dash means there is no direct USB registration in that list. Some devices connect only through a hub or receiver.
 
@@ -122,10 +122,10 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `1B08` | K95 | — | — |
 | `1B09` | K70 | — | — |
 | `1B11` | K95 RGB | lights | Registered |
-| `1B12` | M65 RGB | — | — |
+| `1B12` | M65 RGB | lights | — |
 | `1B13` | K70 RGB | lights | Registered |
 | `1B14` | SABRE RGB OPTICAL (first version) | — | — |
-| `1B15` | STRAFE (red, first version) | — | — |
+| `1B15` | STRAFE (red, first version) | lights | — |
 | `1B17` | K65 RGB | lights | Registered |
 | `1B19` | SABRE RGB LASER | — | — |
 | `1B1B` | Gaming H2100 | — | — |
@@ -141,31 +141,31 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `1B2A` | VOID USB | lights, meter | — |
 | `1B2D` | K95 RGB PLATINUM | keys, lights | Registered |
 | `1B2E` | M65 PRO RGB | keys, lights | Registered |
-| `1B2F` | SABRE RGB | — | — |
-| `1B32` | SABRE RGB OPTICAL | — | — |
+| `1B2F` | SABRE RGB | lights | — |
+| `1B32` | SABRE RGB OPTICAL | lights | — |
 | `1B33` | K70 LUX RGB | lights | Registered |
 | `1B34` | GLAIVE RGB | keys, lights | Registered |
-| `1B35` | DARK CORE RGB | — | — |
+| `1B35` | DARK CORE RGB | meter | — |
 | `1B36` | K70 LUX | lights | Registered |
 | `1B37` | K65 LUX RGB | lights | — |
 | `1B38` | K70 RGB RAPIDFIRE | keys, lights | Registered |
 | `1B39` | K65 RGB RAPIDFIRE | lights | Registered |
 | `1B3A` | K70 RAPIDFIRE (red) | — | — |
 | `1B3B` | MM800 RGB POLARIS | lights | Registered |
-| `1B3C` | HARPOON RGB | — | — |
+| `1B3C` | HARPOON RGB | lights | — |
 | `1B3D` | K55 RGB | keys, lights | Registered |
 | `1B3E` | SCIMITAR PRO RGB | keys, lights | Registered |
 | `1B3F` | K68 (red) | lights | — |
-| `1B40` | K63 | — | — |
+| `1B40` | K63 | lights | — |
 | `1B41` | K66 | — | — |
 | `1B44` | STRAFE (red) | lights | — |
-| `1B45` | K63 WIRELESS | — | — |
+| `1B45` | K63 WIRELESS | meter | — |
 | `1B48` | STRAFE RGB MK.2 | keys, lights | Registered |
 | `1B49` | K70 RGB MK.2 | keys, lights | Registered |
 | `1B4B` | DARK CORE RGB SE | meter | Registered |
 | `1B4C` | IRONCLAW RGB WIRELESS | keys, lights, meter | Registered |
 | `1B4F` | K68 RGB | keys, lights | Registered |
-| `1B50` | K63 WIRELESS receiver | — | — |
+| `1B50` | K63 WIRELESS receiver | meter | — |
 | `1B51` | DARK CORE RGB SE receiver | meter | Registered |
 | `1B55` | K70 RGB MK.2 LOW PROFILE | keys, lights | Registered |
 | `1B5A` | M65 RGB ELITE | keys, lights | Registered |
@@ -173,7 +173,7 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `1B5D` | IRONCLAW RGB | keys, lights | Registered |
 | `1B5E` | HARPOON RGB WIRELESS | keys, lights, meter | Registered |
 | `1B62` | K57 RGB WIRELESS receiver | meter | — |
-| `1B64` | DARK CORE RGB receiver | — | — |
+| `1B64` | DARK CORE RGB receiver | meter | — |
 | `1B65` | HARPOON RGB WIRELESS receiver | meter | Registry only |
 | `1B66` | SLIPSTREAM receiver of the IRONCLAW RGB WIRELESS | meter | — |
 | `1B6B` | K70 RGB MK.2 SE | keys, lights | Registered |
@@ -194,10 +194,10 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `1B83` | K60 PRO (one colour) | — | — |
 | `1B89` | K95 RGB PLATINUM XT | keys, lights | Registered |
 | `1B8B` | SCIMITAR RGB ELITE | keys, lights | Registered |
-| `1B8C` | K63 WIRELESS | — | — |
+| `1B8C` | K63 WIRELESS | meter | — |
 | `1B8D` | K60 RGB PRO SE | keys, lights | — |
 | `1B8E` | iCUE NEXUS | Optional dashboard and touch | Registered |
-| `1B8F` | K63 WIRELESS receiver | — | — |
+| `1B8F` | K63 WIRELESS receiver | meter | — |
 | `1B93` | KATAR PRO | keys, lights | Registered |
 | `1B94` | KATAR PRO WIRELESS receiver | meter | Registered |
 | `1B98` | SABRE RGB PRO WIRELESS | keys, lights, meter | Registered |

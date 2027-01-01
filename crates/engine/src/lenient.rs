@@ -71,6 +71,7 @@ pub(crate) fn read(json: &str) -> Result<NoCueConfig, String> {
         // When it comes up decides how fast the fans run, if it has a profile, and so does whether it is the one that was chosen.
         if scene.get::<Option<String>>("profileId").flatten().is_some() {
             let _ = scene.get::<String>("id");
+            let _ = scene.get::<bool>("requireAll");
             scene.list("cues").unwrap_or_default().into_iter().for_each(|cue| _ = scene.read::<Cue>(cue));
         }
     }
@@ -252,6 +253,13 @@ fn group(from: &Values<'_>) -> FanGroup {
 }
 
 fn scene(from: &Values<'_>) -> Scene {
+    let require_all = from.get("requireAll").unwrap_or_default();
+    let raw = from.list("cues").unwrap_or_default();
+    let count = raw.len();
+    let mut cues: Vec<_> = raw.into_iter().filter_map(|one| from.read::<Cue>(one)).take(MAX_CUES).collect();
+    if require_all && count != cues.len() {
+        cues.clear();
+    }
     Scene {
         id: from.get("id").unwrap_or_default(),
         name: from.get("name").unwrap_or_default(),
@@ -260,7 +268,8 @@ fn scene(from: &Values<'_>) -> Scene {
         screen: from.optional("screen", screen),
         screens: from.map("screens", |_| true, screen),
         options: from.map("options", |_| true, options),
-        cues: from.list("cues").unwrap_or_default().into_iter().filter_map(|one| from.read::<Cue>(one)).take(MAX_CUES).collect(),
+        require_all,
+        cues,
     }
 }
 

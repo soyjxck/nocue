@@ -3,6 +3,7 @@
 mod actuation;
 mod bench;
 mod bytes;
+mod calibration;
 mod devices;
 mod firmware;
 mod hands;

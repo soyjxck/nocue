@@ -70,10 +70,33 @@ pub fn output(state: &SystemState, device: &DeviceState) -> Option<String> {
 
 /// Keep new or vendor-specific measurements in the normal readings grid.
 pub fn in_panel(part: &str) -> bool {
-    matches!(part, "power.out" | "power.rated" | "load" | "power.in.estimated" | "efficiency.estimated")
-        || part.split_once('.').is_some_and(|(rail, quantity)| {
-            RAILS.iter().any(|(key, _)| rail == *key) && matches!(quantity, "voltage" | "current" | "power")
-        })
+    matches!(
+        part,
+        "power.out" | "power.rated" | "load" | "power.in.estimated" | "efficiency.estimated" | "fan.manual" | "fan.duty" | "ocp.multi"
+    ) || part
+        .split_once('.')
+        .is_some_and(|(rail, quantity)| RAILS.iter().any(|(key, _)| rail == *key) && matches!(quantity, "voltage" | "current" | "power"))
+}
+
+fn controls(state: &SystemState, id: &str) -> String {
+    let fan = match value(state, id, "fan.manual") {
+        Some(0.0) => Some("Automatic fan".to_owned()),
+        Some(1.0) => Some(match value(state, id, "fan.duty").filter(|v| *v <= 100.0) {
+            Some(duty) => format!("Manual fan · {duty:.0}% requested"),
+            None => "Manual fan · request unknown".to_owned(),
+        }),
+        _ => None,
+    };
+    let protection = match value(state, id, "ocp.multi") {
+        Some(0.0) => Some("Single-rail +12 V protection"),
+        Some(1.0) => Some("Multi-rail +12 V protection"),
+        _ => None,
+    };
+    let mut parts: Vec<_> = [fan.as_deref(), protection].into_iter().flatten().collect();
+    if !parts.is_empty() {
+        parts.push("Read only");
+    }
+    parts.join("  ·  ")
 }
 
 pub fn panel(state: &SystemState, device: &DeviceState) -> (PowerSummary, Vec<RailReading>) {
@@ -92,12 +115,13 @@ pub fn panel(state: &SystemState, device: &DeviceState) -> (PowerSummary, Vec<Ra
         read("efficiency.estimated", Load).map(|n| format!("{n} efficiency")),
     ];
     let summary = PowerSummary {
+        controls: controls(state, &device.id).into(),
         output: output.unwrap_or_default().into(),
         rating: read("power.rated", Power).unwrap_or_default().into(),
         load: load.map(|n| units::reading("", n, Load, false)).unwrap_or_default().into(),
         fraction: (load.unwrap_or_default() / 100.0).min(1.0) as f32,
         estimates: estimates.into_iter().flatten().collect::<Vec<_>>().join("  ·  ").into(),
-        ..Default::default()
+        linked: Default::default(),
     };
     let rails = RAILS.into_iter().filter_map(|(key, name)| {
         let voltage = read(&format!("{key}.voltage"), Voltage);
@@ -116,6 +140,22 @@ pub fn panel(state: &SystemState, device: &DeviceState) -> (PowerSummary, Vec<Ra
 mod tests {
     use super::*;
     use crate::demo::service;
+
+    #[test]
+    fn fixed_requests_need_an_explicit_manual_mode_on_the_same_supply() {
+        let mut state = SystemState::default();
+        state.values.insert("psu/fan.duty".into(), 40.0);
+        state.values.insert("other/fan.manual".into(), 1.0);
+        assert!(controls(&state, "psu").is_empty());
+        state.values.insert("psu/fan.manual".into(), 0.0);
+        assert_eq!(controls(&state, "psu"), "Automatic fan  ·  Read only");
+        state.values.insert("psu/fan.manual".into(), 1.0);
+        state.values.insert("psu/ocp.multi".into(), 1.0);
+        assert_eq!(controls(&state, "psu"), "Manual fan · 40% requested  ·  Multi-rail +12 V protection  ·  Read only");
+        state.values.insert("psu/fan.duty".into(), 255.0);
+        state.values.insert("psu/ocp.multi".into(), 0.0);
+        assert!(controls(&state, "psu").contains("request unknown  ·  Single-rail"));
+    }
 
     #[test]
     fn link_estimates_stay_with_their_hub_and_keep_the_rail_order() {

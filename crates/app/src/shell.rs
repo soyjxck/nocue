@@ -43,6 +43,11 @@ pub enum Body {
     },
     /// What was found in iCUE, with a tick for each thing to bring over.
     Import(Box<ImportPlan>),
+    /// An absent key section cannot be selected. An empty one can clear existing assignments.
+    Review {
+        notes: Vec<String>,
+        keys: Option<bool>,
+    },
 }
 
 /// Only ever asked because the user pressed something.
@@ -74,7 +79,7 @@ impl Question {
 
     pub fn can_accept(&self) -> bool {
         match &self.body {
-            Body::Nothing => true,
+            Body::Nothing | Body::Review { .. } => true,
             Body::Name { value, problem, .. } => problem(value).is_none(),
             Body::Import(plan) => plan.profiles.iter().chain(&plan.pictures).any(|t| t.on),
         }
@@ -184,12 +189,21 @@ impl Shell {
         data.set_accept(question.accept.into());
         data.set_cancel("Cancel".into());
         data.set_can_accept(question.can_accept());
-        let (mut entry, mut plan) = (None, None);
+        let (mut entry, mut plan, mut notes, mut keys) = (None, None, &[][..], None);
         match &question.body {
             Body::Nothing => {}
             Body::Name { label, value, problem } => entry = Some((*label, value, problem(value))),
-            Body::Import(import) => plan = Some(import),
+            Body::Import(import) => {
+                plan = Some(import);
+                notes = &import.found.notes;
+            }
+            Body::Review { notes: review, keys: include } => {
+                notes = review;
+                keys = *include;
+            }
         }
+        data.set_can_restore_keys(keys.is_some());
+        data.set_restore_keys(keys.unwrap_or(false));
         data.set_has_entry(entry.is_some());
         if let Some((label, value, problem)) = entry {
             data.set_entry_label(label.into());
@@ -199,7 +213,7 @@ impl Shell {
         let row = |t: &Tick| TickRow { name: t.name.as_str().into(), detail: t.detail.as_str().into(), ticked: t.on };
         data.set_profiles(self.profiles.show(plan.iter().flat_map(|p| &p.profiles).map(row)));
         data.set_pictures(self.pictures.show(plan.iter().flat_map(|p| &p.pictures).map(row)));
-        data.set_notes(self.notes.show(plan.iter().flat_map(|p| &p.found.notes).map(|n| n.as_str().into())));
+        data.set_notes(self.notes.show(notes.iter().map(|n| n.as_str().into())));
         data.set_open(true);
     }
 }

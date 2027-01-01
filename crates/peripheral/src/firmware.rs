@@ -115,23 +115,32 @@ impl State {
     }
 }
 
+// Resume can only ask for mode and version. Never start a login or negotiate a session
+// with a device whose firmware may just have changed.
+fn readback_format(pid: u16, width: usize) -> Option<Wrapping> {
+    model(pid)?;
+    match (pid, crate::by_product(pid)?.speech) {
+        (0x2B0D | 0x2B0E, crate::Speech::Session { number: 0, has_login: false }) if width == 1025 => {
+            Some(Wrapping::Session { target: 0, session: 0 })
+        }
+        (0x2B0D | 0x2B0E, _) => None,
+        (_, crate::Speech::First) => Some(Wrapping::V1(0)),
+        _ => None,
+    }
+}
+
 /// Only a single, known wired command collection is eligible. Do not coalesce duplicate paths
 /// the way ordinary discovery can. Any ambiguous or inaccessible identity is a reason to wait.
 fn eligible(all: &[HidInfo], pid: u16) -> Option<&HidInfo> {
     let name = model(pid)?;
     let device = crate::by_product(pid)?;
-    if device.name != name
-        || device.speech != crate::Speech::First
-        || device.kind() != kind(pid)?
-        || device.has_battery
-        || device.is_nameless
-        || device.waits_for.is_some()
-    {
+    if device.name != name || device.kind() != kind(pid)? || device.has_battery || device.is_nameless || device.waits_for.is_some() {
         return None;
     }
     let ports = || all.iter().filter(|p| p.vendor_id == CORSAIR && p.product_id == pid);
     let mut commands = ports().filter(|p| p.usage_page == BRAGI && p.usage == QUESTIONS);
     let info = commands.next()?;
+    readback_format(pid, info.input_len)?;
     let serial = sensible(info.serial.as_deref())?;
     if commands.next().is_some()
         || info.interface != Some(1)
@@ -204,10 +213,11 @@ impl PeripheralFamily {
         let limit = Limit::time_only(TIME);
         self.drain(gate, target.pid, &limit)?;
         let info = gate.fresh(target)?;
+        let format = readback_format(target.pid, info.input_len).ok_or(CHANGED)?;
         // The change lock and persistent reservation exclude all ordinary opens. This single
         // inspection deliberately bypasses Unit::open, login, lights and restoring saved options.
         let hid = gate.hid.open_verified(&info).map_err(|_| CHANGED)?;
-        let wire = Wire::new(hid, Wrapping::V1(0), own_mutex()).map_err(|_| NOT_READY)?;
+        let wire = Wire::new(hid, format, own_mutex()).map_err(|_| NOT_READY)?;
         let read = || -> DeviceResult<String> {
             if wire.call(&limit).mode()? != DeviceMode::Onboard {
                 return Err(DeviceError::not_allowed(NOT_READY));
@@ -272,9 +282,14 @@ impl FirmwareControl for PeripheralFamily {
             }
             state.problem = Some(PENDING.into());
         }
-        let found = self.read_back(gate, target)?;
+        // Keep the reason visible after the request's short-lived notification disappears.
+        let found = self.read_back(gate, target).inspect_err(|reason| {
+            lock(&gate.state).problem = Some(reason.clone());
+        })?;
         if version(&found) < version(&target.version) {
-            return Err("The device reports older firmware. Leave it paused and check with Corsair support.".into());
+            let reason = "The device reports older firmware. Leave it paused and check with Corsair support.";
+            lock(&gate.state).problem = Some(reason.into());
+            return Err(reason.into());
         }
         gate.finish()?;
         Ok(found)
@@ -319,9 +334,17 @@ impl Gate {
 
     fn fresh(&self, target: &FirmwareTarget) -> Result<HidInfo, String> {
         let all = self.inspect()?;
-        let info = eligible(&all, target.pid).ok_or(CHANGED)?;
+        let matches = all.iter().filter(|p| p.vendor_id == CORSAIR && p.product_id == target.pid);
+        if matches.clone().next().is_none() {
+            return Err("Still waiting for the original device. Let the updater finish before reconnecting it by USB.".into());
+        }
+        if matches.filter(|p| p.usage_page == BRAGI && p.usage == QUESTIONS).count() > 1 {
+            return Err("More than one matching interface. Once the updater has closed, connect only the original device.".into());
+        }
+        let info =
+            eligible(&all, target.pid).ok_or("Cannot verify the USB interfaces. Wait for the updater to finish and check the cable.")?;
         if info.serial.as_deref() != target.id.split_once(':').map(|(_, serial)| serial) {
-            return Err(CHANGED.into());
+            return Err("A different device of this model is connected. Use the original device after the updater closes.".into());
         }
         Ok(info.clone())
     }

@@ -63,7 +63,7 @@ pub(crate) trait Keys: Send + Sync {
     fn hear(&self, event: &ServiceEvent);
     fn set_scenes(&self, on: &[String]);
     fn jobs(&self) -> Arc<Bindings>;
-    fn replace(&self, jobs: Bindings) -> Result<(), String>;
+    fn replace_if_unchanged(&self, expected: &Bindings, jobs: Bindings) -> Result<(), String>;
     fn close(&self);
 }
 
@@ -80,8 +80,8 @@ impl Keys for Hands {
         self.jobs()
     }
 
-    fn replace(&self, jobs: Bindings) -> Result<(), String> {
-        self.replace(jobs)
+    fn replace_if_unchanged(&self, expected: &Bindings, jobs: Bindings) -> Result<(), String> {
+        self.replace_if_unchanged(Some(expected), jobs)
     }
 
     fn close(&self) {
@@ -221,7 +221,7 @@ impl Shared {
             }
             ServiceEvent::State(state) => {
                 self.recorder.hear(state);
-                self.turn(|scenes, now| scenes.stage.state(&state.scenes, now));
+                self.turn(|scenes, now| scenes.stage.observe(state, now));
             }
             ServiceEvent::Key(_) => {}
         }

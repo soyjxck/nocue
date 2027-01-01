@@ -21,7 +21,7 @@ use crate::{
     mail::Mail,
     pages::{
         colors::to_slint,
-        cooling::{CoolingPage, Plan},
+        cooling::{Calibration, CoolingPage, Plan},
         devices::DevicesPage,
         home::HomePage,
         lighting::LightingPage,
@@ -49,6 +49,8 @@ pub struct Core {
     pub firmware: crate::firmware::Firmware,
     pub updates: crate::updates::Updates,
     pub integrations: crate::integrations::Integrations,
+    pub calibration: Calibration,
+    pub backups: crate::pages::settings::backup::Transfers,
     pub keys: keys::Assignments,
     pub parts: AppParts,
     pub desk: Arc<dyn Desk>,
@@ -167,6 +169,8 @@ impl App {
                 firmware: Default::default(),
                 updates: Default::default(),
                 integrations: Default::default(),
+                calibration: Calibration::default(),
+                backups: Default::default(),
                 parts,
                 desk,
                 session,
@@ -194,8 +198,10 @@ impl App {
     pub fn on_event(&mut self, event: ServiceEvent) {
         self.core.firmware.hear(&event);
         self.core.integrations.update(&event);
+        let now = self.core.now();
+        self.core.calibration.hear(&event, now);
         let is_new_connection = matches!(event, ServiceEvent::Connected);
-        self.core.session.on_event(event, self.core.now());
+        self.core.session.on_event(event, now);
         if is_new_connection {
             // The library may have changed while nobody was listening.
             self.screen(|page, _| page.forget_library());
@@ -407,7 +413,10 @@ impl App {
 
     /// Whether something that the user did is still on its way to the service.
     pub fn is_saving(&self) -> bool {
-        !self.core.session.is_settled() || self.open.as_ref().is_some_and(|open| open.screen.is_adding())
+        self.core.backups.writing()
+            || self.core.keys.is_saving()
+            || !self.core.session.is_settled()
+            || self.open.as_ref().is_some_and(|open| open.screen.is_adding())
     }
 
     /// Has Windows say what the user must know while nobody is looking at the window.

@@ -361,6 +361,10 @@ fn receive(shared: &Shared, reader: &mut Reader) -> io::Result<Received> {
     let request = wire::parse_request(&text);
     drop(text);
     match (request, head.file) {
+        (Some(request @ Request::RestoreIfUnchanged(_)), 1..=MAX_MESSAGE_BYTES) => {
+            let expected = wire::read_part(reader, head.file, Instant::now() + limits.file)?;
+            Ok(Ok((request, Some(expected))))
+        }
         (Some(request @ Request::AddMedia { .. }), 1..) => {
             let file = wire::read_part(reader, head.file, Instant::now() + limits.file)?;
             Ok(Ok((request, Some(file))))
@@ -368,6 +372,7 @@ fn receive(shared: &Shared, reader: &mut Reader) -> io::Result<Received> {
         // Nobody asked for these bytes, so nobody reads them.
         (_, 1..) => Err(io::ErrorKind::InvalidData.into()),
         (Some(Request::AddMedia { .. }), 0) => Ok(Err(NO_PICTURE)),
+        (Some(Request::RestoreIfUnchanged(_)), 0) => Ok(Err(NOT_UNDERSTOOD)),
         (Some(request), 0) => Ok(Ok((request, None))),
         (None, 0) => Ok(Err(NOT_UNDERSTOOD)),
     }

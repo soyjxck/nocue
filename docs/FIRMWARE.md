@@ -1,8 +1,12 @@
 # Device firmware without iCUE
 
-**Windows preview 0.2.2.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
+**Windows preview 0.3.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
 
 **Test status** · The Windows handoff has simulated tests only. A spare wired KATAR PRO XT with another input device available is the first hardware test candidate. There is no native flasher. Commander CORE, ELITE LCD, wireless devices and receivers remain read-only for firmware.
+
+## Offline checks in 0.3.0
+
+The [firmware and recovery guide](../integrations/firmware/README.md) covers model lookup, reviewing a saved handoff and checking local LVFS packages for supported mice. The tool can run without a connected device. Successful package checks alone do not establish the board revision, bootloader behaviour or a reliable recovery path. The only in-app update route for devices remains the vendor handoff below.
 
 ## Check or update a device
 
@@ -19,6 +23,8 @@ While a device is paused, noCUE blocks launching its own installer from Settings
 
 **Clear pause** is for a permanently removed device only. It becomes available after at least a minute of successful scans without the model or matching serial, if there are no indications of an unknown, inaccessible or bootloader device. noCUE checks again on confirmation. Never disconnect a device to clear a pause during a firmware update.
 
+When verification fails, Devices shows the last reason until you try again. A missing device, a different serial number, duplicate command interfaces or an unexpected interface shape all leave the pause in place. Do not disconnect anything during an update.
+
 ## Eligible wired models
 
 | Product | USB product IDs under vendor `1B1C` |
@@ -32,8 +38,11 @@ While a device is paused, noCUE blocks launching its own installer from Settings
 | K70 CORE TKL, K70 MAX, K70 PRO TKL | `2B01`, `1BC0`, `2B14` respectively |
 | K70 RGB PRO | `1BB3`, `1BC4`, `1BD4` |
 | K70 RGB TKL CHAMPION SERIES | `1BB9` |
+| VANGUARD 96, VANGUARD 96 PRO (0.3.0) | `2B0D`, `2B0E` respectively |
 
-These 23 IDs match noCUE’s wired Bragi driver and names on [Corsair’s published list](https://www.corsair.com/us/en/explorer/gamer/accessories/corsair-firmware-update-utility-everything-you-need-to-know/). The service also checks for one matching command interface, a matching input collection, a usable serial, a runtime firmware version and no conflicting control session. The browser makes the final compatibility decision. A variant with a different descriptor may remain read-only. K70 RGB PRO `1BC6` has a second driver path, so noCUE cannot reserve it exclusively.
+Version 0.3.0 adds two wired VANGUARD models to the 23 USB IDs in 0.2.2. Both require matching 1,025-byte reports. Verification uses session zero and reads mode, version and mode again, without login or settings writes. Wireless variants remain excluded.
+
+These 25 IDs match noCUE’s wired Bragi driver and names on [Corsair’s published list](https://www.corsair.com/us/en/explorer/gamer/accessories/corsair-firmware-update-utility-everything-you-need-to-know/). The service also checks for one matching command interface, a matching input collection, a usable serial, a runtime firmware version and no conflicting control session. The browser makes the final compatibility decision. A variant with a different descriptor may remain read-only. K70 RGB PRO `1BC6` has a second driver path, so noCUE cannot reserve it exclusively.
 
 ## Sources and limits
 

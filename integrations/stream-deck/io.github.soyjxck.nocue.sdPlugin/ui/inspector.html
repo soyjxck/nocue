@@ -1,0 +1,26 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src ws://127.0.0.1:*">
+  <title>noCUE key settings</title>
+  <link rel="stylesheet" href="inspector.css">
+  <script defer src="inspector.js"></script>
+</head>
+<body>
+  <fieldset id="settings" disabled>
+    <label hidden id="modeRow">Press<select id="mode"></select></label>
+    <label hidden id="choiceRow"><span id="title"></span><select id="choice"></select></label>
+    <label hidden id="unitRow">Temperature
+      <select id="unit"><option value="C">Celsius (°C)</option><option value="F">Fahrenheit (°F)</option></select>
+    </label>
+    <label hidden id="brightnessRow">Brightness %
+      <input id="brightness" type="number" min="0" max="100" step="1" placeholder="0 to 100" required>
+    </label>
+    <label>Key label<input id="label" type="text" maxlength="10" placeholder="Automatic"></label>
+  </fieldset>
+  <p id="hint"></p>
+  <p id="status" role="status">Connecting to Stream Deck…</p>
+</body>
+</html>

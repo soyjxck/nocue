@@ -169,6 +169,46 @@ impl DevicesPage {
         find(session, self.open.as_deref()?)?.options.iter().find(|o| o.id == id)
     }
 
+    pub fn edit_label(&self, cx: &mut Cx<'_>, option: &str, value: String) {
+        let (Some(device), Some(info)) = (self.open.clone(), self.option(&cx.core.session, option)) else { return };
+        let OptionKind::Text { max } = info.kind else { return };
+        let option = option.to_owned();
+        cx.shell.ask(Question {
+            title: info.name.clone(),
+            text: format!("Up to {max} characters. Leave empty to clear the label."),
+            accept: "Save",
+            body: Body::Name {
+                label: "Label",
+                value,
+                problem: Box::new(move |value| {
+                    if !value.bytes().all(|b| (32..=126).contains(&b)) {
+                        Some("Use English letters, numbers, spaces or basic punctuation.")
+                    } else {
+                        (value.len() > max).then_some("This label is too long.")
+                    }
+                }),
+            },
+            then: Box::new(move |app, body| {
+                let Body::Name { value, .. } = body else { return };
+                let session = &app.core.session;
+                let Some(info) = find(session, &device).and_then(|d| d.options.iter().find(|o| o.id == option)) else { return };
+                let value = OptionValue::Choice(value);
+                if !matches!(info.kind, OptionKind::Text { .. }) || !info.kind.fits(&value) {
+                    return;
+                }
+                let usual = value == info.usual;
+                let now = app.core.now();
+                app.core.session.change_device(&device, Pace::Click, now, |config| {
+                    if usual {
+                        config.options.remove(&option);
+                    } else {
+                        config.options.insert(option, value);
+                    }
+                });
+            }),
+        });
+    }
+
     /// One click is one decision.
     pub fn set(&mut self, cx: &mut Cx<'_>, option: &str, value: OptionValue) {
         self.let_go(cx);
@@ -348,6 +388,7 @@ impl DevicesPage {
 
         let (summary, rails) = device.zip(session.state()).map(|(d, state)| super::power::panel(state, d)).unwrap_or_default();
         data.set_supply(summary);
+        data.set_receiver(is_there && (id.starts_with("receiver:") || id.starts_with("headset-receiver:")));
         data.set_rails(self.rails.show(rails));
         data.set_readings(self.readings.show(device.filter(|_| is_there).map(|d| readings(session, hardware, d)).unwrap_or_default()));
 
@@ -421,6 +462,10 @@ impl DevicesPage {
         };
         match (&option.kind, &value) {
             (OptionKind::Switch, OptionValue::Switch(on)) => (row.look, row.on) = (OptionLook::Toggle, *on),
+            (OptionKind::Text { .. }, OptionValue::Choice(text)) => {
+                row.look = OptionLook::Label;
+                row.caption = text.as_str().into();
+            }
             (OptionKind::Choice(all), OptionValue::Choice(id)) => {
                 let all = all.iter().map(|c| choice(c.id.as_str(), c.name.as_str(), ""));
                 row.look = OptionLook::List;

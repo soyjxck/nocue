@@ -317,6 +317,10 @@ impl Ui {
         });
         icon.on_quit(move || {
             link.act(|app| {
+                if app.core.backups.writing() {
+                    app.complain("Wait for the backup to finish before quitting.");
+                    return;
+                }
                 app.core.updates.explicit_quit();
                 quit();
             })
@@ -501,6 +505,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     );
     let question = window.global::<QuestionData>();
     on_app!(question,
+        on_tick_restore_keys(on) => |app| edit_question(app, |body| if let Body::Review { keys: Some(include), .. } = body { *include = on });
         on_entry_edited(text) => |app| edit_question(app, |body| if let Body::Name { value, .. } = body { *value = text.into() });
         on_tick_profile(i, on) => |app| edit_question(app, |body| if let Body::Import(plan) = body && let Some(tick) = place(i).and_then(|i| plan.profiles.get_mut(i)) { tick.on = on });
         on_tick_picture(i, on) => |app| edit_question(app, |body| if let Body::Import(plan) = body && let Some(tick) = place(i).and_then(|i| plan.pictures.get_mut(i)) { tick.on = on });
@@ -539,6 +544,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_choose_sensor(id) => |page, cx| page.choose_sensor(cx, id);
         on_set_fixed(percent) => |page, cx| page.set_fixed(cx, percent);
         on_set_limit(degrees) => |page, cx| page.set_limit(cx, degrees);
+        on_reset_calibration() => |_page, cx| cx.core.calibration.clear();
     );
     let curve = window.global::<CurveData>();
     wire!(curve, cooling:
@@ -654,6 +660,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_forget() => |page, cx| page.forget(cx);
         on_turn(option, on) => |page, cx| page.set(cx, &option, OptionValue::Switch(on));
         on_choose(option, id) => |page, cx| page.set(cx, &option, OptionValue::Choice(id.into()));
+        on_edit_label(option, value) => |page, cx| page.edit_label(cx, &option, value.into());
         on_set_number(option, value, is_held) => |page, cx| page.change(cx, &option, OptionValue::Number(value), is_held);
         on_let_go() => |page, cx| page.let_go(cx);
         on_choose_color(option) => |page, _cx| page.choose_color(&option);
@@ -686,10 +693,23 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_choose_profile(id) => |page, cx| page.choose_profile(cx, &id);
         on_leave(what) => |page, cx| page.leave(cx, what);
         on_forget_options() => |page, cx| page.forget_options(cx);
+        on_add_option(id) => |page, cx| page.edit_option(cx, &id, None);
+        on_option_switch(id, on) => |page, cx| page.edit_option(cx, &id, Some(OptionValue::Switch(on)));
+        on_option_number(id, value) => |page, cx| page.edit_option(cx, &id, Some(OptionValue::Number(value)));
+        on_option_choice(id, value) => |page, cx| page.edit_option(cx, &id, Some(OptionValue::Choice(value.into())));
+        on_remove_option(id) => |page, cx| page.remove_option(cx, &id);
         on_add_time() => |page, cx| page.add_time(cx);
         on_add_program() => |page, cx| page.add_program(cx);
         on_add_locked() => |page, cx| page.add_cue(cx, Cue::Locked);
         on_add_dark() => |page, cx| page.add_cue(cx, Cue::Dark);
+        on_add_sensor() => |page, cx| page.add_sensor(cx);
+        on_add_alert() => |page, cx| page.add_cue(cx, Cue::Alert { critical: false });
+        on_require_matches(all) => |page, cx| page.require_all(cx, all);
+        on_toggle_day(i, bit) => |page, cx| page.toggle_day(cx, place(i), bit);
+        on_choose_sensor(i, id) => |page, cx| page.choose_sensor(cx, place(i), &id);
+        on_set_above(i, above) => |page, cx| page.set_above(cx, place(i), above);
+        on_set_threshold(i, value, margin) => |page, cx| page.set_threshold(cx, place(i), value, margin);
+        on_set_critical(i, critical) => |page, cx| page.set_critical(cx, place(i), critical);
         on_remove_cue(i) => |page, cx| page.remove_cue(cx, place(i));
         on_set_from(i, minutes) => |page, cx| page.set_time(cx, place(i), |from, _| *from = minutes.clamp(0, 1439) as u16);
         on_set_until(i, minutes) => |page, cx| page.set_time(cx, place(i), |_, until| *until = minutes.clamp(0, 1439) as u16);
@@ -700,15 +720,20 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
 
     let settings = window.global::<SettingsData>();
     on_app!(settings,
+        on_save_backup() => |app| { let owner = owner(app); crate::pages::settings::backup::choose(app, owner, true) };
+        on_restore_backup() => |app| { let owner = owner(app); crate::pages::settings::backup::choose(app, owner, false) };
         on_check_updates() => |app| crate::updates::Updates::check(&mut app.core,true);
         on_install_update() => |app| crate::updates::Updates::install(app);
         on_choose_update_mode(id) => |app| crate::updates::Updates::change(&mut app.core,Some(id.as_str()),None);
         on_set_update_previews(on) => |app| crate::updates::Updates::change(&mut app.core,None,Some(on));
     );
-    on_app!(settings, on_quit() => |app| if let Some(open) = &mut app.open { open.shell.wants_to_quit = true };);
+    on_app!(settings, on_quit() => |app| if app.core.backups.writing() {
+        app.complain("Wait for the backup to finish before quitting.");
+    } else if let Some(open) = &mut app.open { open.shell.wants_to_quit = true };);
     wire!(settings, settings:
         on_set_recording(on) => |page, cx| page.record(cx,on);
         on_set_web_enabled(on) => |page, cx| page.connect(cx, crate::integrations::Kind::Web, on);
+        on_open_integrations() => |page, cx| page.open_integrations(cx);
         on_set_rgb_enabled(on) => |page, cx| page.connect(cx, crate::integrations::Kind::Rgb, on);
         on_choose_unit(id) => |page, cx| page.choose_unit(cx, &id);
         on_set_starts_with_windows(on) => |page, cx| page.set_starts_with_windows(cx, on);

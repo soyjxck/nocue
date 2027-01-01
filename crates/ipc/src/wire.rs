@@ -15,7 +15,9 @@ use nocue_core::ipc::{MAX_MEDIA_BYTES, MAX_MESSAGE_BYTES, Request};
 use crate::pipe::{Reader, Writer};
 
 /// Goes up with every change that an older version would not understand.
-pub const VERSION: u16 = 2;
+// Version 3 adds scene conditions, text options and checked backup operations.
+// A v2 client cannot preserve those settings across edits.
+pub const VERSION: u16 = 3;
 
 /// A profile written as `{}`, or as `[]`, takes a hundred times as much memory as text. No settings that fit in a message need this many.
 const MAX_OBJECTS: usize = 30_000;

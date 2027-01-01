@@ -131,12 +131,17 @@ impl ServiceClient for Client {
     /// A refusal by the service is an `Err` too. Nothing is ever sent twice.
     fn call(&self, request: Request, file: Option<Vec<u8>>) -> Result<Reply, String> {
         let fits = file.as_ref().map(|file| (1..=MAX_MEDIA_BYTES).contains(&file.len()));
-        if fits != matches!(request, Request::AddMedia { .. }).then_some(true) {
+        if matches!(request, Request::RestoreIfUnchanged(_)) {
+            if !file.as_ref().is_some_and(|json| (1..=MAX_MESSAGE_BYTES).contains(&json.len())) {
+                return Err("The settings to compare are missing or too large.".into());
+            }
+        } else if fits != matches!(request, Request::AddMedia { .. }).then_some(true) {
             return Err(NO_PICTURE.into());
         }
         let text = serde_json::to_vec(&request).ok().filter(|text| text.len() <= MAX_MESSAGE_BYTES).ok_or(TOO_LARGE)?;
         let answer = match request {
             Request::AddMedia { .. }
+            | Request::RestoreIfUnchanged(_)
             | Request::GetMedia { .. }
             | Request::CloseIcue
             | Request::PauseFirmware(_)

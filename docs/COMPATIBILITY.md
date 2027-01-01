@@ -2,13 +2,13 @@
 
 [Back to the README](../README.md) · [Cooling](#cooling) · [Cases](#cases) · [Power supplies](#power-supplies) · [Lighting and screens](#lighting-and-screens) · [Sensors](#sensors) · [Peripherals](#peripherals) · [Report a device](#report-a-device)
 
-**Windows x64 · 0.2.2 preview.** On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the 0.2.1 upgrade. That check covers one PC. Entries marked **0.2.2** describe additions tested with simulated devices only.
+**Windows x64 · 0.3.0 preview.** On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the 0.2.1 upgrade. That check covers one PC. The 0.2.2 and 0.3.0 additions have only been tested with simulated devices.
 
 Search the [USB product index](USB.md) for an exact ID or check the [OpenLinkHub comparison](OPENLINKHUB.md) for gaps and limitations.
 
 For device versions, browser-based updates and the limits on cooling hardware, see [Device firmware without iCUE](FIRMWARE.md). noCUE's own updater only installs the Windows app and service.
 
-**0.2.2** · The service registers 242 of 301 named Corsair product IDs, including all 188 in OpenLinkHub’s registry. The count includes devices that only report readings and two deliberately refused coolers. Four SCUF IDs are counted separately.
+**0.3.0** · The service registers 254 of 301 named Corsair product IDs (242 in 0.2.2), including all 188 in OpenLinkHub’s registry. The count includes devices that only report readings and two deliberately refused coolers. Four SCUF IDs are counted separately.
 
 ## Check your device
 
@@ -105,6 +105,23 @@ Windows supplies CPU and memory load. [Optional sensor sources](../crates/board/
 | [USB and wireless mice and mats](../crates/peripheral/src/mice.rs), [keyboards](../crates/peripheral/src/keyboards.rs) and [receivers](../crates/peripheral/src/receiver.rs) | Selected models expose battery readings, lighting or settings such as DPI. MM700 RGB and MM700 3XL RGB have lighting support. Wireless keyboard features depend on the receiver. Check the wired USB ID for additional features. |
 | [Older USB peripherals](../crates/legacy/src/model.rs) | Examples include the MM800 RGB POLARIS, ST100 RGB and selected K65, K70, K95 and STRAFE models. Some require a second matching USB input interface. |
 | [Headsets and dedicated receivers](../crates/headset/src/model.rs) | Selected VOID, HS and VIRTUOSO models. Battery, microphone status, sidetone and lighting vary by model and connection. Where **Lights by noCUE** is offered, it starts off because turning it on can disable mute and volume controls. |
+
+### Additions in 0.3.0
+
+The [current USB index](USB.md) is generated from service registration. These new paths require a matching interface and device response. A receiver entry can provide readings without granting control of the paired product.
+
+| Area | Support in 0.3.0 |
+| --- | --- |
+| Legacy lighting | M65 RGB `1B12`, SABRE RGB `1B2F`, SABRE RGB OPTICAL `1B32`, HARPOON RGB `1B3C`, first-generation red STRAFE `1B15` and wired K63 `1B40`. Single-colour keyboards remain single-colour. |
+| Wireless receivers | Supported SLIPSTREAM receivers show connected and paired slots, including unsupported products when identifiable. noCUE checks again on wake and periodically while connected. New pairings still require iCUE. |
+| PSU status | [USB HXi and RMi](../crates/psu/README.md) can show manual or automatic fan mode and single- or multi-rail +12 V protection. Requested duty is shown only for a stable manual setting. RPM is measured separately. AXi and LINK do not expose these new readings. |
+| Firmware | The [browser updater](FIRMWARE.md#eligible-wired-models) adds wired VANGUARD 96 and 96 PRO. Recovery explains missing devices, changed identities and USB interface mismatches. |
+| Wireless readings | DARK CORE RGB `1B35` and receiver `1B64`, K63 WIRELESS `1B45`, `1B8C` and receivers `1B50`, `1B8F` can report battery and charging. Pairing and radio key changes are unavailable. |
+| Mouse settings | Vertical DPI on selected dual-axis models, plus brightness and one-shot surface calibration on wired SCIMITAR RGB ELITE WIRELESS `1BDB` in software mode. Calibration times out after 120 seconds. Cancellation is a request and has no physical confirmation. Reconnection, restore and scene changes cannot restart it. |
+| Keyboards | K100 AIR wireless sleep can be disabled. The [keyboard editor](../integrations/keyboard/README.md) prepares supported remaps for PowerToys. Normal typing keys are handled outside the noCUE service. |
+| Screens | [NEXUS tiles and EDGE dashboard](../integrations/displays/README.md) add custom widths, ASCII labels up to 32 characters and graph options on NEXUS, and column count, charts, brightness and contrast on EDGE. These are software rendering settings. |
+| Cooling | Passive RPM observations appear under **Cooling → Fan calibration**. A [Fan Control plugin](../integrations/fan-control/README.md) exposes temperatures and configurable requests for supplemental motherboard fans. [Supported power supplies](../crates/psu/README.md) can supply temperature readings while managing their own fans. |
+| Audio | The [EQ and downmix editor](../integrations/audio/README.md) offers five A/B comparisons with local audio and exports files for Equalizer APO. This is independent of SoundID. Headset firmware stays unchanged. |
 
 ### Additions in 0.2.2
 

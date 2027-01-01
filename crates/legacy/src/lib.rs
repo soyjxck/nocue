@@ -178,7 +178,12 @@ impl LegacyFamily {
             return Err(DeviceError::bad_reply("Unexpected report size for this device."));
         }
         limit.check()?;
-        let link = Link::new(model, self.hid.open(&info)?);
+        let connection = self.hid.open(&info)?;
+        if connection.info() != &info {
+            connection.close();
+            return Err(gone());
+        }
+        let link = Link::new(model, connection);
         let mut session = link.session(limit)?;
         let status = session.info(limit)?;
         let map = Map::new(model, status.iso);

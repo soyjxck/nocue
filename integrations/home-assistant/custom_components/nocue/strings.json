@@ -1,0 +1,42 @@
+{
+  "title": "noCUE",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to noCUE",
+        "description": "Enable Dashboard and API in the Windows app. Home Assistant connects only to its own 127.0.0.1. Use a private loopback tunnel for a separate PC.",
+        "data": {
+          "port": "Local port",
+          "allow_control": "Allow changes",
+          "poll_seconds": "Seconds between updates"
+        },
+        "data_description": {
+          "port": "Use 6744 for the dashboard or the port at the Home Assistant end of your tunnel.",
+          "allow_control": "Let Home Assistant activate saved scenes and change saved cooling and lighting settings.",
+          "poll_seconds": "Choose 5 to 300 seconds."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No live noCUE report. Check the app, service and local port, then try again."
+    },
+    "abort": {
+      "already_configured": "This local port is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "noCUE settings",
+        "data": {
+          "allow_control": "Allow changes",
+          "poll_seconds": "Seconds between updates"
+        },
+        "data_description": {
+          "allow_control": "Let Home Assistant activate saved scenes and change saved cooling and lighting settings.",
+          "poll_seconds": "Choose 5 to 300 seconds."
+        }
+      }
+    }
+  }
+}

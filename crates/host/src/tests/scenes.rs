@@ -97,6 +97,43 @@ fn the_user_has_the_last_word_and_the_night_needs_nobody() {
 }
 
 #[test]
+fn a_scene_follows_only_live_measurements_even_without_a_desktop() {
+    use crate::telemetry::Sample;
+    use nocue_core::state::Alert;
+
+    let r = Rig::new();
+    let (api, store) = api(&r);
+    let thermal = Cue::Sensor { id: "cpu".into(), above: true, threshold: 75, margin: 3 };
+    let monday = Cue::Weekly { from: 0, until: 18 * 60, days: 2 };
+    let alarm = Cue::Alert { critical: true };
+    let rules = Scene { require_all: true, ..scene("hot", 18, vec![thermal, monday, alarm]) };
+    ok(&api, Request::SetScenes(vec![rules]));
+    let update = || {
+        r.host.refresh(&*store);
+        brightness(&r)
+    };
+    let reading = |value| {
+        let mut sample = Sample::default();
+        sample.sensors.at = r.hub.clock.now();
+        sample.sensors.values.insert("cpu".into(), value);
+        *lock(&r.hub.external) = Arc::new(sample);
+        r.hub.gather();
+        update()
+    };
+    assert_eq!(reading(80.), 100);
+    r.hub.alert("test", Some(Alert::new("test", AlertLevel::Critical, "Test")));
+    assert_eq!(update(), 18);
+    assert_eq!(reading(73.), 18);
+    r.clock.advance(3001);
+    assert_eq!(update(), 100);
+    assert!(r.state().values.is_empty());
+    assert_eq!(reading(73.), 100);
+    assert_eq!(reading(80.), 18);
+    r.hub.alert("test", None);
+    assert_eq!(update(), 100);
+}
+
+#[test]
 fn a_scene_never_touches_what_a_device_keeps() {
     let r = Rig::new();
     let (api, _) = api(&r);
@@ -111,7 +148,9 @@ fn a_scene_never_touches_what_a_device_keeps() {
         reopens,
     };
     let number = |id: &str, n| (id.to_owned(), OptionValue::Number(n));
-    let all: Options = [number("dpi", 5), number("sleep", 5), number("fans", 5), number("unknown", 5)].into();
+    let commands = ["exitDuty", "surface.calibration", "firmware", "control", "nexus.touch", "lights", "unknown"];
+    let mut all: Options = commands.iter().map(|id| number(id, 5)).collect();
+    all.extend([number("dpi", 5), number("sleep", 5), number("dpi1", 5), number("dpi2", 5), number("dpi3", 10)]);
     ok(&api, Request::SetScenes(vec![Scene { id: "game".into(), options: [("mouse".into(), all)].into(), ..Default::default() }]));
     let usual = DeviceConfig { options: [number("dpi", 2), number("sleep", 2)].into(), ..Default::default() };
     ok(&api, Request::SetDevice { device_id: "mouse".into(), config: Some(usual.clone()) });
@@ -120,8 +159,15 @@ fn a_scene_never_touches_what_a_device_keeps() {
     api.cued(app.clone(), ids(&["game"]));
     assert_eq!(options(), usual.options, "it is not there yet, so nobody knows what it keeps");
     let device = r.hub.missing(DeviceKind::Mouse, "mouse", "Mouse");
-    let device =
-        DeviceState { options: vec![option("dpi", false, false), option("sleep", true, false), option("fans", false, true)], ..device };
+    let mut available: Vec<_> = commands.iter().map(|id| option(id, false, false)).collect();
+    available.extend([
+        option("dpi", false, false),
+        option("sleep", true, false),
+        option("dpi1", true, false),
+        option("dpi2", false, true),
+        option("dpi3", false, false),
+    ]);
+    let device = DeviceState { connected: true, problem: None, needs_consent: false, options: available, ..device };
     lock(&r.hub.lamps).insert("mouse".into(), device);
     api.cued(app.clone(), ids(&["game"]));
     assert_eq!(options(), [number("dpi", 5), number("sleep", 2)].into());

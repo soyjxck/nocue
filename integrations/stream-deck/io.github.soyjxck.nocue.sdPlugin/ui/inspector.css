@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+:root { color-scheme: dark; font: 12px "Segoe UI", sans-serif; color: #cecece; }
+body { margin: 0 12px; }
+fieldset { border: 0; padding: 0; min-width: 0; margin: 0; }
+label {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  text-align: right;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+[hidden] { display: none; }
+input, select {
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid #494949;
+  border-radius: 3px;
+  background: #393939;
+  color: #fff;
+  font: inherit;
+  min-width: 0;
+}
+input::placeholder { color: #bcbcbc; }
+:focus-visible { outline: 2px solid #71beff; }
+input:invalid:not(:placeholder-shown) { border-color: #ffbd62; }
+p { margin: 6px 0 6px 98px; line-height: 1.45; }
+#status { color: #ffbd62; }
+@media (max-width: 300px) { p { margin-left: 0; } }

@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+body {display:block; max-width:1140px; font-variant-numeric:tabular-nums}
+h1 {margin-top:20px}
+header p,.pair article p {max-width:none}
+.bar {display:flex; align-items:center; gap:10px; justify-content:space-between; width:100%; flex-wrap:wrap}
+label {display:flex; align-items:center; gap:10px; font-weight:550}
+label:has(input[type=number]) {width:100%; justify-content:space-between}
+input {font:inherit; accent-color:var(--mint)}
+input[type=number] {
+  border:1px solid var(--line);
+  color:var(--ink);
+  background:var(--page);
+  border-radius:10px;
+  padding:8px 4px;
+  text-align:center;
+  width:5rem;
+  min-width:0;
+}
+input:invalid {border-color:var(--warn)}
+input[readonly] {background:var(--card); color:var(--muted)}
+input[type=checkbox] {width:18px; height:18px}
+input[type=range] {width:100%; margin:0; min-height:28px}
+.points {display:grid; align-items:center; gap:8px; grid-template-columns:1.5em minmax(0,1fr); width:100%; font-weight:600}
+.points div {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px}
+.points input {width:100%}
+.result {font-size:1.4rem; font-weight:650; color:var(--mint)}
+.preview {display:grid; grid-template-columns:minmax(0,1fr) auto; width:100%; margin-top:18px; font-size:.95rem}
+.preview input {grid-column:1/-1}
+.preview output {color:var(--mint)}
+.error,.pair article>.error {color:var(--warn); font-weight:580; margin:12px 0 0}
+.error:empty {display:none}
+.actions {margin-top:24px}
+button:disabled {opacity:.55; cursor:default}
+button.launch:hover {color:var(--deep)}
+svg {width:100%; margin:12px 0}
+svg text {fill:var(--muted); font-size:13px}
+svg line {stroke:var(--line); stroke-width:1}
+svg polyline {stroke:var(--mint); stroke-width:3; fill:none; stroke-linejoin:round}
+svg circle {stroke:var(--mint); stroke-width:2; fill:var(--card)}
+svg .marker {stroke:var(--card); fill:var(--warn)}
+svg .hairline {stroke:var(--warn); stroke-dasharray:3 3}
+@media(forced-colors:active) {
+  svg text {fill:CanvasText}
+  svg line,svg polyline,svg circle {stroke:CanvasText}
+  svg .marker {fill:Highlight}
+}

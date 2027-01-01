@@ -13,7 +13,7 @@
 use std::{
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
     },
     time::{Duration, Instant},
 };
@@ -24,6 +24,7 @@ use nocue_core::{
     hid::{HidConnection, HidInfo, HidSystem},
     limit::Limit,
     option::{DeviceOption, OptionValue},
+    sensor::SensorKind,
     state::DeviceKind,
 };
 use nocue_hid::SharedMutex;
@@ -96,9 +97,55 @@ pub(crate) const DONGLES: &[Dongle] = &[
 pub(crate) struct Child {
     pub number: u8,
     pub model: &'static Model,
+    product: u16,
     /// What tells it from another one of its kind.
     pub key: Option<String>,
     presence: Presence,
+}
+
+impl Child {
+    fn same(&self, other: &Self) -> bool {
+        self.number == other.number && self.product == other.product && self.key == other.key
+    }
+}
+
+#[derive(Default)]
+struct Roster {
+    children: Vec<Child>,
+    // Keep unknown entries for diagnostics only. They must never become command targets.
+    unsupported: Vec<(u8, u16, u16)>,
+    awake: u8,
+    checked: Option<Instant>,
+}
+
+impl Roster {
+    fn readings(&self, list: List) -> Vec<Measured> {
+        let flag = |id: String, name: String, on| Measured { id, name, kind: SensorKind::Switch, value: f64::from(on) };
+        match list {
+            List::Always(model) => return vec![flag("radio.connected".into(), format!("{} connected", model.name), self.awake & 2 != 0)],
+            List::K57 => return vec![flag("radio.connected".into(), "K57 RGB WIRELESS connected".into(), self.awake != 0)],
+            _ => {}
+        }
+        if self.checked.is_none() {
+            return vec![flag("radio.readable".into(), "Pairing list readable".into(), false)];
+        }
+        let paired = !self.children.is_empty() || !self.unsupported.is_empty();
+        let mut readings = vec![flag("radio.paired".into(), "Devices paired".into(), paired)];
+        for slot in 1..=7 {
+            let connected = self.awake & (1 << slot) != 0;
+            if let Some(child) = self.children.iter().find(|c| c.number == slot) {
+                // Neither the receiver's raw ID text nor a serial belongs in a reading.
+                let id = format!("radio.{slot}.{:04X}", child.product);
+                readings.push(flag(id, format!("{slot} · {} connected", child.model.name), connected));
+            } else if let Some((_, vendor, product)) = self.unsupported.iter().find(|(n, ..)| *n == slot) {
+                let id = format!("radio.{slot}.unsupported.{vendor:04X}.{product:04X}");
+                readings.push(flag(id, format!("{slot} · Unsupported {vendor:04X}:{product:04X} paired"), true));
+            } else if connected {
+                readings.push(flag(format!("radio.{slot}.unknown"), format!("{slot} · Unidentified device connected"), true));
+            }
+        }
+        readings
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -126,9 +173,7 @@ pub(crate) struct Receiver {
     pace: Pace,
     ear: Mutex<Option<Ear>>,
     settings: Mutex<Settings>,
-    children: Mutex<Vec<Child>>,
-    /// Numbers of those who are awake, but whom noCUE did not find in the list.
-    strangers: AtomicU8,
+    roster: Mutex<Roster>,
     /// By their numbers. The one who listens has to tell them what it hears.
     units: Mutex<Vec<(u8, Weak<Unit>)>>,
     is_ours: Mutex<bool>,
@@ -154,8 +199,7 @@ impl Receiver {
             pace,
             ear: Mutex::new(None),
             settings: Mutex::new(settings),
-            children: Mutex::default(),
-            strangers: AtomicU8::new(0),
+            roster: Mutex::default(),
             units: Mutex::default(),
             is_ours: Mutex::new(false),
             due: Mutex::new(Instant::now() + pace.radio),
@@ -163,7 +207,7 @@ impl Receiver {
             is_ending: AtomicBool::new(false),
             is_closed: AtomicBool::new(false),
         });
-        let result = receiver.ask_who_is_there(limit);
+        let result = receiver.ask_who_is_there(limit, true);
         // Without this it still tells the battery of everybody, but nobody would hear the buttons.
         if !matches!(dongle.list, List::K57)
             && let Some(connection) = events.and_then(|info| hid.open(&info).ok())
@@ -260,13 +304,15 @@ impl Receiver {
     }
 
     /// False if it is about to close.
-    pub fn attach(&self, number: u8, unit: &Arc<Unit>) -> bool {
+    pub fn attach(&self, child: &Child, unit: &Arc<Unit>) -> bool {
         let mut units = lock(&self.units);
         units.retain(|(_, unit)| unit.strong_count() > 0);
-        if self.is_open() {
-            units.push((number, Arc::downgrade(unit)));
+        // Discovery and opening are separate. A slot may have changed owners in between.
+        if !self.is_open() || !lock(&self.roster).children.iter().any(|current| child.same(current)) {
+            return false;
         }
-        self.is_open()
+        units.push((child.number, Arc::downgrade(unit)));
+        true
     }
 
     fn units(&self) -> Vec<(u8, Arc<Unit>)> {
@@ -284,12 +330,12 @@ impl Receiver {
             Presence::Asleep(until) => Instant::now() < until && is_in_use(child.number),
             Presence::Away => false,
         };
-        lock(&self.children).iter().filter(is_there).cloned().collect()
+        lock(&self.roster).children.iter().filter(is_there).cloned().collect()
     }
 
     fn presence(&self, number: u8) -> Presence {
-        let children = lock(&self.children);
-        let child = children.iter().find(|child| child.number == number).filter(|_| !self.is_closed.load(SeqCst));
+        let roster = lock(&self.roster);
+        let child = roster.children.iter().find(|child| child.number == number).filter(|_| !self.is_closed.load(SeqCst));
         child.map_or(Presence::Away, |child| child.presence)
     }
 
@@ -311,50 +357,67 @@ impl Receiver {
         *lock(&self.due) = Instant::now();
     }
 
-    fn ask_who_is_there(&self, limit: &Limit) -> DeviceResult<()> {
-        let found = match self.dongle.list {
-            List::Always(model) => vec![(1, model, None)],
+    fn ask_who_is_there(&self, limit: &Limit, opening: bool) -> DeviceResult<()> {
+        let next = match self.dongle.list {
+            List::Always(model) => {
+                let child = Child { number: 1, model, product: 0, key: None, presence: Presence::Away };
+                Roster { children: vec![child], ..Roster::default() }
+            }
             List::K57 => return Ok(()),
             kind => {
-                // It may well tell this in its own mode. Only if not it is worth taking control.
+                // Some receivers require software mode to open the list initially.
+                // A background refresh must never take control or change a setting.
                 let list = match self.wire.call(limit).paired() {
-                    Err(e) if e.fault == Fault::BadReply => {
+                    Err(e) if opening && e.fault == Fault::BadReply => {
                         self.take(limit)?;
                         self.wire.call(limit).paired()?
                     }
+                    Err(e) if e.fault == Fault::BadReply => {
+                        // The transport rejects impossible counts before we can parse the list.
+                        self.replace_roster(Roster::default());
+                        return Ok(());
+                    }
                     list => list?,
                 };
-                read_list(&list, kind)
+                read_list(&list, kind).unwrap_or_default()
             }
         };
-        let mut changed = Vec::new();
-        {
-            let mut children = lock(&self.children);
-            let old = std::mem::take(&mut *children);
-            for (number, model, key) in found {
-                let known = old.iter().find(|child| child.number == number && child.key == key && child.model.name == model.name);
-                children.push(Child { number, model, key, presence: known.map_or(Presence::Away, |child| child.presence) });
-                changed.extend(known.is_none().then_some(number));
-            }
-        }
-        for (_, unit) in self.units().iter().filter(|(number, _)| changed.contains(number)) {
-            // Somebody else has its number now.
-            unit.fail();
-        }
+        self.replace_roster(next);
         Ok(())
     }
 
-    /// Somebody is awake who was not in the list. Perhaps iCUE has paired it meanwhile. One look for each number is enough, because it may also be
-    /// something that noCUE does not know at all.
+    fn replace_roster(&self, mut next: Roster) {
+        let removed: Vec<_> = {
+            // Keep attach() from registering a stale handle during the swap.
+            let units = lock(&self.units);
+            let mut previous = lock(&self.roster);
+            let mut unchanged = 0u8;
+            for child in &mut next.children {
+                if let Some(old) = previous.children.iter().find(|old| child.same(old)) {
+                    child.presence = old.presence;
+                    unchanged |= 1 << child.number;
+                }
+            }
+            next.awake = previous.awake & unchanged;
+            *previous = next;
+            units.iter().filter(|(number, _)| unchanged & (1 << number) == 0).filter_map(|(_, unit)| unit.upgrade()).collect()
+        };
+        // A removed child may have been replaced. Never send it a goodbye on the old address.
+        for unit in removed {
+            unit.fail();
+        }
+    }
+
     fn see_who_is_new(&self, bits: u8, limit: &Limit) -> DeviceResult<()> {
-        if matches!(self.dongle.list, List::K57) {
+        if !matches!(self.dongle.list, List::Many | List::One) {
             return Ok(());
         }
-        let known = lock(&self.children).iter().fold(1, |bits, child| bits | 1 << child.number);
-        let new = bits & !known & !self.strangers.load(SeqCst);
-        if new != 0 {
-            self.ask_who_is_there(limit)?;
-            self.strangers.fetch_or(new, SeqCst);
+        let refresh = {
+            let roster = lock(&self.roster);
+            bits & !1 & !roster.awake != 0 || roster.checked.is_none_or(|when| when.elapsed() >= self.pace.roster)
+        };
+        if refresh {
+            self.ask_who_is_there(limit, false)?;
         }
         Ok(())
     }
@@ -367,7 +430,7 @@ impl Receiver {
         if let Some([bits]) = ask::<1>(&self.wire, 0x36, limit)? {
             return Ok(bits);
         }
-        let numbers: Vec<_> = lock(&self.children).iter().map(|child| child.number).collect();
+        let numbers: Vec<_> = lock(&self.roster).children.iter().map(|child| child.number).collect();
         let mut bits = 0;
         for number in numbers {
             match greet(&self.wire_to(number)?, self.dongle.speech, &limit.at_most(ANSWER)) {
@@ -393,14 +456,13 @@ impl Receiver {
             || ask::<2>(&wire, 0x12, limit)? != Some(PRODUCT.to_le_bytes())
         {
             // A new or ambiguous identity is different from a keyboard that went to sleep.
-            lock(&self.children).clear();
+            self.replace_roster(Roster::default());
             return Ok(0);
         }
         let Some(model) = by_product(PRODUCT) else { return Ok(0) };
-        let mut children = lock(&self.children);
-        if !children.iter().any(|child| child.number == number) {
-            children.clear();
-            children.push(Child { number, model, key: None, presence: Presence::Away });
+        if !lock(&self.roster).children.iter().any(|child| child.number == number) {
+            let child = Child { number, model, product: PRODUCT, key: None, presence: Presence::Away };
+            self.replace_roster(Roster { children: vec![child], ..Roster::default() });
         }
         Ok(bits)
     }
@@ -409,7 +471,9 @@ impl Receiver {
     fn now_awake(&self, bits: u8, settle: Duration) {
         let now = Instant::now();
         let mut changed = Vec::new();
-        for child in lock(&self.children).iter_mut() {
+        let mut roster = lock(&self.roster);
+        roster.awake = bits & !1;
+        for child in &mut roster.children {
             let is_awake = u32::from(bits) >> child.number & 1 == 1;
             match child.presence {
                 Presence::Awake(_) if !is_awake => child.presence = Presence::Asleep(now + self.pace.patience),
@@ -418,6 +482,7 @@ impl Receiver {
             }
             changed.push(child.number);
         }
+        drop(roster);
         for (_, unit) in self.units().iter().filter(|(number, _)| changed.contains(number)) {
             // It begins in its own mode when it wakes up.
             unit.forget();
@@ -475,30 +540,40 @@ impl Device for Receiver {
 
     fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         self.check(limit)?;
-        let item = lock(&self.settings).find(id).cloned().filter(|item| item.option.kind.fits(value));
+        let mut settings = lock_within(&self.settings, limit)?;
+        let item = settings.find(id).filter(|item| item.option.kind.fits(value));
         let Some(register) = item.and_then(|item| item.register) else {
             return Err(DeviceError::not_allowed(format!("The {} does not have that setting, or not that value.", self.dongle.name)));
         };
         match settings::write(register, value, &self.wire, limit) {
             Err(e) if e.fault == Fault::BadReply => {
-                self.take(limit)?;
-                settings::write(register, value, &self.wire, limit)?;
+                // A lost acknowledgement is not a reason to change modes or write a second time.
+                let Some(actual) = settings::read(register, &self.wire, limit)? else { return Err(e) };
+                if &actual != value {
+                    self.take(limit)?;
+                    settings::write(register, value, &self.wire, limit)?;
+                }
             }
             result => result?,
         }
-        lock(&self.settings).remember(id, value.clone());
+        if settings::read(register, &self.wire, limit)?.as_ref() != Some(value) {
+            return Err(DeviceError::bad_reply("The receiver did not confirm its polling rate. Check the rate after it reconnects."));
+        }
+        settings.remember(id, value.clone());
         Ok(())
     }
 }
 
 impl MeterDevice for Receiver {
-    /// It has nothing to tell about itself, but somebody has to ask it now and then who is there.
     fn read(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
         self.check(limit)?;
+        let readings = || {
+            if self.misses.load(SeqCst) == 0 { lock(&self.roster).readings(self.dongle.list) } else { Vec::new() }
+        };
         {
             let mut due = lock(&self.due);
             if Instant::now() < *due {
-                return Ok(Vec::new());
+                return Ok(readings());
             }
             *due = Instant::now() + self.pace.radio;
         }
@@ -511,62 +586,69 @@ impl MeterDevice for Receiver {
             Err(e) if e.fault == Fault::Stopped || self.misses.fetch_add(1, SeqCst) + 1 >= MISSES => return Err(e),
             Err(_) => {}
         }
-        Ok(Vec::new())
+        Ok(readings())
     }
 }
 
-/// Number, model and key of everybody in the list whom noCUE knows. It comes from a device, so any of it may be nonsense.
-fn read_list(list: &[u8], kind: List) -> Vec<(u8, &'static Model, Option<String>)> {
-    let count = list.get(2).copied().unwrap_or_default();
-    if count > 7 || matches!(kind, List::One) && count != 1 {
-        return Vec::new();
+/// A damaged list gives no reliable identity, even for slots parsed before the error.
+/// An intact but empty list is different: the receiver has no paired devices.
+fn read_list(list: &[u8], kind: List) -> Option<Roster> {
+    let count = *list.get(2)?;
+    if count > 7 || matches!(kind, List::One) && count > 1 {
+        return None;
     }
-    let mut rest = list.get(3..).unwrap_or_default();
-    let mut found = Vec::new();
+    let mut rest = list.get(3..)?;
+    let mut roster = Roster { checked: Some(Instant::now()), ..Roster::default() };
     let mut addresses = 0u8;
     for _ in 0..count {
-        let (vendor, product, number, id) = match kind {
+        let (vendor, product, number, len) = match kind {
             List::Many => {
-                let (Some(&[v1, v2, _, _, low, high, number, len]), Some(after)) = (rest.first_chunk(), rest.get(8..)) else {
-                    return Vec::new();
-                };
-                let Some((id, after)) = after.split_at_checked(len.into()) else { return Vec::new() };
+                let (&[v1, v2, _, _, low, high, number, len], after) = rest.split_first_chunk()?;
                 rest = after;
                 // One alone is always number 1, whatever the list says.
-                ([v1, v2], u16::from_le_bytes([low, high]), if count == 1 { 1 } else { number }, id)
+                ([v1, v2], u16::from_le_bytes([low, high]), if count == 1 { 1 } else { number }, len)
             }
             List::One => {
-                let (Some(&[v1, v2, low, high, len]), Some(after)) = (rest.first_chunk(), rest.get(5..)) else { break };
-                let Some(id) = after.get(..len.into()) else { break };
-                let product = u16::from_le_bytes([low, high]);
-                if !matches!(product, 0x2B10 | 0x2B11 | 0x2B23) {
-                    break;
-                }
-                ([v1, v2], product, 1, id)
+                let (&[v1, v2, low, high, len], after) = rest.split_first_chunk()?;
+                rest = after;
+                ([v1, v2], u16::from_le_bytes([low, high]), 1, len)
             }
-            List::Always(_) | List::K57 => break,
+            List::Always(_) | List::K57 => return None,
         };
+        let (id, after) = rest.split_at_checked(len.into())?;
+        rest = after;
         // A repeated target gives no way to know whose settings would change.
-        if !(1..=7).contains(&number) {
-            continue;
-        }
-        if addresses & (1 << number) != 0 {
-            return Vec::new();
+        if !(1..=7).contains(&number) || addresses & (1 << number) != 0 {
+            return None;
         }
         addresses |= 1 << number;
-        if vendor == crate::CORSAIR.to_le_bytes()
+        let vendor = u16::from_le_bytes(vendor);
+        if vendor == crate::CORSAIR
+            && (!matches!(kind, List::One) || matches!(product, 0x2B10 | 0x2B11 | 0x2B23))
             && let Some(model) = by_product(product).filter(|model| model.has_battery)
         {
-            found.push((number, model, crate::sensible(std::str::from_utf8(id).ok())));
+            let key = crate::sensible(std::str::from_utf8(id).ok());
+            roster.children.push(Child { number, model, product, key, presence: Presence::Away });
+        } else {
+            roster.unsupported.push((number, vendor, product));
         }
     }
-    found
+    Some(roster)
 }
 
 impl Listener for Receiver {
     fn hear(&self, report: &[u8]) {
         match understand(report, self.dongle.speech) {
-            Some((_, Heard::Changed { property: 0x36, value: [bits, _] })) => self.now_awake(bits, self.settling()),
+            Some((_, Heard::Changed { property: 0x36, value: [bits, _] })) => {
+                let prior = lock(&self.roster).awake;
+                if matches!(self.dongle.list, List::Many | List::One) && bits & !1 & !prior != 0 {
+                    // Apply sleep immediately. Verify the occupant of any waking slot before restoring settings.
+                    self.now_awake(bits & prior, self.settling());
+                    self.ask_soon();
+                } else {
+                    self.now_awake(bits, self.settling());
+                }
+            }
             Some((number, heard)) => {
                 for (_, unit) in self.units().iter().filter(|(of, _)| *of == number) {
                     unit.heard(heard);
@@ -602,19 +684,23 @@ mod tests {
         [&[0x1C, 0x1B, 0, 0, low, high, number, id.len() as u8], id].concat()
     }
 
+    fn known(list: &[u8], kind: List) -> Vec<(u8, &'static Model, Option<String>)> {
+        read_list(list, kind).unwrap_or_default().children.into_iter().map(|c| (c.number, c.model, c.key)).collect()
+    }
+
     #[test]
     fn lists_of_every_kind() {
         let two = [vec![1, 0, 2], entry(0x1BDB, 2, b"ABC123"), entry(0x1BAB, 3, b"DEF456"), vec![0; 30]].concat();
-        let found = read_list(&two, List::Many);
+        let found = known(&two, List::Many);
         let brief: Vec<_> = found.iter().map(|(number, model, key)| (*number, model.name, key.as_deref())).collect();
         assert_eq!(brief, [(2, "SCIMITAR RGB ELITE WIRELESS", Some("ABC123")), (3, "K100 AIR WIRELESS", Some("DEF456"))]);
         // slipstream.go getDevices: with one device the number is 1.
         let one = [vec![1, 0, 1], entry(0x1BF1, 2, b"\x01\x02")].concat();
-        let found = read_list(&one, List::Many);
+        let found = known(&one, List::Many);
         assert_eq!((found[0].0, found[0].1.name, found[0].2.as_deref()), (1, "M75 WIRELESS", None));
         // k65plusWdongle.go getDevices
         let k65 = [&[1, 0, 1, 0x1C, 0x1B, 0x10, 0x2B, 4], &b"K65P"[..], &[0; 20]].concat();
-        let found = read_list(&k65, List::One);
+        let found = known(&k65, List::One);
         assert_eq!((found[0].0, found[0].1.name, found[0].2.as_deref()), (1, "K65 PLUS WIRELESS", Some("K65P")));
     }
 
@@ -622,23 +708,23 @@ mod tests {
     fn nonsense_in_a_list() {
         for list in [&[][..], &[1], &[1, 0], &[1, 0, 0], &[1, 0, 255], &[1, 0, 7, 9, 9], &[0xFF; 60]] {
             for kind in [List::Many, List::One] {
-                assert!(read_list(list, kind).is_empty());
+                assert!(known(list, kind).is_empty());
             }
         }
         // An id that is longer than the list, and numbers that nobody can have.
         let mut long = [vec![1, 0, 1], entry(0x1BF1, 1, b"ABC")].concat();
         long[10] = 200;
-        assert!(read_list(&long, List::Many).is_empty());
+        assert!(known(&long, List::Many).is_empty());
         let mut foreign = [vec![1, 0, 1], entry(0x1BAB, 1, b"ABC")].concat();
         foreign[3] = 0;
-        assert!(read_list(&foreign, List::Many).is_empty());
-        assert!(read_list(&[1, 0, 1, 0x1C, 0x1B, 0x10, 0x2B, 3], List::One).is_empty());
-        assert!(read_list(&[1, 0, 1, 0x1C, 0x1B, 0xAB, 0x1B, 0], List::One).is_empty());
+        assert!(known(&foreign, List::Many).is_empty());
+        assert!(known(&[1, 0, 1, 0x1C, 0x1B, 0x10, 0x2B, 3], List::One).is_empty());
+        assert!(known(&[1, 0, 1, 0x1C, 0x1B, 0xAB, 0x1B, 0], List::One).is_empty());
         let ambiguous = [vec![1, 0, 2], entry(0x1BAB, 1, b"ABC"), entry(0x1BF1, 1, b"XYZ")].concat();
-        assert!(read_list(&ambiguous, List::Many).is_empty());
+        assert!(known(&ambiguous, List::Many).is_empty());
         for number in [0, 8, 255] {
             let list = [vec![1, 0, 2], entry(0x1BF1, number, b"ABC"), entry(0x1BF1, number, b"ABC")].concat();
-            assert!(read_list(&list, List::Many).is_empty());
+            assert!(known(&list, List::Many).is_empty());
         }
     }
 }

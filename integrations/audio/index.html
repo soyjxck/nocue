@@ -1,0 +1,590 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Headset EQ · noCUE</title>
+<style>
+:root {
+    color-scheme: dark;
+    --back: #0b0c0e; --panel: #17191c; --well: #24272c; --line: #3b3f46;
+    --ink: #fff; --soft: #b6babf;
+    font: 100%/1.45 "Segoe UI", system-ui, sans-serif;
+    color: var(--ink); background: var(--back); accent-color: var(--ink);
+}
+@media (prefers-color-scheme: light) {
+    :root {
+        color-scheme: light;
+        --back: #eceef0; --panel: #fff; --well: #eceef0; --line: #c5c9d0;
+        --ink: #101114; --soft: #4a4e54;
+    }
+}
+* { box-sizing: border-box }
+body { margin: 0 auto; max-width: 62rem; padding: clamp(1rem, 4vw, 3rem) }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.04em; line-height: 1.15; margin: .4rem 0 }
+h2 { font-size: 1.15rem; font-weight: 600 }
+p, small, li { color: var(--soft) }
+p, li { max-width: 75ch }
+strong, code { color: var(--ink) }
+header small { font-weight: 600; letter-spacing: .08em }
+section, details { padding: clamp(1rem, 3vw, 1.75rem); background: var(--panel); border-radius: 1.25rem; margin-top: 1rem }
+.row, .choices { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem }
+.row { justify-content: space-between }
+[hidden] { display: none !important }
+#listening-panel > * + *, #compare > * + * { margin-top: .85rem }
+audio { display: block; width: 100% }
+#round { font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600 }
+#compare { border-top: 1px solid var(--line); padding-top: 1rem }
+#compare button { min-width: 6rem }
+#eq-panel[inert] { opacity: .55 }
+button, select, input[type=text] {
+    min-height: 2.65rem; font: inherit; color: inherit; background: var(--well);
+    border: 1px solid transparent; border-radius: 2rem; padding: .4rem 1rem; max-width: 100%;
+}
+button, select, summary, input[type=range] { cursor: pointer }
+button:hover, select:hover, input[type=text] { border-color: var(--line) }
+button[aria-pressed=true], #download { background: var(--ink); color: var(--back); font-weight: 600 }
+button:disabled { opacity: .55; cursor: default }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px }
+#presets, #mix-note, #name-note, ol { margin-top: .8rem }
+#bands { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 1.25rem 0; margin: 1.5rem 0 }
+.band { display: grid; justify-items: center; gap: .55rem; font-variant-numeric: tabular-nums }
+.band span { color: var(--soft); font-size: .9rem }
+.band input { margin: 0; writing-mode: vertical-lr; direction: rtl; width: 100%; height: 11rem }
+.band output, #trim-value, #preamp { font-weight: 600; font-variant-numeric: tabular-nums }
+#trim { flex: 1; min-width: 6rem; max-width: 16rem }
+.divider { border-top: 1px solid var(--line); padding-top: 1rem }
+#status:empty { display: none }
+#status { margin-top: .75rem; color: var(--ink) }
+summary { font-weight: 600 }
+pre { font-size: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0; user-select: all }
+ol { padding-left: 1.3rem; margin-bottom: 0 }
+li + li { margin-top: .5rem }
+code { overflow-wrap: anywhere }
+@media (max-width: 40rem) {
+    #bands { grid-template-columns: repeat(5, minmax(0, 1fr)) }
+    .band input { height: 7rem }
+    #trim { max-width: none }
+}
+@media (forced-colors: active) {
+    section, details, button, select { border: 1px solid }
+    button[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -5px }
+}
+</style>
+</head>
+<body>
+<header>
+    <small>noCUE &nbsp; / &nbsp; Equalizer APO</small>
+    <h1>Headset EQ</h1>
+    <p>Listen to your own audio here and save a preset for Equalizer APO on Windows. This editor runs offline and leaves your headset and system settings alone.</p>
+</header>
+<noscript>Turn on JavaScript to edit filters, or use a sample file from the audio folder.</noscript>
+<main>
+    <section id="listening-panel" aria-labelledby="listen-title">
+        <div class="row">
+            <h2 id="listen-title">Find your sound</h2>
+            <input type="file" id="track" accept="audio/*" hidden>
+            <div class="choices">
+                <button id="choose-track">Choose audio</button>
+                <button id="remove-track" hidden>Remove</button>
+            </div>
+        </div>
+        <p id="listening-note" role="status">Choose a local file you know well. Start at low volume. The audio stays in this tab.</p>
+        <audio id="player" controls loop hidden aria-label="Local EQ preview"></audio>
+        <div class="row" id="listen-actions" hidden>
+            <button id="start-test">Compare five pairs</button>
+            <button id="bypass" aria-pressed="false">Bypass EQ</button>
+        </div>
+        <div id="compare" hidden>
+            <div class="row">
+                <p id="round" role="status"></p>
+                <div class="choices" role="group" aria-label="Listen to a setting">
+                    <button id="hear-a" aria-pressed="false">Play A</button>
+                    <button id="hear-b" aria-pressed="false">Play B</button>
+                </div>
+            </div>
+            <div class="row">
+                <div class="choices" id="votes" role="group" aria-label="Choose a setting">
+                    <button id="prefer-a">Prefer A</button>
+                    <button id="prefer-b">Prefer B</button>
+                    <button id="same">No preference</button>
+                </div>
+                <button id="keep" hidden>Use this EQ</button>
+                <div class="choices">
+                    <button id="back">Back</button>
+                    <button id="cancel">Cancel</button>
+                </div>
+            </div>
+        </div>
+        <p><small>Preview approximates the ten EQ bands. Headphone mixes apply only in Equalizer APO. Disable existing EQ while comparing.</small></p>
+    </section>
+    <section id="eq-panel" aria-labelledby="eq-title">
+        <div class="row">
+            <h2 id="eq-title">Equalizer</h2>
+            <small>32 Hz – 16 kHz &nbsp; / &nbsp; ±12 dB</small>
+        </div>
+        <div id="presets" class="choices" role="group" aria-label="EQ presets"></div>
+        <div id="bands"></div>
+        <div class="row divider">
+            <label for="trim">Extra gain reduction</label>
+            <input type="range" id="trim" min="0" max="12" step="0.5" value="0">
+            <output id="trim-value" for="trim"></output>
+            <span>EQ preamp &nbsp;<output id="preamp"></output></span>
+        </div>
+        <p><small>The preamp offsets the biggest boost. Add more reduction if peaks sound distorted.</small></p>
+    </section>
+    <section aria-labelledby="mix-title">
+        <div class="row">
+            <h2 id="mix-title"><label for="mix">Headphone mix</label></h2>
+            <select id="mix" aria-describedby="mix-note">
+                <option value="off">Keep channel layout</option>
+                <option value="stereo">Stereo crossfeed</option>
+                <option value="five">5.1 surround to headphones</option>
+                <option value="seven">7.1 surround to headphones</option>
+            </select>
+        </div>
+        <p id="mix-note"></p>
+    </section>
+    <section aria-labelledby="save-title">
+        <div class="row">
+            <h2 id="save-title"><label for="name">Preset name</label></h2>
+            <input type="text" id="name" value="Headset" maxlength="32" size="18" autocomplete="off" aria-describedby="name-note">
+            <div class="choices">
+                <input type="file" id="file" hidden accept=".txt">
+                <button id="open">Open preset</button>
+                <button id="download" disabled>Download .txt</button>
+            </div>
+        </div>
+        <p id="name-note"><small>Use letters A–Z, digits, spaces, dashes or underscores. Open an exported noCUE file to edit it again.</small></p>
+        <p id="status" role="status"></p>
+    </section>
+    <details open>
+        <summary>Apply in Equalizer APO</summary>
+        <ol>
+            <li>Use a headset playback device that already has Equalizer APO enabled. Turn down the volume first. Use one surround processor at a time.</li>
+            <li>Keep a backup of <code>config.txt</code>. Put the downloaded file beside it. In Configuration Editor, add a <strong>Device</strong> selector for just your headset at the end of the configuration.</li>
+            <li>Below it, add <code id="include"></code> using the actual filename. Save the configuration. Disable that <strong>Include</strong> to undo the change.</li>
+        </ol>
+    </details>
+    <details>
+        <summary>Filter file preview</summary>
+        <pre id="preview"></pre>
+    </details>
+</main>
+<script id="filters">
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Band centres and range follow OpenLinkHub src/devices/hs80maxW/hs80maxW.go
+// (GPL-3.0-or-later). The curves and headphone mixes are noCUE's own.
+"use strict";
+const frequencies = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const curves = {
+    Flat:        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    Bass:        [4, 4, 3, 1, 0, 0, 0, 0, 0, 0],
+    Dialogue:    [-4, -3, -2, -1, 0, 2, 3, 2, 0, -1],
+    Footsteps:   [-3, -2, -1, 0, 1, 2, 2, 3, 1, 0],
+    Cinema:      [3, 2, 1, 0, -1, 0, 1, 1, 2, 1],
+};
+const mixes = {
+    off: { channels: 0, cut: 0 },
+    stereo: { channels: 2, cut: 3 },
+    five: { channels: 6, cut: 11 },
+    seven: { channels: 8, cut: 13 },
+};
+const maxFileSize = 4096;
+const header = "# noCUE headset v1 ";
+const validName = name => typeof name === "string" && /^[A-Za-z0-9 _-]{1,32}$/.test(name) && name.trim() === name;
+const gain = value => Number.isFinite(value) && Math.abs(value) <= 12 && Number.isInteger(value * 2);
+const preamp = ({bands, trim}) => -Math.max(0, ...bands) - trim;
+
+// Numeric positions 5 and 6 cover both Windows 5.1 layouts. Make a quieter,
+// delayed copy for the far ear, with a high shelf to attenuate treble.
+// Channel assignments on the final Copy line use the original inputs together.
+function headphoneMix({channels, cut}) {
+    if (!channels) return [];
+    const lines = [
+        "If: (inputChannelCount == " + channels + ") and (outputChannelCount == " + channels + ")",
+        "Preamp: -" + cut + " dB",
+    ];
+    const farEar = (pair, left, right, ms, shelf) => {
+        lines.push(
+            "Copy: NC" + pair + "L=" + left + " NC" + pair + "R=" + right,
+            "Channel: NC" + pair + "L NC" + pair + "R",
+            "Delay: " + ms + " ms",
+            "Filter: ON HS Fc 1500 Hz Gain -" + shelf + " dB"
+        );
+    };
+    farEar("F", 1, 2, 0.27, 6);
+    let left = "1=1+0.25*NCFR";
+    let right = "2=2+0.25*NCFL";
+    if (channels >= 6) {
+        farEar("R", 5, 6, 0.46, 9);
+        left += "+0.70*3+0.30*4+0.70*5+0.18*NCRR";
+        right += "+0.70*3+0.30*4+0.70*6+0.18*NCRL";
+    }
+    if (channels === 8) {
+        farEar("S", 7, 8, 0.62, 12);
+        left += "+0.60*7+0.15*NCSR";
+        right += "+0.60*8+0.15*NCSL";
+    }
+    const outputs = [left, right];
+    for (let n = 3; n <= channels; n++) outputs.push(n + "=0.0");
+    lines.push("Copy: " + outputs.join(" "), "Channel: all", "EndIf:");
+    return lines;
+}
+
+function render({name, bands, trim, mix}) {
+    if (!validName(name) || !Array.isArray(bands) || bands.length !== frequencies.length ||
+        !frequencies.every((_, i) => gain(bands[i])) || !gain(trim) || trim < 0 ||
+        typeof mix !== "string" || !Object.hasOwn(mixes, mix)) {
+        throw new Error("Invalid preset");
+    }
+    const lines = [
+        header + JSON.stringify({name, bands, trim, mix}),
+        "# Include last under your headset playback Device selector in Equalizer APO.",
+    ];
+    const level = preamp({bands, trim});
+    const eq = bands.some(value => value !== 0);
+    if (level || eq || mix !== "off") {
+        lines.push("Stage: post-mix", "Channel: all");
+        if (level) lines.push("Preamp: " + level + " dB");
+        if (eq) lines.push("GraphicEQ: " + frequencies.map((hz, i) => hz + " " + bands[i]).join("; "));
+        lines.push(...headphoneMix(mixes[mix]));
+    } else {
+        lines.push("# Bypass. No filters are active.");
+    }
+    return lines.join("\r\n") + "\r\n";
+}
+
+// Accept only a complete file this editor could produce. Never copy user
+// commands, expressions or paths into a fresh export.
+function reopen(text) {
+    if (text.length > maxFileSize || !text.startsWith(header)) throw new Error("Unknown file");
+    const saved = JSON.parse(text.split("\n", 1)[0].slice(header.length));
+    if (render(saved).replaceAll("\r\n", "\n") !== text.replaceAll("\r\n", "\n")) {
+        throw new Error("Changed file");
+    }
+    return saved;
+}
+</script>
+<script id="editor">
+// SPDX-License-Identifier: GPL-3.0-or-later
+"use strict";
+const byId = id => document.getElementById(id);
+const nameField = byId("name");
+const trimField = byId("trim");
+const mixField = byId("mix");
+const download = byId("download");
+const notice = byId("status");
+const fileField = byId("file");
+let audition = () => false;
+const signed = level => (level > 0 ? "+" : "") + level;
+const controls = frequencies.map(hz => {
+    const label = document.createElement("div");
+    const slider = document.createElement("input");
+    const title = document.createElement("span");
+    const value = document.createElement("output");
+    label.className = "band";
+    title.textContent = hz >= 1000 ? hz / 1000 + "k" : hz;
+    slider.type = "range";
+    slider.min = -12;
+    slider.max = 12;
+    slider.step = 0.5;
+    slider.value = 0;
+    slider.setAttribute("aria-label", hz + " Hz gain");
+    slider.setAttribute("aria-orientation", "vertical");
+    slider.oninput = update;
+    label.append(value, slider, title);
+    byId("bands").append(label);
+    return {slider, value};
+});
+function loadBands(bands) {
+    controls.forEach(({slider}, i) => slider.value = bands[i]);
+    update();
+}
+const presets = Object.entries(curves).map(([title, curve]) => {
+    const button = document.createElement("button");
+    button.textContent = title;
+    button.onclick = () => loadBands(curve);
+    byId("presets").append(button);
+    return {button, curve};
+});
+function settings() {
+    return {
+        name: nameField.value.trim(),
+        bands: controls.map(({slider}) => Number(slider.value)),
+        trim: Number(trimField.value),
+        mix: mixField.value,
+    };
+}
+function filename(profile) {
+    return "noCUE-" + profile.name + ".txt";
+}
+function update() {
+    notice.textContent = "";
+    const current = settings();
+    const comparing = audition(current);
+    controls.forEach(({slider, value}, i) => {
+        value.textContent = signed(current.bands[i]);
+        slider.setAttribute("aria-valuetext", value.textContent + " dB");
+    });
+    for (const {button, curve} of presets) {
+        button.setAttribute("aria-pressed", curve.every((value, i) => value === current.bands[i]));
+    }
+    byId("trim-value").textContent = current.trim + " dB";
+    byId("preamp").textContent = preamp(current) + " dB";
+    const {channels, cut} = mixes[current.mix];
+    const notes = {
+        off: "EQ only. Choose this if Windows Sonic or another surround processor is active.",
+        stereo: "Blends a little delayed, filtered sound from each side into the opposite ear.",
+        five: "Mixes the centre, bass and surround channels into the front pair with delayed crossfeed.",
+        seven: "Mixes the centre, bass, rear and side channels into the front pair with delayed crossfeed.",
+    };
+    byId("mix-note").textContent = notes[current.mix] + (channels ?
+        " Requires " + channels + " channels at Equalizer APO’s post-mix stage. The mix reduces gain by another " +
+        cut + " dB. Other layouts keep EQ only." : "");
+    const invalid = !validName(current.name);
+    download.disabled = invalid || comparing;
+    nameField.setAttribute("aria-invalid", invalid);
+    if (invalid) {
+        notice.textContent = "Choose a preset name using the characters above.";
+        byId("preview").textContent = "";
+        byId("include").textContent = "Include: your-file.txt";
+        return;
+    }
+    byId("preview").textContent = render(current);
+    byId("include").textContent = "Include: " + filename(current);
+}
+nameField.oninput = trimField.oninput = mixField.onchange = update;
+download.onclick = () => {
+    const current = settings();
+    const text = render(current);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], {type: "text/plain;charset=utf-8"}));
+    link.download = filename(current);
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    notice.textContent = "Download requested. Use the steps below to apply the file.";
+};
+byId("open").onclick = () => fileField.click();
+fileField.onchange = async () => {
+    const file = fileField.files[0];
+    if (!file) return;
+    fileField.value = "";
+    try {
+        if (file.size > maxFileSize) throw new Error("Large file");
+        const saved = reopen(await file.text());
+        nameField.value = saved.name;
+        trimField.value = saved.trim;
+        mixField.value = saved.mix;
+        loadBands(saved.bands);
+        notice.textContent = "Preset opened for editing. Download it again to save changes.";
+    } catch {
+        notice.textContent = "Couldn’t open that preset. Choose an unedited .txt file from this editor.";
+    }
+};
+update();
+</script>
+<script id="listening">
+// SPDX-License-Identifier: GPL-3.0-or-later
+"use strict";
+const player = byId("player");
+const track = byId("track");
+const listenNote = byId("listening-note");
+const start = byId("start-test");
+const bypass = byId("bypass");
+const hear = [byId("hear-a"), byId("hear-b")];
+const vote = [byId("prefer-a"), byId("prefer-b"), byId("same")];
+const rounds = frequencies.length / 2;
+let graph, sourceURL, trial;
+let dry = false;
+
+// Each pair changes just two adjacent bands, once each across the five rounds.
+// The randomized order stays the same when going back to a previous pair.
+function pair(base, step, sign) {
+    return [sign, -sign].map(direction => base.map((gain, i) =>
+        Math.floor(i / 2) === step ? Math.max(-12, Math.min(12, gain + 3 * direction)) : gain));
+}
+
+function makeGraph() {
+    const ctx = new AudioContext();
+    try {
+        const level = ctx.createGain();
+        level.gain.value = 0;
+        const filters = frequencies.map(hz => {
+            const filter = ctx.createBiquadFilter();
+            filter.type = "peaking";
+            filter.frequency.value = hz;
+            filter.Q.value = 1.4;
+            return filter;
+        });
+        const input = ctx.createMediaElementSource(player);
+        filters.reduce((node, filter) => node.connect(filter), input).connect(level).connect(ctx.destination);
+        return {ctx, filters, level};
+    } catch (error) {
+        ctx.close().catch(() => {});
+        throw error;
+    }
+}
+
+function listen(current = settings()) {
+    if (!graph || !sourceURL) return;
+    const {ctx, filters, level} = graph;
+    const bands = trial ? trial.pair[trial.side] : dry ? curves.Flat : current.bands;
+    // One conservative master gain for the whole comparison, including the final review.
+    const peak = trial ? Math.min(12, Math.max(...trial.original) + 3) : Math.max(...current.bands);
+    const db = -6 - current.trim - Math.max(0, peak);
+    level.gain.setTargetAtTime(10 ** (db / 20), ctx.currentTime, .015);
+    filters.forEach((filter, i) => filter.gain.setTargetAtTime(bands[i], ctx.currentTime, .015));
+}
+
+function showEditor() {
+    const testing = Boolean(trial);
+    byId("eq-panel").inert = testing;
+    byId("compare").hidden = !testing;
+    byId("open").disabled = testing;
+    download.disabled = testing || !validName(settings().name);
+    byId("listen-actions").hidden = !sourceURL || testing;
+    bypass.setAttribute("aria-pressed", dry);
+    player.hidden = byId("remove-track").hidden = !sourceURL;
+    start.disabled = player.paused;
+}
+
+function endTrial(message) {
+    trial = null;
+    showEditor();
+    listen();
+    listenNote.textContent = message;
+}
+
+// Loading an EQ file can complete after a comparison starts. Never silently
+// overwrite a changed preset with a result based on a different starting point.
+audition = current => {
+    if (trial && current.bands.some((n, i) => trial.original[i] !== n)) {
+        endTrial("The starting EQ changed. Start a fresh comparison.");
+    } else {
+        listen(current);
+    }
+    return Boolean(trial);
+};
+function select(side) {
+    trial.side = side;
+    hear.forEach((button, i) => button.setAttribute("aria-pressed", i === side));
+    listen();
+    if (!player.paused && !player.ended && graph.ctx.state === "running") trial.heard.add(side);
+    vote.forEach(button => button.disabled = trial.heard.size !== 2);
+}
+
+function showRound() {
+    const step = trial.history.length - 1;
+    const review = step === rounds;
+    const base = trial.history[step];
+    trial.heard = new Set();
+    trial.pair = review ? [trial.original, base] : pair(base, step, trial.order[step]);
+    byId("back").disabled = step === 0;
+    byId("votes").hidden = review;
+    byId("keep").hidden = !review;
+    byId("round").textContent = review ? "Review your EQ" : "Pair " + (step + 1) + " of " + rounds;
+    hear[0].textContent = review ? "Original" : "Listen A";
+    hear[1].textContent = review ? "Tuned" : "Listen B";
+    listenNote.textContent = review ? "Switch between your starting EQ and the result. Use this EQ keeps the tuned version." :
+        "Switch between A and B while playing, then choose the sound you prefer. No preference keeps these bands unchanged.";
+    select(review ? 1 : 0);
+    hear[trial.side].focus();
+}
+start.onclick = () => {
+    if (!sourceURL || player.paused || trial) return;
+    const original = settings().bands;
+    trial = {original, history: [original], order: Array.from({length: rounds}, () => Math.random() < .5 ? 1 : -1)};
+    showEditor();
+    showRound();
+};
+hear.forEach((button, side) => button.onclick = () => select(side));
+vote.forEach((button, i) => button.onclick = () => {
+    if (!trial || trial.heard.size !== 2 || trial.history.length > rounds) return;
+    trial.history.push(i === 2 ? trial.history.at(-1) : trial.pair[i]);
+    showRound();
+});
+byId("back").onclick = () => {
+    if (!trial || trial.history.length === 1) return;
+    trial.history.pop();
+    showRound();
+};
+byId("keep").onclick = () => {
+    if (!trial || trial.history.length !== rounds + 1) return;
+    const tuned = trial.history.at(-1);
+    dry = false;
+    endTrial("Your EQ is ready. Fine-tune it below or download the preset to keep it.");
+    loadBands(tuned);
+    start.focus();
+};
+byId("cancel").onclick = () => {
+    endTrial("Comparison cancelled. Your original EQ is unchanged.");
+    start.focus();
+};
+bypass.onclick = () => {
+    dry = !dry;
+    showEditor();
+    listen();
+};
+
+function clearTrack(message) {
+    const old = sourceURL;
+    sourceURL = null;
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+    if (old) {
+        URL.revokeObjectURL(old);
+        graph.ctx.suspend().catch(() => {});
+    }
+    dry = false;
+    endTrial(message);
+}
+byId("remove-track").onclick = () => clearTrack("Audio removed. Choose another file to listen again.");
+byId("choose-track").onclick = () => track.click();
+track.onchange = () => {
+    const file = track.files[0];
+    track.value = "";
+    if (!file) return;
+    clearTrack("");
+    if (!file.size || (file.type && !file.type.startsWith("audio/"))) {
+        listenNote.textContent = "Choose a playable audio file.";
+        return;
+    }
+    try {
+        graph ??= makeGraph();
+        sourceURL = URL.createObjectURL(file);
+        player.volume = .35;
+        player.src = sourceURL;
+        endTrial("Press play to listen and compare. This file stays on your device.");
+    } catch {
+        clearTrack("Audio preview is unavailable. You can still edit and export EQ below.");
+    }
+};
+player.onplay = async () => {
+    const selected = sourceURL;
+    if (!selected) return;
+    try {
+        await graph.ctx.resume();
+        if (selected !== sourceURL || player.paused) return;
+        showEditor();
+        if (trial) select(trial.side);
+    } catch {
+        if (selected === sourceURL) clearTrack("Couldn’t start playback. Check the browser’s audio permissions.");
+    }
+};
+player.onpause = () => { start.disabled = true; };
+player.onerror = () => {
+    if (sourceURL && player.error) clearTrack("Couldn’t play this file. Try another audio format.");
+};
+window.addEventListener("pagehide", () => {
+    clearTrack("Choose a file to listen again.");
+});
+</script>
+</body>
+</html>

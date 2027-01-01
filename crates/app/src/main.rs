@@ -231,6 +231,10 @@ impl Desk for UserDesk {
         desktop::choose_pictures(owner)
     }
 
+    fn choose_backup(&self, owner: Option<WindowId>, save: bool) -> Result<Option<PathBuf>, String> {
+        desktop::choose_backup(owner, save)
+    }
+
     fn copy(&self, text: &str) -> bool {
         desktop::copy(text)
     }
@@ -239,6 +243,20 @@ impl Desk for UserDesk {
         // The installer puts it next to the program.
         let licence = self.program.with_file_name("LICENSE.txt");
         licence.exists() && desktop::open(&licence)
+    }
+
+    fn open_integrations(&self) -> bool {
+        let index = self.program.with_file_name("integrations").join("index.html");
+        if index.is_file() {
+            return desktop::open(&index);
+        }
+        #[cfg(debug_assertions)]
+        {
+            let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/index.html");
+            source.is_file() && desktop::open(&source)
+        }
+        #[cfg(not(debug_assertions))]
+        false
     }
 
     fn open_firmware(&self) -> bool {

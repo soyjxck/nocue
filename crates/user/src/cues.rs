@@ -8,16 +8,11 @@ use crate::look::file_name;
 pub(crate) fn wanted(scenes: &[Scene]) -> Vec<Cue> {
     let mut all = Vec::new();
     for cue in scenes.iter().flat_map(|scene| &scene.cues) {
-        if !matches!(cue, Cue::Daily { .. }) && !all.contains(cue) {
+        if cue.desktop() && !all.contains(cue) {
             all.push(cue.clone());
         }
     }
     all
-}
-
-/// Whether one of these cues brings up this scene.
-pub(crate) fn is_brought_up(scene: &Scene, met: &[Cue]) -> bool {
-    scene.cues.iter().any(|cue| met.contains(cue))
 }
 
 /// Names that many programs have. They need the folder with them, or a scene for one game comes up in another.
@@ -154,7 +149,10 @@ mod tests {
         let scenes = [scene("a", &[game(), Cue::Locked]), scene("b", &[night]), scene("c", &[Cue::Dark, game()])];
         assert_eq!(wanted(&scenes), [game(), Cue::Locked, Cue::Dark]);
         assert!(wanted(&scenes[1..2]).is_empty(), "the time of day is the service's business");
-        let up = |met: &[Cue]| scenes.iter().filter(|s| is_brought_up(s, met)).map(|s| s.id.as_str()).collect::<Vec<_>>().join(" ");
+        let signals = nocue_core::scene::Signals::default();
+        let up = |met: &[Cue]| {
+            scenes.iter().filter(|s| signals.desktop_match(s, met, Default::default())).map(|s| s.id.as_str()).collect::<Vec<_>>().join(" ")
+        };
         assert_eq!([up(&[]), up(&[game()]), up(&[Cue::Dark, Cue::Locked]), up(&[Cue::Running("game.exe".into())])], ["", "a c", "a c", ""]);
     }
 

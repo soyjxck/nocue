@@ -83,7 +83,7 @@ fn all_pilots_give_back_their_buttons_and_drain_both_handles_before_acknowledgem
             0x1BC0 => 129,
             0x2B14 => 257,
             0x1B7D => 513,
-            0x1BC5 => 1025,
+            0x1BC5 | 0x2B0D | 0x2B0E => 1025,
             _ => 65,
         };
         let world = World::new();
@@ -115,13 +115,48 @@ fn all_pilots_give_back_their_buttons_and_drain_both_handles_before_acknowledgem
         assert_eq!(family.resume(&target).unwrap(), "2.0.19");
         assert!(toy.is_let_go());
         assert!(store.load().unwrap().is_none());
-        assert!(toy.main.reports().iter().all(|r| r[2] == 2 && matches!(r[3], 3 | 0x13)));
+        let reports = toy.main.reports();
+        assert_eq!(reports.len(), 3);
+        for (report, property) in reports.iter().zip([3, 0x13, 3]) {
+            if matches!(pid, 0x2B0D | 0x2B0E) {
+                assert!(report.starts_with(&[0, 0, 1, 0, 2, property]));
+            } else {
+                assert!(report.starts_with(&[0, 8, 2, property]));
+            }
+        }
         // A released share cannot be revived by the new session.
         let _new = family.lights(id);
         assert_eq!(candidate(&family), target);
         assert!(lights.show(&frame, &soon()).is_err());
     }
-    assert_eq!(count, 23);
+    assert_eq!(count, 25);
+}
+
+#[test]
+fn vanguard_recovery_rejects_a_changed_report_size_before_opening() {
+    for pid in [0x2B0D, 0x2B0E] {
+        let world = World::new();
+        let model = by_product(pid).unwrap();
+        let store = Arc::<Store>::default();
+        let toy = Toy::plug_sized(&world, model, infos_of(pid, "ABC123", 1025), |_| {});
+        let family = setup(&world, &store);
+        let _keys = family.keys("keyboard:ABC123");
+        let target = candidate(&family);
+        family.pause(&target).unwrap();
+        toy.unplug();
+        let restarted = setup(&world, &store);
+        for width in [65, 513] {
+            let other = Toy::plug_sized(&world, model, infos_of(pid, "ABC123", width), |_| {});
+            assert!(restarted.resume(&target).is_err());
+            assert!(restarted.status().problem.as_deref().unwrap().contains("USB interfaces"));
+            assert_eq!(store.load().unwrap().as_ref(), Some(&target));
+            assert_eq!(other.main.open_count(), 0);
+            other.unplug();
+        }
+        let same = Toy::plug_sized(&world, model, infos_of(pid, "ABC123", 1025), |_| {});
+        assert_eq!(restarted.resume(&target).unwrap(), "2.0.19");
+        assert_eq!(same.main.reports().len(), 3);
+    }
 }
 
 #[test]
@@ -160,11 +195,13 @@ fn restored_pause_survives_unplug_path_change_and_competing_devices() {
     assert_eq!(family.status().paused.as_ref(), Some(&target));
     assert!(family.status().problem.is_some());
     assert!(family.resume(&target).is_err());
+    assert!(family.status().problem.as_deref().unwrap().contains("waiting for"));
     let other = Toy::plug_with(&world, model, "DEF456", |_| {});
     let unrelated = Toy::plug_with(&world, by_product(0x1B79).unwrap(), "SABRE02", |_| {});
     let _lights = family.lights("mouse:SABRE02");
     assert!(!unrelated.is_let_go());
     assert!(family.resume(&target).is_err());
+    assert!(family.status().problem.as_deref().unwrap().contains("different device"));
     let mut ports = infos(KATAR, "ABC123");
     for port in &mut ports {
         port.path.push_str("-again");
@@ -175,6 +212,7 @@ fn restored_pause_survives_unplug_path_change_and_competing_devices() {
     denied(&family);
     assert!(family.resume(&target).is_err());
     assert!(other.main.reports().is_empty() && new.main.reports().is_empty());
+    assert!(family.status().problem.as_deref().unwrap().contains("only the original"));
     other.unplug();
     let mut wrong = target.clone();
     wrong.version = "1.0.0".into();

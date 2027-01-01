@@ -128,8 +128,10 @@ fn identify_before_sampling_only_global_registers() {
         assert_eq!(dev.kind(), Some(DeviceKind::PowerSupply));
         assert_eq!(dev.identity().id, found[0].id);
         let list = dev.read(&limit()).unwrap();
-        assert_eq!(list.iter().map(|m| m.value).collect::<Vec<_>>(), [230.0, 45.5, 30.0, 0.0, 400.0]);
+        assert_eq!(list.iter().map(|m| m.value).collect::<Vec<_>>(), [230.0, 45.5, 30.0, 0.0, 400.0, 45.5]);
         assert_eq!(list[3].id, "fan.rpm");
+        assert_eq!(list[5].id, "temperature.max");
+        assert_eq!(list[5].kind, Temperature);
         dev.close();
         assert!(dev.read(&limit()).unwrap_err().is_lost());
         drop(dev);
@@ -145,7 +147,7 @@ fn onboard_serial_bridge_requires_ax1500i_identity() {
     let (family, board) = rig(*b"AX1500i");
     let dev = serial(&family).unwrap().unwrap();
     assert_eq!(dev.identity().name, "AX1500i");
-    assert_eq!(dev.read(&limit()).unwrap().len(), 5);
+    assert_eq!(dev.read(&limit()).unwrap().len(), 6);
     assert_eq!(board.lock().unwrap().count, 12);
     assert!(serial(&rig(*b"AX1200i").0).is_err());
     assert!(serial(&rig(*b"AX1600i").0).is_err());
@@ -174,12 +176,26 @@ fn never_turn_bad_voltage_into_zero_and_stop_between_stages() {
     let dev = open(&family).unwrap();
     board.lock().unwrap().replace = Some((4, vec![0xa8, 0x55, 0x55, 0x55, 0x55]));
     let list = dev.read(&limit()).unwrap();
-    assert_eq!(list.len(), 4);
+    assert_eq!(list.len(), 5);
     assert!(list.iter().all(|m| m.kind != Voltage));
     let stop = Stop::new();
     board.lock().unwrap().stop = Some(stop.clone());
     assert_eq!(dev.read(&Limit::new(Duration::from_secs(1), &stop)).unwrap_err().fault, Fault::Stopped);
     assert_eq!(board.lock().unwrap().count, 13);
+}
+
+#[test]
+fn missing_axi_thermometer_drops_the_combined_reading_without_writing_a_fan_setting() {
+    for step in [6, 8] {
+        let (family, board) = rig(*b"AX860i\0");
+        let dev = open(&family).unwrap();
+        assert_eq!(dev.set_option("fan", &OptionValue::Number(70), &limit()).unwrap_err().fault, Fault::NotAllowed);
+        board.lock().unwrap().replace = Some((step, vec![0xa8, 0x55, 0x55, 0x55, 0x55]));
+        let list = dev.read(&limit()).unwrap();
+        assert_eq!(list.iter().filter(|m| m.kind == Temperature).count(), 1);
+        assert!(!list.iter().any(|m| m.id == "temperature.max"));
+        assert_eq!(board.lock().unwrap().count, 12);
+    }
 }
 
 #[test]
@@ -190,7 +206,7 @@ fn simultaneous_reads_never_mix_up_registers() {
         for _ in 0..4 {
             scope.spawn(|| {
                 for _ in 0..8 {
-                    assert_eq!(dev.read(&limit()).unwrap().len(), 5);
+                    assert_eq!(dev.read(&limit()).unwrap().len(), 6);
                 }
             });
         }
@@ -207,7 +223,8 @@ fn direct_ax1600i_has_a_trigger_terminator_and_native_input_power() {
     let dev = bulk(&family).unwrap();
     assert_eq!(dev.identity().name, "AX1600i");
     let list = dev.read(&limit()).unwrap();
-    assert_eq!(list.iter().map(|m| m.value).collect::<Vec<_>>(), [230.0, 45.5, 30.0, 0.0, 2.0, 440.0, 400.0]);
+    assert_eq!(list.iter().map(|m| m.value).collect::<Vec<_>>(), [230.0, 45.5, 30.0, 0.0, 2.0, 440.0, 400.0, 45.5]);
+    assert_eq!(list[7].id, "temperature.max");
     assert_eq!(list[4].id, "current.in");
     assert_eq!(list[5].id, "power.in");
     assert_eq!(list[6].id, "power.native");

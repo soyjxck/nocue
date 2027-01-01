@@ -542,7 +542,12 @@ impl Rig {
         let noon = clock.clone();
         hub.moment = Box::new(move || {
             let gone = noon.now();
-            Moment { now: 1_800_000_000_000 + gone.as_millis() as u64, second: ((12 * 3600 + gone.as_secs()) % 86_400) as u32 }
+            let elapsed = 12 * 3600 + gone.as_secs();
+            Moment {
+                now: 1_800_000_000_000 + gone.as_millis() as u64,
+                second: (elapsed % 86_400) as u32,
+                weekday: ((1 + elapsed / 86_400) % 7) as u8,
+            }
         });
         hub.session = || 7;
         let hub = Arc::new(hub);

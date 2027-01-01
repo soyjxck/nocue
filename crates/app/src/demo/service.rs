@@ -11,7 +11,7 @@ use nocue_core::{
     cooling::ProfileCatalog,
     device::{ChannelKind, CoolingChannel, LedShape, LedZone, MIN_PUMP_PERCENT},
     ipc::{MediaItem, Reply, Request, Response, ServiceClient, ServiceEvent, ServiceInfo},
-    scene::{Chosen, Cued, Moment},
+    scene::{Chosen, Cued, Moment, Signals, scene_option},
     sensor::{SensorInfo, SensorKind, Values, ids},
     state::{Alert, AlertLevel, ChannelState, CoolingStatus, DeviceKind, DeviceState, SystemState},
 };
@@ -81,6 +81,7 @@ struct Inside {
     duty: [f64; full::FANS + 1],
     /// What the user's programs ask for.
     cued: Vec<Cued>,
+    signals: Signals,
     /// The next changes are refused with this text.
     refusal: Option<String>,
     /// Everything that was asked, in order. Lets tests see how many calls a drag made.
@@ -105,6 +106,7 @@ impl DemoService {
             coolant: if case == Case::TooHot { 55.4 } else { 31.6 },
             duty: [f64::NAN; full::FANS + 1],
             cued: Vec::new(),
+            signals: Signals::default(),
             refusal: None,
             asked: Vec::new(),
         }))
@@ -224,7 +226,7 @@ impl ServiceClient for DemoService {
                 let frames = if name.to_ascii_lowercase().ends_with(".gif") { 24 } else { 1 };
                 Response::Added(inside.add(&name, file.unwrap_or_default(), frames))
             }
-            Request::DeleteMedia { id } => {
+            Request::DeleteMedia { id } | Request::DiscardMedia { id } => {
                 inside.media.retain(|(item, _)| item.id != id);
                 Response::Done
             }
@@ -285,6 +287,12 @@ impl ServiceClient for DemoService {
                 Response::Done
             }
             Request::Restore(backup) => inside.store(backup),
+            Request::RestoreIfUnchanged(backup) => {
+                if file.as_deref() != Some(Rules.to_json(&config).as_bytes()) {
+                    return Err(nocue_core::ipc::RESTORE_CONFLICT.into());
+                }
+                inside.store(backup)
+            }
         };
         Ok((response, None))
     }
@@ -310,16 +318,37 @@ impl Inside {
 
     /// It is noon when the demo begins.
     fn moment(&self) -> Moment {
-        Moment { now: 1_800_000_000_000 + u64::from(self.seconds) * 1000, second: (12 * 3600 + self.seconds) % 86_400 }
+        let elapsed = 12 * 3600 + u64::from(self.seconds);
+        Moment {
+            now: 1_800_000_000_000 + u64::from(self.seconds) * 1000,
+            second: (elapsed % 86_400) as u32,
+            weekday: ((1 + elapsed / 86_400) % 7) as u8,
+        }
     }
 
     /// With whatever the scenes change that are on.
     fn report(&mut self) -> SystemState {
         let usual = self.config.clone();
-        let on = usual.scenes_on(&self.cued, self.moment());
+        let moment = self.moment();
+        let on = usual.scenes_with(&self.cued, moment, &self.signals);
         let scenes = on.iter().map(|scene| scene.id.clone()).collect();
-        self.config = Arc::new(usual.with_scenes(&on, |_, _| true));
-        let state = SystemState { scenes, ..self.measure() };
+        // The simulated drivers only report their settings. Apply temporary values to
+        // those reports once the device has said which options it supports.
+        self.config = Arc::new(usual.with_scenes(&on, |_, _| false));
+        let mut state = SystemState { scenes, ..self.measure() };
+        for scene in on {
+            for device in &mut state.devices {
+                let Some(options) = scene.options.get(&device.id) else { continue };
+                for (id, value) in options {
+                    if scene_option(device, id).is_some_and(|option| option.kind.fits(value))
+                        && let Some(option) = device.options.iter_mut().find(|o| o.id == *id)
+                    {
+                        option.value.clone_from(value);
+                    }
+                }
+            }
+        }
+        self.signals.observe(&usual.scenes, moment.now, &state.values, state.alerts.iter().map(|alert| alert.level).max());
         self.config = usual;
         state
     }

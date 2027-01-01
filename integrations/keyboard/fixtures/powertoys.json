@@ -1,0 +1,16 @@
+{
+  "profile": {
+    "keys": [
+      { "from": "CapsLock", "to": "Esc" },
+      { "from": "Esc", "to": "CapsLock" },
+      { "from": "F13", "to": "Ctrl+Shift+S" },
+      { "from": "Insert", "to": "Disable" },
+      { "from": "F14", "toText": "Hello, team!\n" }
+    ],
+    "shortcuts": [
+      { "from": "Ctrl+K, C", "to": "MediaPlayPause" },
+      { "from": "Alt+F8", "to": "PgDn", "targetApp": "notepad.exe", "exactMatch": true },
+      { "from": "Ctrl+Alt+Q", "toText": "Résumé • 作品" }
+    ]
+  }
+}

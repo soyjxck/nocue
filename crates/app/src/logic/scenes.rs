@@ -46,6 +46,14 @@ pub fn says(cue: &Cue) -> String {
         Cue::Locked => "While the PC is locked".into(),
         Cue::Dark => "While the monitors are off".into(),
         Cue::Daily { from, until } => format!("Every day from {} to {}", units::clock((*from).into()), units::clock((*until).into())),
+        Cue::Weekly { from, until, days } => {
+            let labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            let days = labels.into_iter().enumerate().filter_map(|(i, day)| (days & (1 << ((i + 1) % 7)) != 0).then_some(day));
+            format!("{} from {} to {}", days.collect::<Vec<_>>().join(", "), units::clock((*from).into()), units::clock((*until).into()))
+        }
+        Cue::Sensor { id, above, threshold, .. } => format!("While {id} is {} {threshold}", if *above { "at least" } else { "at most" }),
+        Cue::Alert { critical: true } => "While there is a critical alert".into(),
+        Cue::Alert { critical: false } => "While there is a warning or critical alert".into(),
     }
 }
 
@@ -59,6 +67,10 @@ pub fn when(scene: &Scene) -> String {
     match scene.cues.as_slice() {
         [] => "Only when you choose it".into(),
         [only] => says(only),
+        all if scene.require_all => format!("When all {} conditions match", all.len()),
+        any if any.iter().any(|cue| matches!(cue, Cue::Weekly { .. } | Cue::Alert { .. } | Cue::Sensor { .. })) => {
+            format!("When any of {} conditions match", any.len())
+        }
         [first, rest @ ..] => format!("{} and {}", says(first), names::count(rest.len(), "other time")),
     }
 }
@@ -68,15 +80,25 @@ pub fn why(scene: &Scene, is_chosen: bool, minute: u16) -> String {
     if is_chosen {
         return "On, because you chose it".into();
     }
+    if scene.cues.len() > 1 && scene.require_all {
+        return "On while all conditions match".into();
+    }
+    if scene.cues.len() > 1 && scene.cues.iter().any(|cue| matches!(cue, Cue::Weekly { .. } | Cue::Alert { .. } | Cue::Sensor { .. })) {
+        return "On while any condition matches".into();
+    }
     let ends = scene.cues.iter().find_map(|cue| match *cue {
-        Cue::Daily { from, until } if (minute + DAY - from % DAY) % DAY < (until + DAY - from % DAY) % DAY => Some(until),
+        Cue::Daily { from, until } | Cue::Weekly { from, until, .. }
+            if (minute + DAY - from % DAY) % DAY < (until + DAY - from % DAY) % DAY =>
+        {
+            Some(until)
+        }
         _ => None,
     });
     if let Some(until) = ends {
         return format!("On until {}", units::clock(until.into()));
     }
     // Which of them it is only shows by itself when there is one.
-    match scene.cues.iter().find(|cue| !matches!(cue, Cue::Daily { .. })) {
+    match scene.cues.iter().find(|cue| !matches!(cue, Cue::Daily { .. } | Cue::Weekly { .. })) {
         Some(cue) => format!("On {}", says(cue).replacen("While", "while", 1)),
         None => "On".into(),
     }

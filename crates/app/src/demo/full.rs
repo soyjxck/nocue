@@ -147,6 +147,8 @@ pub fn measure(second: f64, case: Case, config: &NoCueConfig, duty: &mut [f64]) 
         ("temperature.vrm", "VRM temperature", SensorKind::Temperature, 46.0),
         ("temperature.case", "PSU case temperature", SensorKind::Temperature, 38.0),
         ("fan.rpm", "Fan speed", SensorKind::Speed, 0.0),
+        ("fan.manual", "Manual fan control", SensorKind::Switch, 0.0),
+        ("ocp.multi", "Multi-rail protection", SensorKind::Switch, 1.0),
         ("power.out", "Total output power", SensorKind::Power, output),
         ("power.rated", "Rated power", SensorKind::Power, 1000.0),
         ("load", "Output load", SensorKind::Load, output / 10.0),

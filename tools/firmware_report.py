@@ -3,11 +3,13 @@
 
 No hardware access, installer, firmware downloads, or update recommendations.
 The catalogue can be old. A match does not identify an individual device.
+For offline package comparison and recovery, see integrations/firmware/README.md.
 """
 
 import argparse
 import csv
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import lzma
@@ -85,9 +87,8 @@ def verify(files):
         raise ValueError("unrecognised LVFS trust root")
     data = files[INDEX]
     candidates = signatures(files[INDEX + ".jcat"], hashlib.sha256(data).hexdigest())
-    work = ROOT / "artifacts" / "firmware"
-    work.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=work) as temp:
+    # A packaged copy can be under read-only Program Files.
+    with tempfile.TemporaryDirectory(prefix="nocue-lvfs-") as temp:
         (Path(temp) / CA).write_bytes(files[CA])
         (Path(temp) / INDEX).write_bytes(data)
         for signature in candidates:
@@ -111,7 +112,74 @@ def guid(pid):
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, rf"USB\VID_1B1C&PID_{pid}"))
 
 
-def matches(data, devices):
+def triplet(value):
+    # Match nocue_core::firmware::version, including the two-byte build number.
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}", value):
+        raise ValueError("expected firmware version major.minor.build")
+    numbers = tuple(map(int, value.split(".")))
+    if (not any(numbers) or ".".join(map(str, numbers)) != value
+            or any(n > limit for n, limit in zip(numbers, (255, 255, 65535)))):
+        raise ValueError("invalid firmware version")
+    return numbers
+
+
+@dataclass(frozen=True)
+class Release:
+    pid: str
+    released: date
+    version: str
+    component: str
+    archive: tuple[int, str] | None
+
+
+# Reviewed wired components only. A new catalogue entry cannot extend package support.
+COMPONENTS = {
+    "1BAC": "com.corsair.bora.firmware",
+    "1B7A": "com.corsair.tongs.firmware",
+    "1B79": "com.corsair.vise.firmware",
+}
+
+
+def archive_identity(device, release, pid):
+    # LVFS also includes hashes for unpacked content. Only use the whole binary
+    # archive's SHA-256 and download size, never its name, URL or inner image.
+    if ([e.text for e in device.findall("id")] != [COMPONENTS.get(pid)]
+            or len(device.findall("provides/firmware")) != 1
+            or len(device.findall("requires/*")) != 1):
+        return None
+    binaries = release.findall("artifacts/artifact[@type='binary']")
+    if len(binaries) != 1:
+        return None
+    digests = binaries[0].findall("checksum[@type='sha256']")
+    sizes = binaries[0].findall("size[@type='download']")
+    if len(digests) != 1 or len(sizes) != 1 or digests[0].get("target", "container") != "container":
+        return None
+    size, digest = sizes[0].text or "", digests[0].text or ""
+    if not re.fullmatch("[1-9][0-9]{0,7}", size) or not re.fullmatch("[a-f0-9]{64}", digest):
+        return None
+    return int(size), digest
+
+
+def identify_cab(path, releases):
+    """Compare a local file to verified catalogue records without unpacking or executing it."""
+    limit = 16 << 20
+    if not path.is_file() or path.suffix.lower() != ".cab":
+        raise ValueError("expected a local .cab file")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if not 0 < len(data) <= limit:
+        raise ValueError("empty or oversized cabinet")
+    identity = (len(data), hashlib.sha256(data).hexdigest())
+    found = [r for r in releases if r.archive == identity]
+    if len(found) != 1:
+        raise ValueError("no unique cabinet match for this product in the verified catalogue")
+    match, = found
+    if sum((r.pid, r.version) == (match.pid, match.version) for r in releases) != 1:
+        raise ValueError("ambiguous version in the verified catalogue")
+    return match
+
+
+def releases(data, devices):
     stream = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=64 << 20)
     xml = stream.decompress(data, 48 << 20)
     if not stream.eof or stream.unused_data or b"<!DOCTYPE" in xml:
@@ -127,18 +195,24 @@ def matches(data, devices):
         if not any(r.text == "vendor-id" and r.get("version") == "USB:0x1B1C" and r.get("compare") == "eq"
                    for r in device.findall("requires/firmware")):
             continue
-        if device.findtext("custom/value[@key='LVFS::UpdateProtocol']") != "com.corsair.bp":
+        if [e.text for e in device.findall("custom/value[@key='LVFS::UpdateProtocol']")] != ["com.corsair.bp"]:
             continue
-        if device.findtext("custom/value[@key='LVFS::VersionFormat']") != "triplet":
+        if [e.text for e in device.findall("custom/value[@key='LVFS::VersionFormat']")] != ["triplet"]:
             continue
         ids = {products[f.text] for f in device.findall("provides/firmware[@type='flashed']") if f.text in products}
+        if not ids:
+            continue
         for release in device.findall("releases/release"):
             version = release.get("version", "")
-            if not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}", version):
-                raise ValueError("unexpected Corsair version format")
-            date = datetime.fromtimestamp(int(release.attrib["timestamp"]), timezone.utc).date()
-            rows.extend((pid, date, version) for pid in ids)
-    return sorted(rows)
+            triplet(version)
+            released = datetime.fromtimestamp(int(release.attrib["timestamp"]), timezone.utc).date()
+            for pid in ids:
+                rows.append(Release(pid, released, version, device.findtext("id"), archive_identity(device, release, pid)))
+    return sorted(rows, key=lambda row: (row.pid, row.released, triplet(row.version)))
+
+
+def matches(data, devices):
+    return [(r.pid, r.released, r.version) for r in releases(data, devices)]
 
 
 def main():

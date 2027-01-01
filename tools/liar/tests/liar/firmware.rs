@@ -78,6 +78,9 @@ impl Sim {
                 return r;
             }
             [3, reg, 0] => match reg {
+                0xf0 => 1,
+                0x3b => 40,
+                0xd8 => 2,
                 0x88 => 0xf9ccu16,
                 0x89 => 0xf02b,
                 0x8d => 0xf086,
@@ -183,6 +186,16 @@ impl Firmware for Sim {
                 | [0xcb, 6, 0x1c, _, 0x1d, _, 0x16, _, 0x18, _, 0x17, _, 0x19, _, ..] => vec![],
                 _ => panic!("forbidden classic command {:x?}", &b[..4]),
             },
+            Kind::Legacy if model.legacy_battery_report() => {
+                // Battery-only devices must never see a mode change, a pairing
+                // request, a lighting packet or the SE receiver's link query.
+                let mut request = [0u8; 65];
+                request[..3].copy_from_slice(&[0, 0x0e, 0x50]);
+                assert_eq!(b, request);
+                let mut answer = request.to_vec();
+                answer[5..7].copy_from_slice(&[3, 1]);
+                vec![answer]
+            }
             Kind::Legacy => match q {
                 [0x0e, 1, ..] => {
                     let mut r = vec![0; 65];

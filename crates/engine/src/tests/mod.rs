@@ -425,17 +425,21 @@ impl Any {
             screens: self.many(2, |any| (any.id(), any.screen())).into_iter().collect(),
             options: self.many(3, |any| (any.id(), any.device().options)).into_iter().collect(),
             cues: self.many(6, Self::cue),
+            require_all: self.chance(0.3),
         }
     }
 
     pub fn cue(&mut self) -> Cue {
         let program =
             self.one(&["", "game.exe", " \"C:/Games/Game.exe\" ", "\\\\pc\\games\\", "a\nb.exe", "\0", "/", &"x/".repeat(600)]).to_string();
-        match self.below(6) {
+        match self.below(9) {
             0 | 1 => Cue::Front(program),
             2 => Cue::Running(program),
             3 => Cue::Locked,
             4 => Cue::Dark,
+            6 => Cue::Weekly { from: self.next() as u16 % 1440, until: self.next() as u16 % 1440, days: self.next() as u8 },
+            7 => Cue::Sensor { id: self.id(), above: self.chance(0.5), threshold: self.next() as i16 as i32, margin: self.next() as u16 },
+            8 => Cue::Alert { critical: self.chance(0.5) },
             _ => Cue::Daily { from: self.next() as u16, until: self.one(&[0, 1440, 1439, u16::MAX]) },
         }
     }

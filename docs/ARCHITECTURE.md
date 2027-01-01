@@ -26,12 +26,15 @@ The app and service use Rust. The optional [dashboard](INTEGRATIONS.md) runs in 
 | `hands` | Presses what extra keys, buttons and dials are told to, in the session of the user | Windows calls only |
 | `user` | Windows scene triggers, key assignments through `hands`, backups and recordings | Windows calls only |
 | `app` | Window (Slint) and tray icon. Never touches hardware: talks to the service through `ServiceClient` | Windows calls only |
+| `ctl` | The `nocuectl` CLI and stdio MCP server. Reads and changes go through the local service. | Windows confirmation dialog only, in `permission.rs` |
 | `fakes` | Simulated devices for tests | forbidden |
 
 Crates know each other only through the traits in `core`, so each one builds and is tested alone, against fakes. `service` and `app` put them together.
 JSON is camelCase, with enum names in camelCase and colours as `#RRGGBB`. How to write a driver is in [DRIVERS.md](DRIVERS.md).
 
-**Local integrations.** The app can open two independent loopback listeners for the current session. Dashboard controls use narrowly scoped pipe requests. OpenRGB frames expire in the service after three seconds and never replace the saved lighting configuration. Neither listener is active by default.
+**Local integrations.** The app can open two independent loopback listeners for the current session. Dashboard controls use narrowly scoped pipe requests. Studio and OpenRGB frames expire in the service after three seconds and never replace the saved lighting configuration. Neither listener is active by default. The [CLI and MCP server](CONTROL.md) use the local pipe without an HTTP listener. The CLI and dashboard share the public view in `engine/src/public.rs`.
+
+**Settings and backups.** Protocol version 3 adds scene conditions, text options and checked restore requests. Older clients must update before editing these settings. The app keeps a reviewed backup open, checks for edits and optionally replaces the user's assignments. The service compares the expected configuration under the settings lock before saving. A failed import attempts to undo its own changes. It cannot discard media referenced by newer settings.
 
 **Updates.** The desktop app checks the official GitHub release feed through WinHTTP on a worker thread when asked or when daily checks are enabled. The app requires one installer and one 64-byte detached signature on the same release, checks both SHA-256 digests and uses Windows CNG to verify the installer with the embedded noCUE P-256 public key. It rechecks the file while holding it open against writes and deletion, then compares the version resource to the release tag before launching Setup. Only the existing installer can replace the app and service. Setup keeps responsibility for the cooling handover. A user selecting Quit can start a prepared update in Automatic mode. Closing to the tray, Windows shutdown and signing out leave Setup alone.
 

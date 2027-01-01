@@ -216,16 +216,29 @@ fn scenes(given: Vec<Scene>, cooling: &CoolingConfig, former_ids: &[String]) -> 
         screen: scene.screen.map(screen),
         screens: by_device(scene.screens, |own| Some(screen(own))),
         options: by_device(scene.options, |own| Some(options(own)).filter(|own| !own.is_empty())),
-        cues: cues(scene.cues),
+        require_all: scene.require_all,
+        cues: cues(scene.cues, scene.require_all),
     };
     with_own_ids(given.into_iter().take(MAX_SCENES).map(clean).collect(), |scene| &mut scene.id, HashSet::new(), "scene")
 }
 
-fn cues(given: Vec<Cue>) -> Vec<Cue> {
+fn cues(given: Vec<Cue>, require_all: bool) -> Vec<Cue> {
     let clean = |cue| match cue {
         Cue::Front(name) => program(&name).map(Cue::Front),
         Cue::Running(name) => program(&name).map(Cue::Running),
-        Cue::Locked | Cue::Dark => Some(cue),
+        Cue::Locked | Cue::Dark | Cue::Alert { .. } => Some(cue),
+        Cue::Sensor { ref id, threshold, .. } => {
+            (!id.is_empty() && text(id, MAX_PART_KEY) == *id && (-1000..=1_000_000).contains(&threshold)).then_some(cue)
+        }
+        Cue::Weekly { from, until, days } => {
+            if from >= MINUTES_OF_A_DAY || until >= MINUTES_OF_A_DAY || from == until || !(1..=127).contains(&days) {
+                None
+            } else if days == 127 {
+                Some(Cue::Daily { from, until })
+            } else {
+                Some(cue)
+            }
+        }
         Cue::Daily { from, until } => {
             let (from, until) = (from % MINUTES_OF_A_DAY, until % MINUTES_OF_A_DAY);
             // It would never be that time.
@@ -233,8 +246,18 @@ fn cues(given: Vec<Cue>) -> Vec<Cue> {
         }
     };
     let mut kept = Vec::new();
-    for cue in given.into_iter().filter_map(clean) {
-        if kept.len() < MAX_CUES && !kept.contains(&cue) {
+    for cue in given {
+        // Losing one required condition would let a scene (including its cooling profile) run too often.
+        let Some(cue) = clean(cue) else {
+            if require_all {
+                return Vec::new();
+            }
+            continue;
+        };
+        if !kept.contains(&cue) {
+            if kept.len() == MAX_CUES {
+                return if require_all { Vec::new() } else { kept };
+            }
             kept.push(cue);
         }
     }
@@ -399,7 +422,12 @@ fn device(given: DeviceConfig) -> Option<DeviceConfig> {
 }
 
 fn options(given: Options) -> Options {
-    let is_sane = |id: &str, value: &OptionValue| is_id(id) && !matches!(value, OptionValue::Choice(choice) if !is_id(choice));
+    let is_sane = |id: &str, value: &OptionValue| {
+        if matches!(id, "nexus.label1" | "nexus.label2" | "nexus.label3" | "nexus.label4" | "nexus.label5" | "nexus.label6") {
+            return (nocue_core::option::OptionKind::Text { max: 32 }).fits(value);
+        }
+        is_id(id) && !matches!(value, OptionValue::Choice(choice) if !is_id(choice))
+    };
     given.into_iter().filter(|(id, value)| is_sane(id, value)).take(MAX_DEVICE_ENTRIES).collect()
 }
 

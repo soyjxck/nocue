@@ -101,10 +101,23 @@ impl SettingsStore for FileSettings {
 
     /// One change at a time, so that none gets lost. `change` may be called more than once.
     fn update(&self, change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
+        self.apply(None, change)
+    }
+
+    fn update_if_unchanged(&self, expected: &[u8], change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
+        self.apply(Some(expected), change)
+    }
+}
+
+impl FileSettings {
+    fn apply(&self, expected: Option<&[u8]>, change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
         let shared = &*self.shared;
         let folder = shared.folder.as_ref().ok_or(UNAVAILABLE)?;
         let turn = shared.turn()?;
         let before = self.current();
+        if expected.is_some_and(|json| json.is_empty() || json != shared.rules.to_json(&before.config).as_bytes()) {
+            return Err(nocue_core::ipc::RESTORE_CONFLICT.into());
+        }
         let mut config = NoCueConfig::clone(&before.config);
         change(&mut config);
         let config = shared.rules.normalize(config);

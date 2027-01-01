@@ -194,7 +194,12 @@ impl Hands {
     }
 
     /// All of them at once, for example out of a backup. If one of them cannot be used, everything stays as it was.
-    pub fn replace(&self, mut jobs: Bindings) -> Result<(), String> {
+    pub fn replace(&self, jobs: Bindings) -> Result<(), String> {
+        self.replace_if_unchanged(None, jobs)
+    }
+
+    /// A backup restore and its rollback must both leave a newer edit alone.
+    pub fn replace_if_unchanged(&self, expected: Option<&Bindings>, mut jobs: Bindings) -> Result<(), String> {
         jobs.usual.retain(|_, keys| !keys.is_empty());
         jobs.scenes.retain(|_, layer| {
             layer.retain(|_, keys| !keys.is_empty());
@@ -210,7 +215,11 @@ impl Hands {
             keys.values().try_for_each(Job::validate)?;
         }
         let _editing = lock(&self.editing);
-        if *self.jobs() == jobs {
+        let current = self.jobs();
+        if expected.is_some_and(|value| *current != *value) {
+            return Err("Key assignments changed. Open the backup again to review your settings.".into());
+        }
+        if *current == jobs {
             return Ok(());
         }
         self.publish(Arc::new(jobs))

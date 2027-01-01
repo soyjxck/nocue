@@ -369,6 +369,81 @@ component SpeedList inherits Group {
     }
 }
 
+/// This uses the same reports as the rest of the page. Opening it never changes the fan speeds.
+component CalibrationPanel inherits Dock {
+    private property <bool> expanded;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding-left: Theme.pad - 4px;
+        padding-right: 12px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 7px;
+        HorizontalLayout {
+            spacing: 12px;
+            Label {
+                text: "Fan calibration";
+                horizontal-stretch: 0;
+            }
+            Soft {
+                text: CoolingData.calibration-note;
+                font-size: Theme.label-size;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            Middle {
+                Button {
+                    text: root.expanded ? "Hide details" : "Details";
+                    label: root.expanded ? "Hide fan calibration" : "Show fan calibration";
+                    clicked => { root.expanded = !root.expanded; }
+                }
+            }
+        }
+        if root.expanded: VerticalLayout {
+            spacing: 8px;
+            Rule { height: 1px; }
+            for fan in CoolingData.fan-responses: HorizontalLayout {
+                spacing: 12px;
+                Label {
+                    text: fan.name;
+                    width: root.width * 0.24;
+                    wrap: word-wrap;
+                }
+                Words {
+                    text: fan.measured;
+                    font-size: Theme.label-size;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                Soft {
+                    text: fan.estimate;
+                    font-size: Theme.label-size;
+                    width: root.width * 0.25;
+                    horizontal-alignment: right;
+                    wrap: word-wrap;
+                }
+            }
+            Rule { height: 1px; }
+            HorizontalLayout {
+                spacing: 14px;
+                Caption {
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                    text: "noCUE learns from steady speeds during normal use, even in the tray. Readings expire after 30 minutes. The lowest observed speed does not establish a safe minimum.";
+                }
+                Middle {
+                    Button {
+                        text: "Clear readings";
+                        label: "Clear calibration readings for all fans";
+                        quiet: true;
+                        clicked => { CoolingData.reset-calibration(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component CoolingPage inherits Scroller {
     content-height: body.min-height;
     property <bool> enabled: ShellData.can-change;
@@ -502,6 +577,7 @@ export component CoolingPage inherits Scroller {
                 accessible-role: none;
             }
         }
+        if CoolingData.fan-responses.length > 0: CalibrationPanel { }
         if !CoolingData.is-many: Dock {
             vertical-stretch: 1;
             editor := RuleEditor {

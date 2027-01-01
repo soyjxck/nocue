@@ -144,6 +144,7 @@ fn values(kind: &OptionKind) -> (Vec<OptionValue>, Vec<OptionValue>) {
     match kind {
         OptionKind::Switch => (vec![switch(true), switch(false)], vec![choice("on"), OptionValue::Number(1), color]),
         OptionKind::Choice(choices) => (choices.iter().map(|one| choice(&one.id)).collect(), vec![choice("?"), switch(true)]),
+        OptionKind::Text { max } => (vec![choice(""), choice(&"a".repeat(*max))], vec![choice("\n"), switch(true)]),
         OptionKind::Number { min, max, step, .. } => {
             let middle = min + (max - min) / 2 / step * step;
             let wrong = [min - 1, max + 1, max + step, i32::MIN, i32::MAX].map(OptionValue::Number);

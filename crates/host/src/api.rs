@@ -76,7 +76,7 @@ impl Api {
 
     fn dispatch(&self, session: Option<u32>, request: Request, file: Option<Vec<u8>>) -> Result<Reply, String> {
         let hub = &self.host.hub;
-        if file.is_some() && !matches!(request, Request::AddMedia { .. }) {
+        if file.is_some() && !matches!(request, Request::AddMedia { .. } | Request::RestoreIfUnchanged(_)) {
             return Err("Unexpected file.".into());
         }
         let reply = match request {
@@ -115,6 +115,15 @@ impl Api {
                 self.update(|v| v.scene = Chosen { id: id.clone(), at })?
             }
             Request::Restore(config) if every_screen(&config).all(is_known) => self.update(|v| restore(v, &config))?,
+            Request::RestoreIfUnchanged(config) if every_screen(&config).all(is_known) => {
+                let expected = file
+                    .as_deref()
+                    .filter(|v| (1..=nocue_core::ipc::MAX_MESSAGE_BYTES).contains(&v.len()))
+                    .ok_or("The settings to compare are missing or too large.")?;
+                let updated = self.settings.update_if_unchanged(expected, &|v| restore(v, &config))?;
+                self.host.refresh(&*self.settings);
+                Response::Config((*updated.config).clone())
+            }
             Request::ListMedia => Response::Media(self.media.list()?),
             Request::AddMedia { name } => {
                 if name.trim().is_empty() || name.contains(['/', '\\', ':']) || name.chars().any(char::is_control) {
@@ -124,6 +133,12 @@ impl Api {
                 Response::Added(self.media.add(&name, content, &self.host.done)?)
             }
             Request::GetMedia { id } if is_media_id(&id) => return Ok((Response::File, Some(self.media.get(&id)?))),
+            Request::DiscardMedia { id } if is_media_id(&id) => {
+                if !every_screen(&self.settings.current().config).any(|screen| pictures(screen).contains(&&id)) {
+                    self.media.remove(&id)?;
+                }
+                Response::Done
+            }
             Request::DeleteMedia { id } if is_media_id(&id) => {
                 self.media.remove(&id)?;
                 if every_screen(&self.config()).any(|screen| pictures(screen).contains(&&id)) {

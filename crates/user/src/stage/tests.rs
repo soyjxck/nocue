@@ -57,7 +57,7 @@ fn scene(id: &str, cues: &[Cue]) -> Scene {
 impl Story {
     fn new(scenes: Vec<Scene>) -> Self {
         let service = Service { config: NoCueConfig { scenes, ..Default::default() }, cued: vec![], is_there: false };
-        let now = Now { wall: Moment { now: NOON, second: 12 * 3600 }, at: Instant::now() };
+        let now = Now { wall: Moment { now: NOON, second: 12 * 3600, weekday: 1 }, at: Instant::now() };
         let mut story = Self { stage: Stage::default(), service, now, is_busy: false, waiting: VecDeque::new(), log: vec![] };
         story.connect();
         story
@@ -146,6 +146,46 @@ impl Story {
     fn on(&self) -> String {
         self.stage.on.join(" ")
     }
+}
+
+#[test]
+fn a_mixed_scene_needs_the_desktop_and_every_other_condition() {
+    let game = front("game.exe");
+    let cue = Cue::Sensor { id: "chip".into(), above: true, threshold: 60, margin: 2 };
+    let hours = Cue::Weekly { days: 2, from: 0, until: 800 };
+    let group = Scene { require_all: true, ..scene("focus", &[game.clone(), Cue::Dark, cue, hours]) };
+    let mut s = Story::new(vec![group]);
+    assert_eq!(s.news(), "watch 2");
+    let read = |s: &mut Story, value: Option<f64>| {
+        s.pass(1000);
+        let state = SystemState {
+            scenes: s.service.on(s.now),
+            values: value.into_iter().map(|v| ("chip".into(), v)).collect(),
+            ..Default::default()
+        };
+        let orders = s.stage.observe(&state, s.now);
+        s.carry_out(orders);
+        assert_eq!(s.service.on(s.now), s.stage.on);
+    };
+    s.met(std::slice::from_ref(&game));
+    read(&mut s, Some(61.0));
+    assert_eq!(s.on(), "");
+    s.met(&[game, Cue::Dark]);
+    assert_eq!(s.on(), "focus");
+    s.choose_elsewhere(None);
+    read(&mut s, Some(59.0));
+    assert_eq!(s.on(), "");
+    read(&mut s, None);
+    read(&mut s, Some(59.0));
+    assert_eq!(s.on(), "");
+    read(&mut s, Some(60.0));
+    assert_eq!(s.on(), "focus");
+    s.met(&[]);
+    assert_eq!(s.on(), "");
+    s.hold("focus", true);
+    assert_eq!(s.on(), "focus");
+    s.hold("focus", false);
+    assert_eq!(s.on(), "");
 }
 
 #[test]

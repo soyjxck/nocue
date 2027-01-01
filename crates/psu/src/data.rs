@@ -137,6 +137,15 @@ pub(super) fn reading(id: &str, name: &str, kind: SensorKind, value: f64) -> Mea
     Measured { id: id.into(), name: name.into(), kind, value }
 }
 
+/// A case fan can follow the warmer PSU sensor. If either is missing, a curve must
+/// see a missing input, not a plausible drop in temperature from the surviving one.
+pub(super) fn add_max_temperature(readings: &mut Vec<Measured>) {
+    let temperature = |id| readings.iter().find(|m| m.id == id && m.kind == SensorKind::Temperature).map(|m| m.value);
+    if let (Some(vrm), Some(case)) = (temperature("temperature.vrm"), temperature("temperature.case")) {
+        readings.push(reading("temperature.max", "Hotter of VRM and case", SensorKind::Temperature, vrm.max(case)));
+    }
+}
+
 impl Model {
     /// These are estimates from efficiency curves, never AC volts times amps (apparent power).
     /// liquidctl documents poor accuracy below 10% load. Don't extrapolate to overload either.

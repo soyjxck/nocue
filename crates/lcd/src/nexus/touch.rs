@@ -3,7 +3,10 @@
 // src/devices/nexus/nexus.go, backendListener, screenGesture.update, touchX and
 // database/nexus/nexus.json media-control (GPL-3.0-or-later).
 // Only read touch reports. The active user's app performs the assigned actions.
-use super::{NAME, NexusFamily, PRODUCT, Registration, layout::EDGES};
+use super::{
+    NAME, NexusFamily, PRODUCT, Registration,
+    layout::{EDGES, Page},
+};
 use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Fault, Found, Place},
     hid::HidConnection,
@@ -148,15 +151,24 @@ impl Gesture {
     }
 }
 
-fn index(x: u16, media: bool) -> Option<usize> {
-    // The media page has gaps between keys. Status tiles abut one another,
-    // using the midpoints from touchX, not equally spaced raw coordinates.
-    let bounds = [(0, 72), (82, 175), (185, 285), (295, 395), (405, 505), (515, 640)];
-    if media {
-        bounds.iter().position(|&(lo, hi)| (lo..=hi).contains(&x)).map(|i| i + 6)
-    } else {
-        Some([77, 180, 290, 400, 510].partition_point(|&edge| edge <= x))
+fn index(x: u16, page: &Page) -> Option<usize> {
+    if page.selected == "media" {
+        // The media page has gaps between keys.
+        let bounds = [(0, 72), (82, 175), (185, 285), (295, 395), (405, 505), (515, 640)];
+        return bounds.iter().position(|&(lo, hi)| (lo..=hi).contains(&x)).map(|i| i + 6);
     }
+    // Interpolate the raw touch coordinate between calibrated media midpoints.
+    // The rightmost valid report, 640, belongs to the final screen pixel.
+    let (mut raw, mut pixel) = (0, 0);
+    for (end, right) in [77, 180, 290, 400, 510, 640].into_iter().zip(EDGES) {
+        if usize::from(x) <= end {
+            let at = pixel + (usize::from(x) - raw) * (right - pixel) / (end - raw);
+            let (index, cell) = page.cells().enumerate().find(|(_, c)| at.min(639) < c.right)?;
+            return (cell.kind != "blank").then_some(index);
+        }
+        (raw, pixel) = (end, right);
+    }
+    None
 }
 
 #[derive(Default)]
@@ -236,10 +248,7 @@ impl Touch {
                     return Ok(None);
                 }
                 Some(Action::Tap(x)) => {
-                    let Some(key) = index(x, view.page.selected == "media") else { continue };
-                    if view.page.tiles().get(key) == Some(&"blank") {
-                        continue;
-                    }
+                    let Some(key) = index(x, &view.page) else { continue };
                     if self.keys.get(key).is_some_and(|k| k.usual.is_some() || input.wanted.contains(&k.id)) {
                         return Ok(Some(KeyEvent { key, change: KeyChange::Clicked }));
                     }

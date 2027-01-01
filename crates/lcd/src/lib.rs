@@ -15,8 +15,8 @@
 //! - *Stored*, and never sent: `02 06` and `03 1C`, a picture for when no program runs, and `03 1B`, whether that one is shown.
 //!
 //! The NEXUS (1B8E) takes raw RGBA in the same packets with `40` as the third byte. Its separate, opt-in family sends only a status page
-//! and the two handback commands. A separate opt-in listener handles its touch reports. The XENEON EDGE (1D0D) is a monitor.
-//! Its dashboard preference is local to noCUE. No settings are sent to the monitor.
+//! and the two handback commands. Brightness changes the pixels of the status page. A separate opt-in listener handles touch reports.
+//! The XENEON EDGE (1D0D) is a monitor. Its preferences apply only to the browser dashboard. No settings are sent to the monitor.
 #![forbid(unsafe_code)]
 
 mod block;

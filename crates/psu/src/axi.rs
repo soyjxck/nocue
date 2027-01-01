@@ -9,7 +9,7 @@
 //! Read-only AXi monitoring over a serial bridge or the AX1600i bulk USB
 //! bridge. Only global PSU registers are read. No fan or rail changes.
 
-use crate::data::{linear11, reading};
+use crate::data::{add_max_temperature, linear11, reading};
 use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, Measured, MeterDevice},
     limit::Limit,
@@ -274,6 +274,7 @@ impl MeterDevice for Supply {
         } else {
             sample(0xee, "power.out", "Total output power", Power, 0.0, self.watts * 1.5)?;
         }
+        add_max_temperature(&mut out);
         Ok(out)
     }
 }

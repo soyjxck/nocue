@@ -135,7 +135,7 @@ fn tab_reaches_everything_once() {
     let pages = [
         (Page::Home, 5),
         (Page::Scenes, 6),
-        (Page::Cooling, 11),
+        (Page::Cooling, 12),
         (Page::Lighting, 13),
         (Page::Screen, 9),
         (Page::Devices, 5),
@@ -147,7 +147,10 @@ fn tab_reaches_everything_once() {
             headless::install().expect("the first window on this thread");
             // Tall enough to never scroll, and nothing moves by itself: then the frame around the focus is the only thing that
             // changes from one press to the next.
-            let s = Scene::new(Pc::Small, Case::Normal, (1000.0, 1300.0), 1.0).expect("a window in memory");
+            // Settings now includes the integration guide and backup rows. Scrolling
+            // would make two visits to the same control look like different stops.
+            let height = if page == Page::Settings { 2400.0 } else { 1300.0 };
+            let s = Scene::new(Pc::Small, Case::Normal, (1000.0, height), 1.0).expect("a window in memory");
             s.service.set_config(|c| {
                 c.lighting.effect.kind = EffectKind::Temperature;
                 c.screen.face = ScreenFace::Clock;
@@ -225,10 +228,32 @@ fn a_choice_looks_chosen_only_when_the_service_says_so() {
 }
 
 #[test]
+fn calibration_details_follow_the_chosen_fans_without_sending_commands() {
+    let s = scene(Case::Normal);
+    s.open(Page::Cooling);
+    let cooling = s.data::<CoolingData>();
+    assert_eq!(cooling.get_fan_responses().row_count(), 6);
+    s.service.take_asked();
+    cooling.invoke_choose_part("#group-2".into());
+    s.catch_up();
+    let case = cooling.get_fan_responses();
+    assert_eq!(case.row_count(), 3);
+    assert!(case.iter().all(|row| row.name.contains("Case fans")));
+    click(&s, middle(&find(&s, AccessibleRole::Button, "Show fan calibration")));
+    find(&s, AccessibleRole::Button, "Clear calibration readings").invoke_accessible_default_action();
+    s.catch_up();
+    assert!(cooling.get_fan_responses().iter().all(|row| row.measured == "Paused"));
+    cooling.invoke_choose_part("*pumps".into());
+    s.catch_up();
+    assert_eq!(cooling.get_fan_responses().row_count(), 0);
+    assert!(s.service.take_asked().is_empty());
+}
+
+#[test]
 fn the_curve_can_be_edited_with_the_keyboard_alone() {
     let s = own_curve();
-    // From the pages to the curve: undo, new, profiles, rename, copy, delete, parts, one fan, kinds, sensor.
-    for _ in 0..11 {
+    // From the pages to the curve: undo, new, profiles, rename, copy, delete, parts, one fan, calibration, kinds, sensor.
+    for _ in 0..12 {
         press(&s, Key::Tab);
     }
     let curve = s.data::<CurveData>();

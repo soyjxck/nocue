@@ -43,6 +43,15 @@ impl SettingsStore for Store {
         drop(cfg);
         Ok(self.current())
     }
+    fn update_if_unchanged(&self, expected: &[u8], f: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
+        let mut cfg = lock(&self.config);
+        if expected != nocue_engine::Rules.to_json(&cfg).as_bytes() {
+            return Err(RESTORE_CONFLICT.into());
+        }
+        f(Arc::make_mut(&mut cfg));
+        drop(cfg);
+        Ok(self.current())
+    }
 }
 impl MediaLibrary for Store {
     fn list(&self) -> Result<Vec<MediaItem>, String> {
@@ -102,6 +111,26 @@ fn handler_publishes_arc_identity_until_an_update_and_returns_saved_settings() {
 }
 
 #[test]
+fn a_checked_restore_tests_the_reviewed_copy_and_does_not_import_permission() {
+    let r = Rig::new();
+    let api = api(&r, &Arc::default());
+    let expected = nocue_engine::Rules.to_json(&api.config()).into_bytes();
+    let mut replacement = NoCueConfig::default();
+    replacement.general.fahrenheit = true;
+    replacement.devices.entry("cooler".into()).or_default().control = Some(true);
+    let restore = || Request::RestoreIfUnchanged(replacement.clone());
+    for wrong in [None, Some(Vec::new()), Some(vec![0; MAX_MESSAGE_BYTES + 1])] {
+        assert!(matches!(api.handle(restore(), wrong).0, Response::Error(_)));
+    }
+    assert!(matches!(api.handle(restore(), Some(expected.clone())).0, Response::Config(_)));
+    assert!(api.config().general.fahrenheit);
+    assert_eq!(api.config().devices["cooler"].control, None);
+    let now = api.config();
+    assert_eq!(api.handle(restore(), Some(expected)).0, Response::Error(RESTORE_CONFLICT.into()));
+    assert!(Arc::ptr_eq(&api.config(), &now));
+}
+
+#[test]
 fn media_commands_and_deleting_the_displayed_picture() {
     let r = Rig::new();
     let api = api(&r, &Arc::default());
@@ -111,6 +140,9 @@ fn media_commands_and_deleting_the_displayed_picture() {
     assert_eq!(api.handle(Request::GetMedia { id: id.clone() }, None), (Response::File, Some(vec![1, 2])));
     let settings = ScreenConfig { media_id: Some(id.clone()), ..Default::default() };
     assert!(matches!(api.handle(Request::SetScreen(settings), None).0, Response::Config(_)));
+    assert_eq!(api.handle(Request::DiscardMedia { id: id.clone() }, None), (Response::Done, None));
+    assert_eq!(api.config().screen.media_id.as_ref(), Some(&id));
+    assert_eq!(api.handle(Request::ListMedia, None).0, Response::Media(vec![item(2)]));
     assert_eq!(api.handle(Request::DeleteMedia { id }, None), (Response::Done, None));
     assert_eq!(api.config().screen.media_id, None);
     assert_eq!(api.handle(Request::ListMedia, None).0, Response::Media(vec![]));
@@ -125,6 +157,7 @@ fn media_paths_never_reach_store_and_extra_bytes_are_rejected() {
         for req in [
             Request::GetMedia { id: s.into() },
             Request::DeleteMedia { id: s.into() },
+            Request::DiscardMedia { id: s.into() },
             Request::SetScreen(ScreenConfig { media_id: Some(s.into()), ..Default::default() }),
         ] {
             assert!(matches!(api.handle(req, None).0, Response::Error(_)));

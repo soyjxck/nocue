@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenLinkHub src/devices/cc/cc.go and src/devices/lsh/lsh.go, transfer (GPL-3.0-or-later).
+// SCIMITAR calibration from kodiakdirus/OpenLinkHub docs/icue-protocol-findings.md (GPL-3.0-or-later).
 use crate::{File, Wrapping};
 use nocue_core::{
     device::{DeviceError, DeviceResult, Fault},
@@ -242,5 +243,22 @@ impl<'a> Call<'a> {
     pub fn ping(&mut self) -> DeviceResult<()> {
         let _turn = self.acquire()?;
         self.command(&[0x12]).map(|_| ())
+    }
+
+    /// A successful calibration changes the mouse's lift height. Never retry either command.
+    pub fn scimitar_calibration(&mut self, start: bool) -> DeviceResult<()> {
+        let info = self.wire.info();
+        if self.wire.address != Wrapping::V1(0)
+            || (info.vendor_id, info.product_id) != (0x1b1c, 0x1bdb)
+            || (info.usage_page, info.usage, info.interface) != (0xff42, 1, Some(1))
+            || (info.input_len, info.output_len) != (65, 65)
+        {
+            return Err(DeviceError::not_allowed("Connect the SCIMITAR RGB ELITE WIRELESS by cable to calibrate it."));
+        }
+        let _turn = self.acquire()?;
+        if !self.wire.route.software.load(Ordering::Acquire) {
+            return Err(DeviceError::not_allowed("The mouse must be in software mode for calibration."));
+        }
+        self.write_once(&[0x0a, if start { 1 } else { 2 }])
     }
 }

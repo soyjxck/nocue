@@ -6,6 +6,7 @@
 //! puts the real pipe in between, `alarms` looks at what Windows is told, and `end` at what becomes of the last changes.
 
 mod alarms;
+mod backups;
 mod end;
 mod firmware;
 mod groups;

@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A long-lived MCP session keeps a short, bounded window of coolant, CPU and GPU
+//! temperatures. Nothing is recorded before its first tool call or written to disk.
+use nocue_core::{
+    config::NoCueConfig,
+    ipc::{Request, Response, ServiceClient, ServiceEvent},
+    sensor::ids,
+    state::{CoolingStatus, SystemState},
+};
+use nocue_ipc::Client;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+const WAIT: Duration = Duration::from_secs(4);
+const AGE: Duration = Duration::from_secs(5);
+const HISTORY: Duration = Duration::from_secs(300);
+const METRICS: [&str; 3] = [ids::COOLANT, ids::CPU_TEMPERATURE, ids::GPU_TEMPERATURE];
+
+#[derive(Default)]
+struct Buffer {
+    live: Option<(Instant, Arc<SystemState>)>,
+    mismatch: bool,
+    temperatures: VecDeque<(Instant, [Option<f64>; 3])>,
+}
+
+impl Buffer {
+    fn accept(&mut self, event: ServiceEvent, now: Instant) {
+        match event {
+            ServiceEvent::State(s) => {
+                self.mismatch = false;
+                self.live = Some((now, s.clone()));
+                if self.temperatures.back().is_some_and(|(t, _)| now.saturating_duration_since(*t) < Duration::from_millis(750)) {
+                    return;
+                }
+                while self.temperatures.len() >= 300
+                    || self.temperatures.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > HISTORY)
+                {
+                    self.temperatures.pop_front();
+                }
+                self.temperatures.push_back((now, METRICS.map(|key| s.values.get(key).copied().filter(|x| x.is_finite()))));
+            }
+            ServiceEvent::Connected | ServiceEvent::Disconnected | ServiceEvent::VersionMismatch => {
+                *self = Self { mismatch: matches!(event, ServiceEvent::VersionMismatch), ..Default::default() };
+            }
+            ServiceEvent::Key(_) | ServiceEvent::Config(_) => (),
+        }
+    }
+
+    fn current(&self, now: Instant) -> Option<&Arc<SystemState>> {
+        self.live.as_ref().filter(|(t, _)| now.saturating_duration_since(*t) < AGE).map(|(_, s)| s)
+    }
+
+    fn summary(&self, now: Instant) -> Value {
+        let mut result = json!({});
+        for (i, key) in METRICS.iter().enumerate() {
+            let mut points = self
+                .temperatures
+                .iter()
+                .filter(|(t, _)| now.saturating_duration_since(*t) <= HISTORY)
+                .filter_map(|(t, s)| s[i].map(|v| (*t, v)));
+            let Some((first, v)) = points.next() else { continue };
+            let (mut n, mut low, mut high, mut sum, mut last) = (1usize, v, v, v, first);
+            for (t, x) in points {
+                n += 1;
+                low = low.min(x);
+                high = high.max(x);
+                sum += x;
+                last = t;
+            }
+            result[*key] = json!({"samples":n,"spanSeconds":last.saturating_duration_since(first).as_secs(),"minC":low,"maxC":high,"meanC":sum/n as f64});
+        }
+        result
+    }
+}
+
+pub struct Snapshot {
+    pub state: Arc<SystemState>,
+    pub config: NoCueConfig,
+    pub history: Value,
+}
+
+pub trait Backend {
+    fn snapshot(&mut self) -> Result<Snapshot, String>;
+    fn apply(&mut self, request: Request) -> Result<(), String>;
+}
+
+#[derive(Default)]
+pub struct Live {
+    client: Option<Client>,
+    cache: Arc<(Mutex<Buffer>, Condvar)>,
+}
+
+impl Live {
+    #[cfg(debug_assertions)]
+    pub fn simulated() -> Result<Self, String> {
+        let name = std::env::var("NOCUE_PIPE").unwrap_or_default();
+        if !name.strip_prefix("noCUE.Fake.").is_some_and(|s| (1..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric())) {
+            return Err("Specify an isolated noCUE.Fake.* pipe for the simulator.".into());
+        }
+        let mut live = Self::default();
+        live.listen(Client::without_check(&name));
+        Ok(live)
+    }
+
+    fn connect(&mut self) {
+        if self.client.is_none() {
+            self.listen(Client::new());
+        }
+    }
+
+    fn listen(&mut self, client: Client) {
+        let target = self.cache.clone();
+        client.listen(Box::new(move |event| {
+            if let Ok(mut b) = target.0.lock() {
+                b.accept(event, Instant::now());
+                target.1.notify_all();
+            }
+        }));
+        self.client = Some(client);
+    }
+}
+
+const BUSY: &str = "No recent readings. Check the noCUE service and try again.";
+impl Backend for Live {
+    fn snapshot(&mut self) -> Result<Snapshot, String> {
+        self.connect();
+        let (lock, ready) = &*self.cache;
+        let (guard, _) = ready
+            .wait_timeout_while(lock.lock().map_err(|_| BUSY)?, WAIT, |b| !b.mismatch && b.current(Instant::now()).is_none())
+            .map_err(|_| BUSY)?;
+        if guard.mismatch {
+            return Err("The noCUE service and command line need matching versions.".into());
+        }
+        guard.current(Instant::now()).ok_or(BUSY)?;
+        drop(guard);
+        let (Response::Config(config), _) = self.client.as_ref().ok_or(BUSY)?.call(Request::Config, None)? else {
+            return Err(BUSY.into());
+        };
+        let b = lock.lock().map_err(|_| BUSY)?;
+        let now = Instant::now();
+        Ok(Snapshot { state: b.current(now).ok_or(BUSY)?.clone(), config, history: b.summary(now) })
+    }
+    fn apply(&mut self, request: Request) -> Result<(), String> {
+        if self.cache.0.lock().map_err(|_| BUSY)?.current(Instant::now()).is_none() {
+            return Err(BUSY.into());
+        }
+        match self.client.as_ref().ok_or(BUSY)?.call(request, None)? {
+            (Response::Config(_) | Response::Done, _) => Ok(()),
+            _ => Err("The service did not confirm this change.".into()),
+        }
+    }
+}
+
+/// Used for local integration tests and trying clients on PCs without the service.
+pub struct Demo(pub NoCueConfig);
+
+impl Default for Demo {
+    fn default() -> Self {
+        use nocue_core::config::FanGroup;
+        let groups = vec![
+            FanGroup {
+                id: "radiator".into(),
+                name: "Radiator".into(),
+                radiator_of: Some("simulated".into()),
+                fans: (1..=3).map(|n| format!("simulated/{n}")).collect(),
+            },
+            FanGroup {
+                id: "case".into(),
+                name: "Case".into(),
+                radiator_of: None,
+                fans: (4..=6).map(|n| format!("simulated/{n}")).collect(),
+            },
+        ];
+        Self(NoCueConfig { groups, ..Default::default() })
+    }
+}
+
+impl Backend for Demo {
+    fn snapshot(&mut self) -> Result<Snapshot, String> {
+        use nocue_core::{
+            device::ChannelKind,
+            sensor::{SensorInfo, SensorKind},
+            state::{ChannelState, DeviceKind, DeviceState},
+        };
+        let mut state = SystemState {
+            cooling: CoolingStatus::Normal,
+            active_profile_id: self.0.cooling.active_profile_id.clone(),
+            ..Default::default()
+        };
+        state.devices.push(DeviceState {
+            kind: DeviceKind::Cooler,
+            id: "simulated".into(),
+            parent: None,
+            name: "Demo controller".into(),
+            firmware: None,
+            is_tested: false,
+            connected: true,
+            problem: None,
+            needs_consent: false,
+            cooling: Some(CoolingStatus::Normal),
+            zones: vec![],
+            options: vec![],
+            keys: vec![],
+        });
+        state.sensors.push(SensorInfo::new(ids::COOLANT, "Demo coolant", SensorKind::Temperature));
+        state.values.insert(ids::COOLANT.into(), 34.5);
+        for i in 0..=6 {
+            let pump = i == 0;
+            let (rpm, duty) = match i {
+                0 => (2350, 70),
+                1..=3 => (1100, 45),
+                _ => (850, 35),
+            };
+            state.channels.push(ChannelState {
+                device_id: "simulated".into(),
+                index: i,
+                key: i.to_string(),
+                kind: if pump { ChannelKind::Pump } else { ChannelKind::Fan },
+                name: if pump { "Demo pump".into() } else { format!("Demo fan {i}") },
+                rpm: Some(rpm),
+                duty: Some(duty),
+                target: None,
+                follows: Some(ids::COOLANT.into()),
+            });
+        }
+        if let Some(id) = &self.0.scene.id {
+            state.scenes.push(id.clone());
+        }
+        let state = Arc::new(state);
+        let now = Instant::now();
+        let mut buffer = Buffer::default();
+        buffer.accept(ServiceEvent::State(state.clone()), now);
+        Ok(Snapshot { state, config: self.0.clone(), history: buffer.summary(now) })
+    }
+    fn apply(&mut self, request: Request) -> Result<(), String> {
+        match request {
+            Request::Adjust(a) => a.apply(&mut self.0),
+            Request::ChooseScene(id) => self.0.scene.id = id,
+            _ => return Err("Unavailable in demo".into()),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn samples_expire_and_are_discarded_on_reconnect() {
+        let mut b = Buffer::default();
+        let t = Instant::now();
+        let s = Demo::default().snapshot().unwrap().state;
+        for n in 0..450 {
+            b.accept(ServiceEvent::State(s.clone()), t + Duration::from_secs(n));
+        }
+        let last = t + Duration::from_secs(449);
+        let summary = b.summary(last);
+        assert_eq!(summary[ids::COOLANT]["samples"], 300);
+        assert_eq!(summary[ids::COOLANT]["meanC"], 34.5);
+        assert!(summary.get("gpu.temperature").is_none());
+        assert!(b.current(last + AGE).is_none());
+        assert_eq!(b.summary(last + HISTORY + AGE), json!({}));
+        b.accept(ServiceEvent::Disconnected, last);
+        assert!(b.current(last).is_none());
+        assert_eq!(b.summary(last), json!({}));
+    }
+}

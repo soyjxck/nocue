@@ -6,7 +6,7 @@
   #define Licenses "..\artifacts\package\licenses.txt"
 #endif
 #ifndef ProductVersion
-  #define ProductVersion "0.2.2"
+  #define ProductVersion "0.3.0"
 #endif
 #define PawnHash "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
 #define ServiceHash GetSHA256OfFile(Stage + "\nocue-service.exe")
@@ -47,6 +47,18 @@ Name: "icue"; Description: "Don't start iCUE with Windows, or it takes the coole
 [Files]
 Source: "{#Stage}\nocue-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\noCUE.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\nocuectl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\tools\firmware_report.py"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "..\crates\known\devices.csv"; DestDir: "{app}\crates\known"; Flags: ignoreversion
+Source: "..\crates\psu\README.md"; DestDir: "{app}\crates\psu"; Flags: ignoreversion
+Source: "..\docs\CONTROL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\INTEGRATIONS.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\COMPATIBILITY.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\FIRMWARE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\USB.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\OPENLINKHUB.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\COMMANDER-CORE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+#include "integrations.iss"
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Licenses}"; DestDir: "{app}"; Flags: ignoreversion

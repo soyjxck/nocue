@@ -91,7 +91,7 @@ impl Firmware for Sim {
             [7, 0x25, 0, 0, ..] if self.active && self.pid == 0x1b3d => 13,
             [0x7f, 1..=4, count @ (24 | 36 | 48 | 60), 0, ..] if self.active && m.class() == 0xc0 => 4 + usize::from(*count),
             [7, 0x28, 1..=3, 3, 1 | 2, ..] if self.active && m.class() == 0xc0 => 5,
-            [7, 0x27, 0, 0, 216, ..] if self.active && matches!(self.pid, 0x1b11 | 0x1b13 | 0x1b17) => 5,
+            [7, 0x27, 0, 0, 216, ..] if self.active && matches!(self.pid, 0x1b11 | 0x1b13 | 0x1b15 | 0x1b17) => 5,
             [7, 0x22, n @ 1..=5, 1, ..] if self.active && m.class() == 0xc1 => 4 + 4 * usize::from(*n),
             [7, 0x22, 15, 0, ..] if self.active && m.class() == 0xc1 => {
                 for i in 0..15 {
@@ -169,13 +169,17 @@ fn change(item: &DeviceOption) -> (OptionValue, OptionValue) {
             (choices.iter().map(|c| Choice(c.id.clone())).find(|v| v != &item.value).unwrap(), Choice("invalid".into()))
         }
         OptionKind::Color => (Color(Rgb::new(1, 2, 3)), Number(-1)),
+        OptionKind::Text { max } => (Choice("a".repeat(*max)), Choice("\n".into())),
         OptionKind::Switch => (Switch(item.value != Switch(true)), Number(0)),
     }
 }
 
 #[test]
 fn only_known_lights_only_models_are_ever_offered() {
-    let safe = [0x1b3b, 0xa34, 0x1b17, 0x1b37, 0x1b39, 0x1b3f, 0x1ba5, 0x1b36, 0x1b33, 0x1b13, 0x1b11, 0x1b82, 0x1b20, 0x1b44, 0x1bc6];
+    let safe = [
+        0x1b3b, 0xa34, 0x1b17, 0x1b37, 0x1b39, 0x1b3f, 0x1ba5, 0x1b36, 0x1b33, 0x1b13, 0x1b11, 0x1b82, 0x1b20, 0x1b44, 0x1bc6, 0x1b12,
+        0x1b2f, 0x1b32, 0x1b3c, 0x1b15, 0x1b40,
+    ];
     let mut seen = HashSet::new();
     for m in MODELS {
         assert!(seen.insert(m.pid));
@@ -189,6 +193,56 @@ fn only_known_lights_only_models_are_ever_offered() {
         assert_eq!(plug.reports().len(), usize::from(ready));
         assert_eq!(plug.open_count(), 0);
     }
+}
+
+#[test]
+fn lighting_alone_leaves_dpi_buttons_and_sniper_with_the_mouse() {
+    for pid in [0x1b12, 0x1b2f, 0x1b32, 0x1b3c] {
+        let (mut family, plug) = setup(pid);
+        family.simulate_blocked = false;
+        assert!(Family::<dyn LightingDevice>::products(&family).contains(&pid));
+        assert!(!Family::<dyn KeyDevice>::products(&family).contains(&pid));
+        assert!(Family::<dyn KeyDevice>::find(&family).unwrap().is_empty());
+        let wanted = Options::from([("stage".into(), OptionValue::Number(1)), ("snap".into(), OptionValue::Switch(true))]);
+        let dev = Family::<dyn LightingDevice>::open(&family, "legacy:mock", &wanted, &limit()).unwrap().unwrap();
+        assert!(dev.options().is_empty());
+        let sabre = matches!(pid, 0x1b2f | 0x1b32);
+        assert_eq!(dev.led_count(), if sabre { 4 } else { 15 });
+        let frame = (0..dev.led_count() as u8).map(|n| Rgb::new(n + 1, 45, 67)).collect::<Vec<_>>();
+        dev.show(&frame, &limit()).unwrap();
+        dev.close();
+        let mut colors = vec![7, 0x22, 15, 0];
+        for slot in 0..15u8 {
+            colors.push(slot);
+            if !sabre {
+                colors.extend([slot + 1, 45, 67]);
+            } else if (1..=4).contains(&slot) {
+                colors.extend([slot, 45, 67]);
+            } else {
+                colors.extend([0; 3]);
+            }
+        }
+        assert_eq!(plug.reports(), [padded(&[0x0e, 1]), padded(&[7, 5, 2, 0, 1]), padded(&colors), padded(&[7, 4, 1])]);
+    }
+}
+
+#[test]
+fn early_red_strafe_is_packed_and_k63_has_no_keypad() {
+    let (f, plug) = setup(0x1b15);
+    let dev = open(&f);
+    dev.show(&vec![Rgb::new(255, 200, 100); dev.led_count()], &limit()).unwrap();
+    let mut expected = vec![padded(&[0x0e, 1]), padded(&[7, 5, 2, 0, 3])];
+    for (n, count, off) in [(1, 60, 0usize), (2, 60, 48), (3, 60, 60), (4, 36, 36)] {
+        let mut packet = padded(&[0x7f, n, count]);
+        let end = 5 + usize::from(count);
+        packet[end - off..end].fill(0x77);
+        expected.push(packet);
+    }
+    expected.push(padded(&[7, 0x27, 0, 0, 216]));
+    assert_eq!(plug.reports(), expected);
+    let slots = Map::new(model(0x1b40), false).slots;
+    assert!([20, 32, 44, 56, 68, 130, 142].iter().all(|key| slots.contains(key)));
+    assert!([80, 92, 104, 116, 128, 140].iter().all(|key| !slots.contains(key)));
 }
 
 #[test]
@@ -387,7 +441,7 @@ fn keyboard_addresses_planes_lengths_and_nibbles() {
             }
         }
     }
-    for (pid, planes, size) in [(0x1b36, 1, 48), (0x1b33, 3, 24), (0x1b2d, 3, 48)] {
+    for (pid, planes, size) in [(0x1b36, 1, 48), (0x1b40, 1, 48), (0x1b33, 3, 24), (0x1b2d, 3, 48)] {
         let (f, plug) = setup(pid);
         let dev = open(&f);
         let slots = Map::new(model(pid), false).slots;
@@ -410,7 +464,7 @@ fn keyboard_addresses_planes_lengths_and_nibbles() {
                 }
                 assert_eq!(reports[2 + 4 * i + usize::from(j)], packet);
             }
-            assert_eq!(reports[5 + i * 4], padded(&[7, 0x28, level, 3, if i + 1 == planes { 2 } else { 1 }]));
+            assert_eq!(reports[5 + i * 4], padded(&[7, 0x28, level, 3, if i + 1 == planes && pid != 0x1b40 { 2 } else { 1 }]));
         }
     }
     let (f, plug) = setup(0x1b13);
@@ -488,7 +542,7 @@ fn disconnect_at_each_packet_including_open_and_handback() {
             Format::Mouse(MouseKind::DarkCore { .. }) => 6,
             Format::Stand | Format::ThreeZones | Format::Mouse(_) => 4,
             Format::Limited(_) => 8,
-            Format::Red(model::Layout::Lux) => 7,
+            Format::Red(model::Layout::Lux | model::Layout::K63) => 7,
             Format::Full(_) | Format::Red(_) => 15,
         };
         for n in 0..count {

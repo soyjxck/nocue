@@ -309,6 +309,37 @@ fn the_dpi_button_steps_and_shows_it() {
 }
 
 #[test]
+fn vertical_dpi_needs_two_verified_registers_and_preserves_the_original_pair() {
+    let world = World::new();
+    let toy = Toy::plug_with(&world, model("M65 RGB ULTRA"), "ABC123", |target| {
+        target.properties.insert(0x22, 1100u16.to_le_bytes().to_vec());
+    });
+    let scene = Scene::on(toy, family(&world, CALM));
+    let axes = || [0x21, 0x22].map(|id| u16::from_le_bytes(scene.toy.property(id).try_into().unwrap()));
+    scene.set("dpi.y.1", OptionValue::Number(700));
+    assert_eq!(axes(), [900, 1100]);
+    scene.set("dpi.step", choice("1"));
+    assert_eq!(axes(), [400, 400]);
+    scene.set("dpi.separate", switch(true));
+    assert_eq!(axes(), [400, 700]);
+    scene.set("dpi.1", OptionValue::Number(500));
+    assert_eq!(axes(), [500, 700]);
+    scene.toy.press(&[7]);
+    scene.wait_for("sniper on both axes", || axes() == [200, 200]);
+    scene.toy.press(&[]);
+    scene.wait_for("separate again", || axes() == [500, 700]);
+    scene.set("dpi.separate", switch(false));
+    assert_eq!(axes(), [500, 500]);
+    scene.set("dpi.step", choice("own"));
+    assert_eq!(axes(), [900, 1100]);
+
+    let single = Scene::new("KATAR PRO", CALM);
+    assert!(single.lights.set_option("dpi.separate", &switch(true), &soon()).is_err());
+    assert!(single.lights.set_option("dpi.y.1", &OptionValue::Number(700), &soon()).is_err());
+    assert_eq!(single.toy.kept_writes(), 0);
+}
+
+#[test]
 fn one_button_goes_round() {
     let scene = Scene::new("M75 WIRELESS", QUICK);
     let mut seen = Vec::new();

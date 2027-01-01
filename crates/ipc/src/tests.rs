@@ -164,7 +164,7 @@ impl Handler for Service {
                 Some((_, file)) => (Response::File, Some(file.clone())),
                 None => (Response::Error("There is no such picture.".into()), None),
             },
-            Request::DeleteMedia { id } => {
+            Request::DeleteMedia { id } | Request::DiscardMedia { id } => {
                 lock(&self.pictures).retain(|(item, _)| item.id != id);
                 (Response::Done, None)
             }
@@ -176,6 +176,10 @@ impl Handler for Service {
             Request::SetGroups(value) => self.set(|config| config.groups = value),
             Request::ChooseScene(id) => self.set(|config| config.scene.id = id),
             Request::Restore(value) => self.set(|config| *config = value),
+            Request::RestoreIfUnchanged(value) => {
+                assert!(file == Some(serde_json::to_vec(&*self.config()).unwrap()));
+                self.set(|config| *config = value)
+            }
             Request::SetScreenOf { device_id, config: Some(value) } => self.set(|config| _ = config.screens.insert(device_id, value)),
             Request::SetDevice { device_id, config: Some(value) } => self.set(|config| _ = config.devices.insert(device_id, value)),
             Request::SetScreenOf { .. } | Request::SetDevice { .. } => (Response::Done, None),
@@ -385,11 +389,13 @@ fn every_request_arrives_and_every_client_hears_the_news() {
         (Request::SetScenes(scenes.clone()), None, Response::Config(NoCueConfig { scenes, ..with_scenes.clone() }), None),
         (Request::ChooseScene(None), None, Response::Config(with_scenes), None),
         (Request::Restore(all.clone()), None, Response::Config(all.clone()), None),
+        (Request::RestoreIfUnchanged(all.clone()), Some(serde_json::to_vec(&all).unwrap()), Response::Config(all.clone()), None),
         (Request::ListMedia, None, Response::Media(vec![]), None),
         (Request::AddMedia { name: item.name.clone() }, Some(picture.clone()), Response::Added(item.clone()), None),
         (Request::ListMedia, None, Response::Media(vec![item]), None),
         (Request::GetMedia { id: "0".into() }, None, Response::File, Some(picture)),
         (Request::DeleteMedia { id: "0".into() }, None, Response::Done, None),
+        (Request::DiscardMedia { id: "0".into() }, None, Response::Done, None),
         (Request::Identify { zone: "a/b".into() }, None, Response::Done, None),
         (Request::CloseIcue, None, Response::Done, None),
         (Request::PauseFirmware(mouse.clone()), None, Response::Done, None),
@@ -440,6 +446,21 @@ fn a_refusal_or_a_crash_of_the_handler_costs_neither_the_connection_nor_a_secret
 }
 
 #[test]
+fn checked_restore_keeps_two_large_settings_within_their_own_limits() {
+    let (name, service) = (new_name(), Service::new());
+    service.set(|config| config.cooling.active_profile_id = "x".repeat(MAX_MESSAGE_BYTES * 3 / 4));
+    let _server = serve(&name, &service);
+    let (client, heard) = client(&name);
+    heard.wait_connected();
+    let mut config = (*service.config()).clone();
+    let baseline = serde_json::to_vec(&config).unwrap();
+    config.general.fahrenheit = true;
+    let request = Request::RestoreIfUnchanged(config.clone());
+    assert!(baseline.len() + serde_json::to_vec(&request).unwrap().len() > MAX_MESSAGE_BYTES);
+    assert!(client.call(request, Some(baseline)) == Ok((Response::Config(config), None)));
+}
+
+#[test]
 fn a_picture_goes_with_exactly_one_kind_of_request() {
     let (name, service) = (new_name(), Service::new());
     let _server = serve(&name, &service);
@@ -457,6 +478,9 @@ fn a_picture_goes_with_exactly_one_kind_of_request() {
     }
     let endless = Request::Identify { zone: "x".repeat(MAX_MESSAGE_BYTES) };
     assert!(client.call(endless, None).is_err());
+    for baseline in [None, Some(vec![]), Some(vec![0; MAX_MESSAGE_BYTES + 1])] {
+        assert!(client.call(Request::RestoreIfUnchanged(NoCueConfig::default()), baseline).is_err());
+    }
     assert_eq!((service.asked(), heard.statuses().as_str()), (0, "c"));
 }
 

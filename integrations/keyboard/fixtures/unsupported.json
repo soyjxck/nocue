@@ -1,0 +1,6 @@
+{
+  "profile": {
+    "keys": [{ "from": "CapsLock", "to": "Esc" }],
+    "shortcuts": [{ "from": "Ctrl+Shift+G", "openUri": "https://example.invalid" }]
+  }
+}

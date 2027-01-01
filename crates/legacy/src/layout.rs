@@ -2,6 +2,7 @@
 // OpenRGB, Controllers/CorsairPeripheralController (Adam Honse, GPL-2.0-or-later).
 // Addresses from CorsairPeripheralController.cpp keys*, st100 and RGBController_CorsairPeripheral.cpp matrix_map*.
 // Mouse zones from OpenLinkHub (GPL-3.0-or-later) src/devices/<model>/<model>.go saveDeviceProfile and writeColor.
+// K63 media and volume LED indices from ckb-next src/daemon/{keymap.c,keymap_patch.c,led.c} (GPL-2.0, facts only).
 use crate::model::{Block, Format, Keyboard, Layout, Model, MouseKind};
 use nocue_core::device::{LedShape, LedZone, Place};
 
@@ -72,7 +73,14 @@ impl Map {
             places.push(Place { x, y, width, height });
         };
         let controls = matches!(layout, Mk2 | Platinum);
-        let brightness = left + if controls { 300 } else { 1550 };
+        let brightness = left
+            + if controls {
+                300
+            } else if layout == K63 {
+                1250
+            } else {
+                1550
+            };
         key(137, brightness, 0, 100, 100);
         key(8, brightness + 100, 0, 100, 100);
         if controls {
@@ -84,11 +92,18 @@ impl Map {
             }
         }
         if !strafe {
-            key(20, left + if layout == Compact { 1450 } else { 1875 }, 0, 100, 100);
+            key(20, left + if matches!(layout, Compact | K63) { 1450 } else { 1875 }, 0, 100, 100);
         }
         if layout == Compact {
             key(32, 1750, 0, 100, 100);
             key(44, 1850, 0, 100, 100);
+        }
+        if layout == K63 {
+            for (i, slot) in [32, 44, 56, 68].into_iter().enumerate() {
+                key(slot, i as u16 * 100, 0, 100, 100);
+            }
+            key(142, 1550, 0, 100, 100);
+            key(130, 1650, 0, 100, 100);
         }
         // OLH database/keyboard/k68rgb.json. Two illuminated buttons instead of a wheel.
         if k68 {
@@ -144,7 +159,7 @@ impl Map {
                     key(slot, nav + 100 * col as u16, y, 100, 100);
                 }
             }
-            if layout != Compact && !(strafe && row == 0) {
+            if !matches!(layout, Compact | K63) && !(strafe && row == 0) {
                 for (col, &slot) in PAD[row].iter().enumerate() {
                     if slot != NONE {
                         key(

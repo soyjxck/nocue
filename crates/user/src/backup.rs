@@ -125,6 +125,19 @@ impl User {
     pub fn restore(&self, backup: &Backup, parts: Parts, stop: &Stop, progress: &mut dyn FnMut(usize, usize)) -> Result<Restored, String> {
         restore(&self.shared, backup, parts, stop, progress)
     }
+
+    /// Restore only if the settings and any key assignments to be replaced are still the ones reviewed in the app.
+    pub fn restore_checked(
+        &self,
+        backup: &Backup,
+        parts: Parts,
+        settings: &NoCueConfig,
+        keys: Option<&Bindings>,
+        stop: &Stop,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<Restored, String> {
+        restore::checked(&self.shared, backup, parts, Some((settings, keys)), stop, progress)
+    }
 }
 
 /// Whether this file is a backup. A design has the same extension.
@@ -243,6 +256,26 @@ impl Backup {
 
     pub fn contents(&self) -> &Contents {
         &self.contents
+    }
+
+    /// An empty key list clears assignments. A missing list leaves them alone.
+    pub fn has_keys(&self) -> bool {
+        self.keys.is_some()
+    }
+
+    /// This untrusted label only narrows the proposed restore. The file still needs full validation and confirmation.
+    pub fn is_migration(&self) -> bool {
+        self.contents.program == "noCUE iCUE migration"
+    }
+
+    /// What the desktop offers after reviewing this file. Program and macro imports are always opt-in.
+    pub fn review_parts(&self, keys: bool) -> Parts {
+        let keys = keys && self.has_keys();
+        if self.is_migration() { Parts { scenes: true, keys, ..Parts::default() } } else { Parts { keys, ..Parts::ALL } }
+    }
+
+    pub fn scene_names(&self) -> impl Iterator<Item = &str> {
+        self.settings.scenes.iter().map(|scene| scene.name.as_str())
     }
 
     fn look_through(file: File, stop: &Stop) -> Result<Self, Refusal> {

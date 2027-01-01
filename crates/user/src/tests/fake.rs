@@ -113,7 +113,7 @@ impl FakeDesktop {
 impl Desktop for FakeDesktop {
     fn moment(&self) -> Moment {
         // Never twice the same, as on a real clock.
-        Moment { now: self.now.fetch_add(1, Ordering::Relaxed), second: 12 * 3600 }
+        Moment { now: self.now.fetch_add(1, Ordering::Relaxed), second: 12 * 3600, weekday: 1 }
     }
 
     fn clock(&self) -> WallClock {
@@ -168,11 +168,15 @@ impl Keys for FakeKeys {
         lock(&self.jobs).clone()
     }
 
-    fn replace(&self, jobs: Bindings) -> Result<(), String> {
+    fn replace_if_unchanged(&self, expected: &Bindings, jobs: Bindings) -> Result<(), String> {
         if self.is_full.load(Ordering::Acquire) {
             return Err("Windows could not save the key assignments.".into());
         }
-        *lock(&self.jobs) = Arc::new(jobs);
+        let mut current = lock(&self.jobs);
+        if **current != *expected {
+            return Err("Key assignments changed.".into());
+        }
+        *current = Arc::new(jobs);
         Ok(())
     }
 
@@ -255,7 +259,7 @@ impl FakeService {
             Request::Config => Response::Config(self.config()),
             Request::ListMedia => Response::Media(library.iter().map(|(item, _)| item.clone()).collect()),
             Request::GetMedia { id } => return Ok((Response::File, Some(library[place(&id)?].1.clone()))),
-            Request::DeleteMedia { id } => {
+            Request::DeleteMedia { id } | Request::DiscardMedia { id } => {
                 let place = place(&id)?;
                 library.remove(place);
                 Response::Done
@@ -265,7 +269,10 @@ impl FakeService {
                 assert!(!name.is_empty() && name.chars().count() <= 150 && !name.contains(['\\', '/', ':', '"', '?', '\n']), "{name}");
                 Response::Added(self.add(&name, file.expect("a picture")))
             }
-            Request::Restore(config) => {
+            Request::RestoreIfUnchanged(_) if file.as_deref() != Some(Rules.to_json(&self.config()).as_bytes()) => {
+                return Err(nocue_core::ipc::RESTORE_CONFLICT.into());
+            }
+            Request::Restore(config) | Request::RestoreIfUnchanged(config) => {
                 self.set(config);
                 if self.is_deaf.swap(false, Ordering::AcqRel) {
                     return Err("The connection to the noCUE service was lost.".into());

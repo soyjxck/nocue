@@ -192,6 +192,101 @@ fn a_new_profile_goes_to_the_scene_that_is_on() {
 }
 
 #[test]
+fn scenes_offer_only_reversible_live_settings_and_leave_the_usual_values_alone() {
+    use crate::demo::{
+        full::{HEADSET, MOUSE},
+        service::Pc,
+    };
+    use nocue_core::option::OptionValue::{Choice, Number, Switch};
+
+    let s = super::scene_on(Pc::Full, Case::Normal, std::sync::Arc::default());
+    s.service.set_config(|c| c.scenes = data::scenes());
+    s.open(Page::Scenes);
+    let usual = s.service.config().devices.clone();
+    let data = s.data::<SceneData>();
+    data.invoke_open("game".into());
+    s.catch_up();
+    let offer = |id: &str| data.get_available_options().items.iter().any(|entry| entry.id == id);
+    let snap = format!("{MOUSE}/snap");
+    let lift = format!("{MOUSE}/lift");
+    let sidetone = format!("{HEADSET}/sidetone");
+    let kept = format!("{MOUSE}/dpi1");
+    assert!(offer(&snap) && offer(&lift) && offer(&sidetone));
+    assert!(!offer(&kept));
+    data.invoke_add_option(kept.into());
+    data.invoke_add_option(snap.as_str().into());
+    data.invoke_option_switch(snap.as_str().into(), true);
+    data.invoke_add_option(lift.as_str().into());
+    data.invoke_option_choice(lift.as_str().into(), "high".into());
+    data.invoke_option_choice(lift.as_str().into(), "unknown".into());
+    data.invoke_add_option(sidetone.as_str().into());
+    data.invoke_option_number(sidetone.as_str().into(), 40);
+    data.invoke_option_number(sidetone.as_str().into(), 101);
+    s.wait(300);
+    assert!(!offer(&snap));
+    assert_eq!(data.get_settings().row_count(), 3);
+    let config = s.service.config();
+    assert_eq!(config.devices, usual);
+    assert_eq!(config.scenes[1].options[MOUSE], [("snap".into(), Switch(true)), ("lift".into(), Choice("high".into()))].into());
+    assert_eq!(config.scenes[1].options[HEADSET]["sidetone"], Number(40));
+    let live_snap = || {
+        let state = s.service.state();
+        let mouse = state.devices.iter().find(|device| device.id == MOUSE).unwrap();
+        mouse.options.iter().find(|option| option.id == "snap").unwrap().value.clone()
+    };
+    assert_eq!(live_snap(), Switch(false));
+    choose(&s, "game");
+    assert_eq!(live_snap(), Switch(true));
+    choose(&s, "");
+    assert_eq!(live_snap(), Switch(false));
+    data.invoke_remove_option(sidetone.into());
+    s.wait(300);
+    assert!(!s.service.config().scenes[1].options.contains_key(HEADSET));
+    data.invoke_forget_options();
+    s.wait(300);
+    assert!(s.service.config().scenes[1].options.is_empty());
+    assert!(offer(&snap));
+}
+
+#[test]
+fn the_editor_combines_weekdays_alerts_and_live_sensor_thresholds() {
+    let s = on(Page::Scenes);
+    let data = s.data::<SceneData>();
+    data.invoke_open("night".into());
+    s.catch_up();
+    data.invoke_toggle_day(0, 1);
+    data.invoke_toggle_day(0, 64);
+    data.invoke_set_from(0, 21 * 60);
+    data.invoke_add_sensor();
+    data.invoke_choose_sensor(1, "cpu.load".into());
+    data.invoke_set_above(1, false);
+    data.invoke_set_threshold(1, 30, false);
+    data.invoke_set_threshold(1, 4, true);
+    data.invoke_add_alert();
+    data.invoke_set_critical(2, true);
+    data.invoke_require_matches(true);
+    s.wait(300);
+    assert!(data.get_require_all());
+    let config = s.service.config();
+    let night = &config.scenes[0];
+    assert!(night.require_all);
+    assert_eq!(
+        night.cues,
+        [
+            Cue::Weekly { from: 21 * 60, until: 7 * 60, days: 62 },
+            Cue::Sensor { id: "cpu.load".into(), above: false, threshold: 30, margin: 4 },
+            Cue::Alert { critical: true },
+        ]
+    );
+    data.invoke_toggle_day(0, 1);
+    data.invoke_toggle_day(0, 64);
+    data.invoke_require_matches(false);
+    s.wait(300);
+    assert!(matches!(s.service.config().scenes[0].cues[0], Cue::Daily { from: 1260, .. }));
+    assert!(!s.service.config().scenes[0].require_all);
+}
+
+#[test]
 fn a_time_of_day_can_be_typed() {
     let s = on(Page::Scenes);
     s.data::<SceneData>().invoke_open("night".into());

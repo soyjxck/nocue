@@ -5,8 +5,9 @@
 // https://github.com/jurkovic-nikola/OpenLinkHub. The recordings of iCUE in the docs of https://github.com/kodiakdirus/OpenLinkHub agree.
 // Wireless keyboard brightness and sleep from the same project's src/devices/
 // {k57rgbW,k65plusW,k70coretklW,k70pmW,k100airW,makr75W,vanguard96W,vanguard99airW}/*.go, setBrightnessLevel, setSleepTimer,
-// setupPerformance, setAutoBrightness and setupFlashTap. SCIMITAR wireless power properties from the iCUE protocol notes
+// setupPerformance, setAutoBrightness and setupFlashTap. SCIMITAR power and brightness and K100 AIR sleep from the iCUE protocol notes
 // in kodiakdirus/OpenLinkHub docs/icue-protocol-findings.md (GPL-3.0-or-later).
+// Numeric X and Y property IDs checked against ckb-next src/daemon/bragi_proto.h (GPL-2.0). No code copied.
 //! What the user can set, and where the device keeps it.
 //!
 //! A device is asked for every setting before it is offered. One that it does not know is left out, so a wrong entry in a table does no harm.
@@ -49,6 +50,7 @@ pub(crate) const SLEEP: &str = "sleep.time";
 pub(crate) const BRIGHTNESS: &str = "brightness";
 pub(crate) const LOCKED: &str = "lock.on";
 pub(crate) const DPI_STEP: &str = "dpi.step";
+pub(crate) const SEPARATE: &str = "dpi.separate";
 pub(crate) const DPI_LIGHT: &str = "dpi.light";
 pub(crate) const DPI_COUNT: &str = "dpi.count";
 pub(crate) const DPI_COLOR: &str = "dpi.color";
@@ -70,11 +72,14 @@ pub(crate) enum Register {
     /// One of several switches in one byte.
     Bit(u8, u8),
     Thousandths,
+    MouseBrightness,
     /// Up to this level.
     Steps(u8),
     SleepTime,
-    /// Wireless keyboards can change the timer without changing whether sleep is enabled.
-    KeyboardSleep,
+    /// Only the K100 AIR has a confirmed way to turn sleep off over the radio.
+    KeyboardSleep {
+        allow_off: bool,
+    },
     AutoBrightness,
     FlashTap,
     FlashKey(u16),
@@ -130,12 +135,17 @@ impl Settings {
         if let Some(level) = model.level() {
             items.extend(offered(&Setting::Brightness(level), wire, limit)?);
         }
-        if let Some(value) = read(Register::KeyboardSleep, wire, limit)? {
-            let choices = TIMES
+        let allow_off = model.products.contains(&0x1BAB);
+        let sleep = Register::KeyboardSleep { allow_off };
+        if let Some(value) = read(sleep, wire, limit)? {
+            let mut choices: Vec<_> = TIMES
                 .into_iter()
                 .filter(|minutes| *minutes >= minimum)
                 .map(|minutes| choice(&minutes.to_string(), &after(minutes)))
                 .collect();
+            if allow_off {
+                choices.push(choice(NEVER, "Never"));
+            }
             let kind = OptionKind::Choice(choices);
             if kind.fits(&value) {
                 let option = DeviceOption {
@@ -148,7 +158,7 @@ impl Settings {
                     is_kept: true,
                     reopens: false,
                 };
-                items.push(Item { option, register: Some(Register::KeyboardSleep) });
+                items.push(Item { option, register: Some(sleep) });
             }
         }
         // The K70 CORE TKL also needs an undocumented second performance register. Leave that pair together.
@@ -184,10 +194,12 @@ impl Settings {
 
     /// Asks the device for everything that its model has. It answers in its own mode as well, so nothing changes for the user.
     /// `shines`: noCUE shows its lights. Otherwise there is nothing to set about them, nor about what the driver does meanwhile.
-    pub fn read(model: &Model, is_by_cable: bool, shines: bool, wire: &Wire, limit: &Limit) -> DeviceResult<Self> {
+    pub fn read(model: &Model, is_by_cable: bool, shines: bool, dpi: &[(u8, u16)], wire: &Wire, limit: &Limit) -> DeviceResult<Self> {
         let mut items = Vec::new();
         if let Some(mouse) = model.mouse().filter(|_| shines) {
-            items.extend(steps(mouse, own_steps(mouse, wire, limit)?));
+            // Keep both axes linked unless the exact model and both successful reads agree on separate registers.
+            let separate = mouse.dpi.registers == [0x21, 0x22] && matches!(dpi, [(0x21, _), (0x22, _)]);
+            items.extend(steps(mouse, own_steps(mouse, wire, limit)?, separate));
         }
         for setting in model.settings {
             // Behind a receiver, only the receiver could change it. One of them loses its mouse if both do not agree.
@@ -199,6 +211,13 @@ impl Settings {
             }
         }
         if model.products.contains(&0x1BDB) {
+            // Keep the existing software brightness ID separate so a saved effect cannot change the mouse.
+            let register = Register::MouseBrightness;
+            if let Some(value) = read(register, wire, limit)? {
+                let mut option = percent("Brightness on the mouse", value, true);
+                option.id = "mouse.brightness".into();
+                items.push(Item { option, register: Some(register) });
+            }
             for (id, name, address) in [("power.saving", "Power saving", 0x0B), ("motion.saving", "Motion Sense power saving", 0xD7)] {
                 let register = Register::Switch(address);
                 if let Some(value) = read(register, wire, limit)? {
@@ -240,6 +259,20 @@ impl Settings {
     /// After it has been written, or if there is nothing to write.
     pub fn remember(&mut self, id: &str, value: OptionValue) {
         if let Some(item) = self.items.iter_mut().find(|item| item.option.id == id) {
+            item.option.value = value;
+        }
+    }
+
+    // Only a mouse which has reported a completed calibration may offer this height.
+    pub fn refresh_lift(&mut self, value: OptionValue) {
+        let Some(item) = self.items.iter_mut().find(|item| item.option.id == "lift.height") else { return };
+        if value == OptionValue::Choice("calibrated".into())
+            && !item.option.kind.fits(&value)
+            && let OptionKind::Choice(choices) = &mut item.option.kind
+        {
+            choices.push(choice("calibrated", "As calibrated"));
+        }
+        if item.option.kind.fits(&value) {
             item.option.value = value;
         }
     }
@@ -391,7 +424,7 @@ fn items_of(setting: &Setting) -> Vec<Item> {
     let kept = |id: &str, group: &str, name: &str, kind: OptionKind, register: Register| {
         let value = match &kind {
             OptionKind::Switch => OptionValue::Switch(false),
-            OptionKind::Choice(_) => OptionValue::Choice(String::new()),
+            OptionKind::Choice(_) | OptionKind::Text { .. } => OptionValue::Choice(String::new()),
             OptionKind::Number { min, .. } => OptionValue::Number(*min),
             OptionKind::Color => OptionValue::Color(Rgb::BLACK),
         };
@@ -484,7 +517,7 @@ fn choice_of(register: Register, id: &str) -> Option<Choice> {
     }
 }
 
-fn steps(mouse: &Mouse, own: Option<Vec<u16>>) -> Vec<Item> {
+fn steps(mouse: &Mouse, own: Option<Vec<u16>>, separate: bool) -> Vec<Item> {
     let values = own.unwrap_or_else(|| mouse.dpi.steps.to_vec());
     let only_here = |id: &str, name: &str, kind: OptionKind, value: OptionValue| {
         let option = DeviceOption {
@@ -511,6 +544,12 @@ fn steps(mouse: &Mouse, own: Option<Vec<u16>>) -> Vec<Item> {
     }
     for (n, value) in (1..).zip(&values) {
         items.push(only_here(&format!("dpi.{n}"), &format!("Step {n}"), dpi(), OptionValue::Number((*value).into())));
+    }
+    if separate {
+        items.push(only_here(SEPARATE, "Set vertical DPI separately", OptionKind::Switch, OptionValue::Switch(false)));
+        for (n, value) in (1..).zip(&values) {
+            items.push(only_here(&format!("dpi.y.{n}"), &format!("Step {n} vertical"), dpi(), OptionValue::Number((*value).into())));
+        }
     }
     if mouse.buttons.contains(&crate::model::Button::Sniper) {
         items.push(only_here(SNIPER, "While the sniper button is down", dpi(), OptionValue::Number(USUAL_SNIPER.into())));
@@ -581,17 +620,23 @@ pub(crate) fn read(register: Register, wire: &Wire, limit: &Limit) -> DeviceResu
         }
         Register::Switch(id) => byte(id)?.and_then(switch),
         Register::Bit(id, mask) => byte(id.into())?.filter(|value| *value < 16).map(|value| OptionValue::Switch(value & mask != 0)),
-        Register::Thousandths => {
-            let value = ask::<2>(wire, 0x02, limit)?.map(u16::from_le_bytes).filter(|value| *value <= 1000);
+        Register::Thousandths | Register::MouseBrightness => {
+            let value = ask::<2>(wire, 0x02, limit)?
+                .map(u16::from_le_bytes)
+                .filter(|value| *value <= 1000 && (register != Register::MouseBrightness || value % 10 == 0));
             value.map(|value| OptionValue::Number((value / 10).into()))
         }
         Register::Steps(most) => byte(0x44)?.filter(|level| *level <= most).map(|level| OptionValue::Choice(level.to_string())),
-        Register::KeyboardSleep => {
+        Register::KeyboardSleep { allow_off } => {
             let Some(time) = ask::<4>(wire, 0x0E, limit)?.map(u32::from_le_bytes) else { return Ok(None) };
-            if time % MINUTE != 0 || byte(0x0D)? != Some(1) {
+            if time % MINUTE != 0 || !TIMES.contains(&(time / MINUTE)) {
                 return Ok(None);
             }
-            Some(OptionValue::Choice((time / MINUTE).to_string()))
+            match byte(0x0D)? {
+                Some(0) if allow_off => Some(OptionValue::Choice(NEVER.into())),
+                Some(1) => Some(OptionValue::Choice((time / MINUTE).to_string())),
+                _ => None,
+            }
         }
         Register::SleepTime => {
             let Some(time) = ask::<4>(wire, 0x0E, limit)?.map(u32::from_le_bytes) else { return Ok(None) };
@@ -636,15 +681,29 @@ pub(crate) fn write(register: Register, value: &OptionValue, wire: &Wire, limit:
             let level = u16::try_from(*percent).unwrap_or_default().min(100) * 10;
             keep(wire, 0x02, level.to_le_bytes(), limit)
         }
+        (Register::MouseBrightness, OptionValue::Number(percent @ 0..=100)) => {
+            let level = *percent as u16 * 10;
+            keep(wire, 0x02, level.to_le_bytes(), limit)?;
+            if read(register, wire, limit)?.as_ref() != Some(value) {
+                return Err(DeviceError::bad_reply("The mouse did not confirm its brightness."));
+            }
+            Ok(())
+        }
         (Register::Steps(most), OptionValue::Choice(level)) => set(0x44, level.parse::<u8>().unwrap_or(most).min(most)),
-        (Register::KeyboardSleep, OptionValue::Choice(time)) => {
+        (Register::KeyboardSleep { allow_off: true }, OptionValue::Choice(time)) if time == NEVER => set(0x0D, 0),
+        (Register::KeyboardSleep { allow_off }, OptionValue::Choice(time)) => {
             let Some(minutes) = time.parse::<u32>().ok().filter(|minutes| TIMES.contains(minutes)) else {
                 return Err(DeviceError::not_allowed("Choose one of the keyboard's sleep times."));
             };
-            if ask::<1>(wire, 0x0D, limit)? != Some([1]) {
-                return Err(DeviceError::bad_reply("Sleep is disabled on the keyboard."));
+            let enabled = ask::<1>(wire, 0x0D, limit)?;
+            if enabled != Some([1]) && !(allow_off && enabled == Some([0])) {
+                return Err(DeviceError::bad_reply("The keyboard did not confirm its sleep setting."));
             }
-            keep(wire, 0x0E, (minutes * MINUTE).to_le_bytes(), limit)
+            keep(wire, 0x0E, (minutes * MINUTE).to_le_bytes(), limit)?;
+            if enabled == Some([0]) {
+                set(0x0D, 1)?;
+            }
+            Ok(())
         }
         (Register::SleepTime, OptionValue::Choice(time)) => match time.parse::<u32>() {
             // The reference writes the same time to a second register, 37. iCUE leaves that one alone.

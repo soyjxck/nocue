@@ -14,7 +14,7 @@ pub type Options = BTreeMap<String, OptionValue>;
 #[serde(rename_all = "camelCase")]
 pub enum OptionValue {
     Switch(bool),
-    /// The id of one of the choices.
+    /// The id of one of the choices, or a short label for a text option.
     Choice(String),
     Number(i32),
     Color(Rgb),
@@ -32,6 +32,10 @@ pub struct Choice {
 pub enum OptionKind {
     Switch,
     Choice(Vec<Choice>),
+    /// A display label rendered with the device's printable ASCII font.
+    Text {
+        max: usize,
+    },
     #[serde(rename_all = "camelCase")]
     Number {
         min: i32,
@@ -49,6 +53,7 @@ impl OptionKind {
         match (self, value) {
             (Self::Switch, OptionValue::Switch(_)) | (Self::Color, OptionValue::Color(_)) => true,
             (Self::Choice(choices), OptionValue::Choice(id)) => choices.iter().any(|choice| choice.id == *id),
+            (Self::Text { max }, OptionValue::Choice(text)) => text.len() <= *max && text.bytes().all(|b| (32..=126).contains(&b)),
             (Self::Number { min, max, step, .. }, OptionValue::Number(number)) => {
                 (min..=max).contains(&number) && number.checked_sub(*min).is_some_and(|above| above % (*step).max(1) == 0)
             }
@@ -77,4 +82,20 @@ pub struct DeviceOption {
     /// It decides what the device consists of, such as how many LEDs it has. So a change takes effect when the device is opened again, which
     /// noCUE does at once.
     pub reopens: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn label_length_and_font_are_checked_before_writing() {
+        let kind = OptionKind::Text { max: 4 };
+        for text in ["", " PC!"] {
+            assert!(kind.fits(&OptionValue::Choice(text.into())));
+        }
+        for text in ["12345", "ß", "a\n", "\u{7f}"] {
+            assert!(!kind.fits(&OptionValue::Choice(text.into())));
+        }
+        assert!(!kind.fits(&OptionValue::Number(0)));
+    }
 }

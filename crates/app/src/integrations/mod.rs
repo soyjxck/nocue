@@ -2,6 +2,7 @@
 //! Explicitly enabled per app session. No listener in the demo, the service or at startup.
 mod metrics;
 mod openrgb;
+mod studio;
 mod web;
 
 use nocue_core::{
@@ -209,6 +210,11 @@ mod tests {
             "/api/alerts",
             "/api/channels",
             "/api/controls",
+            "/studio",
+            "/studio/studio.js",
+            "/studio/style.css",
+            "/studio/core.js",
+            "/api/studio",
             "/metrics",
         ] {
             let response = run(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:6744\r\n\r\n"));
@@ -230,6 +236,47 @@ mod tests {
         assert_eq!(service.take_asked(), [Request::Adjust(Adjustment::Brightness(44))]);
         *cx.data.lock().unwrap() = Snapshot::default();
         assert!(run("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:6744\r\n\r\n".into()).contains("503 Service Unavailable"));
+    }
+    #[test]
+    fn studio_validates_entire_batches_and_only_targets_known_zones() {
+        use serde_json::json;
+        let (cx, service) = fixture();
+        let snap = cx.snapshot();
+        let live = snap.current().unwrap();
+        let layout = studio::layout(live, snap.config.as_deref().unwrap());
+        let zone = &layout["zones"][0];
+        let id = zone["id"].as_str().unwrap();
+        let n = zone["leds"].as_u64().unwrap() as usize;
+        let row = json!({"id":id,"rgb":"0c2238".repeat(n)});
+        let run = |body: serde_json::Value| {
+            let body = body.to_string();
+            let raw = format!(
+                "POST /api/studio HTTP/1.1\r\nHost: 127.0.0.1:6744\r\nOrigin: http://127.0.0.1:6744\r\nContent-Length: {}\r\nContent-Type: application/json\r\nX-noCUE: studio\r\n\r\n{body}",
+                body.len()
+            );
+            let mut wire = Wire { input: Cursor::new(raw.into_bytes()), ..Default::default() };
+            web::handle(&cx, &mut wire).unwrap();
+            String::from_utf8(wire.output).unwrap()
+        };
+        for invalid in [
+            json!([]),
+            json!([row, row]),
+            json!([row,{"id":"foreign","rgb":"aabbcc"}]),
+            json!([{"id":id,"rgb":"0c223"}]),
+            json!([{"id":id,"rgb":"+12345".repeat(n)}]),
+        ] {
+            assert!(run(json!({"zones":invalid})).contains("400 Bad Request"));
+            assert!(service.take_asked().is_empty());
+        }
+        assert!(run(json!({"zones":[row]})).contains("200 OK"));
+        let requests = service.take_asked();
+        let [Request::StreamZone { pixels, .. }] = requests.as_slice() else { panic!() };
+        assert_eq!(pixels, &vec![Rgb::new(12, 34, 56); n]);
+        let mut disconnected = live.clone();
+        for d in &mut disconnected.devices {
+            d.connected = false;
+        }
+        assert!(studio::decode(&disconnected, json!({"zones":[row]}).to_string().as_bytes()).is_none());
     }
     #[test]
     fn openrgb_negotiation_and_led_update_reach_only_the_selected_zone() {

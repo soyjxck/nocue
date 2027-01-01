@@ -3,8 +3,10 @@
 // renderImageToBytes, setupLCD, transfer and Stop (GPL-3.0-or-later).
 // https://github.com/jurkovic-nikola/OpenLinkHub
 mod dashboard;
+mod font;
 mod layout;
 mod touch;
+mod widgets;
 
 use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Fault, Found, ScreenDevice},
@@ -253,14 +255,14 @@ impl ScreenDevice for Nexus {
         let limit = limit.at_most(Duration::from_secs(1));
         let turn = self.wire.turn(&limit)?;
         self.check()?;
-        let (page, revision) = {
-            let view = self.strip.view();
-            (view.page.clone(), view.revision)
+        let (page, revision, mut history) = {
+            let mut view = self.strip.view();
+            if !view.page.enabled {
+                return Ok(());
+            }
+            (view.page.clone(), view.revision, std::mem::take(&mut view.history))
         };
-        if !page.enabled {
-            return Ok(());
-        }
-        let frame = dashboard::draw(sample, clock, fahrenheit, &page);
+        let frame = dashboard::draw(sample, clock, fahrenheit, &page, &mut history);
         limit.check()?;
         // Even a partial frame may have put the strip in software mode.
         self.active.store(true, Ordering::Relaxed);
@@ -274,6 +276,9 @@ impl ScreenDevice for Nexus {
         let mut view = self.strip.view();
         // A swipe can select a different page while the old one is still being sent.
         view.ready = revision == view.revision;
+        if view.ready {
+            view.history = history;
+        }
         Ok(())
     }
 
@@ -281,8 +286,9 @@ impl ScreenDevice for Nexus {
         Err(DeviceError::not_allowed("The iCUE NEXUS shows system readings only."))
     }
 
-    fn set_brightness(&self, _: u8, _: &Limit) -> DeviceResult<()> {
-        Err(DeviceError::not_allowed("Brightness control is unavailable on the iCUE NEXUS."))
+    fn set_brightness(&self, percent: u8, limit: &Limit) -> DeviceResult<()> {
+        // Dim the next RGBA frame. There is no verified transient backlight command.
+        self.set_option(layout::BRIGHTNESS, &OptionValue::Number(percent.into()), limit)
     }
 
     fn release(&self, limit: &Limit) -> DeviceResult<()> {

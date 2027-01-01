@@ -71,6 +71,8 @@ pub(crate) struct Pace {
     pub ping: Duration,
     /// The same for a receiver and whoever is behind it.
     pub radio: Duration,
+    /// Check for a replacement in the same slot even if the connection bits never changed.
+    pub roster: Duration,
     pub battery: Duration,
     /// The same picture is sent again after this long, in case the device has lost it.
     pub repeat: Duration,
@@ -88,6 +90,7 @@ const REAL: Pace = Pace {
     hands: Duration::from_secs(2),
     ping: Duration::from_secs(20),
     radio: Duration::from_secs(10),
+    roster: Duration::from_secs(60),
     battery: Duration::from_secs(60),
     repeat: Duration::from_secs(10),
     flash: Duration::from_millis(700),
@@ -141,7 +144,7 @@ struct Spot {
 
 enum What {
     Cable { info: HidInfo, events: Option<HidInfo>, model: &'static Model },
-    Radio { receiver: Arc<Receiver>, number: u8, model: &'static Model },
+    Radio { receiver: Arc<Receiver>, child: receiver::Child },
     Receiver { info: HidInfo, events: Option<HidInfo>, dongle: &'static Dongle },
     Sabre { info: HidInfo, model: &'static sabre::Model },
 }
@@ -150,7 +153,7 @@ impl What {
     fn fits(&self, role: Role) -> bool {
         match self {
             Self::Cable { model, .. } => role.fits(model, true),
-            Self::Radio { model, .. } => role.fits(model, false),
+            Self::Radio { child, .. } => role.fits(child.model, false),
             Self::Receiver { .. } | Self::Sabre { .. } => false,
         }
     }
@@ -228,14 +231,14 @@ impl PeripheralFamily {
             for child in receiver.children() {
                 let (number, model) = (child.number, child.model);
                 let product = model.products.first().or(receiver.dongle.products.first()).copied().unwrap_or_default();
-                let key = child.key.filter(|_| !model.is_nameless).unwrap_or_else(|| format!("{product:04X}"));
+                let key = child.key.clone().filter(|_| !model.is_nameless).unwrap_or_else(|| format!("{product:04X}"));
                 let id = format!("{}:{key}", prefix(model.kind()));
                 // At the cable it can do more.
                 if spots.iter().any(|spot| spot.found.id == id && spot.what.is_by_cable()) {
                     continue;
                 }
                 let found = Found { id, name: model.name.into(), parent: Some(parent.clone()), is_tested: model.is_tested };
-                let what = What::Radio { receiver: receiver.clone(), number, model };
+                let what = What::Radio { receiver: receiver.clone(), child };
                 spots.push(Spot { found, origin: format!("{}#{number}", receiver.origin), place: format!("{at}-{number}"), what });
             }
         }
@@ -315,11 +318,13 @@ impl PeripheralFamily {
                 }
                 Unit::open(Parts { id, origin, model, link: Link::Cable { events }, wire, hid, pace }, limit)?
             }
-            What::Radio { receiver, number, model } => {
+            What::Radio { receiver, child } => {
+                let (number, model) = (child.number, child.model);
                 let wire = receiver.wire_to(number)?;
                 let link = Link::Radio { receiver: receiver.clone(), number };
                 let unit = Unit::open(Parts { id, origin, model, link, wire, hid, pace }, limit)?;
-                if !receiver.attach(number, &unit) {
+                if !receiver.attach(&child, &unit) {
+                    unit.fail();
                     return Ok(None);
                 }
                 unit
@@ -335,6 +340,10 @@ impl PeripheralFamily {
         // After a new polling rate, some of them leave and come back.
         options.sort_by_key(|option| option.id == RATE);
         for option in options {
+            // This one changes the mouse, but it is a one-off user action, never a preference.
+            if option.id == unit::CALIBRATION {
+                continue;
+            }
             let Some(value) = wanted.get(&option.id).filter(|value| **value != option.value && option.kind.fits(value)) else { continue };
             if !option.is_kept || self.may_restore(&unit.id, &option.id) {
                 accept_no(unit.set_option(&option.id, value, limit))?;

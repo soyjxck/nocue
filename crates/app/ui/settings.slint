@@ -107,7 +107,7 @@ export component SettingsPage inherits Scroller {
             Row {
                 is-first: true;
                 title: "Dashboard and API";
-                text: "Open http://127.0.0.1:6744 on this PC. Until you quit, local apps can read sensors and change profiles, scenes and lights.";
+                text: "Open http://127.0.0.1:6744 for the dashboard and lighting studio. Until you quit, local apps can read sensors and change profiles, scenes and lights.";
                 Switch {
                     label: "Dashboard and API";
                     enabled: SettingsData.can-connect;
@@ -125,6 +125,15 @@ export component SettingsPage inherits Scroller {
                     toggled(on) => { SettingsData.set-rgb-enabled(on); }
                 }
             }
+            Row {
+                title: "Integration guides and tools";
+                text: "Set up MCP, the command line, Stream Deck and Home Assistant. Open the keyboard and audio editors.";
+                Button {
+                    text: "Open guide";
+                    enabled: SettingsData.can-connect;
+                    clicked => { SettingsData.open-integrations(); }
+                }
+            }
         }
         Section {
             title: "Sensor history";
@@ -138,6 +147,29 @@ export component SettingsPage inherits Scroller {
                     enabled: SettingsData.can-record;
                     on: SettingsData.recording;
                     toggled(on) => { SettingsData.set-recording(on); }
+                }
+            }
+        }
+        Section {
+            title: "Backups and migration";
+            Row {
+                is-first: true;
+                title: "Save settings, pictures and macros";
+                text: SettingsData.backup-notice;
+                Button {
+                    text: "Save backup…";
+                    enabled: SettingsData.can-backup;
+                    clicked => { SettingsData.save-backup(); }
+                }
+            }
+            Row {
+                title: "Restore a noCUE backup";
+                text: "Review a .nocue file here, including one created by the migration tool. You choose whether to replace macros.";
+                result: SettingsData.backup-status;
+                Button {
+                    text: "Review backup…";
+                    enabled: SettingsData.can-backup;
+                    clicked => { SettingsData.restore-backup(); }
                 }
             }
         }

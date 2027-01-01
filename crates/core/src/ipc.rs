@@ -35,6 +35,9 @@ pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 /// and far smaller. Settings that would not fit cannot be saved.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
+/// A definite refusal. The client must never retry with an unconditional restore.
+pub const RESTORE_CONFLICT: &str = "Settings changed while you reviewed this backup. Open it again to review the latest settings.";
+
 /// Change one part of the base configuration. A dashboard never replaces
 /// someone else's curve, device permissions or per-zone settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,7 +78,6 @@ impl Adjustment {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[expect(clippy::large_enum_variant, reason = "there is only ever one at a time")]
 pub enum Request {
     Info,
     Config,
@@ -106,6 +108,9 @@ pub enum Request {
     Cued(Vec<String>),
     /// Everything as it was in a backup. Whether noCUE may control a cooler never comes out of a file.
     Restore(NoCueConfig),
+    /// The settings the user saw travel separately as the exact JSON from ConfigRules::to_json.
+    /// Both parts have the usual message limit. Compare under the settings write lock.
+    RestoreIfUnchanged(NoCueConfig),
     ListMedia,
     /// The picture itself travels beside the message, not inside it.
     AddMedia {
@@ -115,6 +120,10 @@ pub enum Request {
         id: String,
     },
     DeleteMedia {
+        id: String,
+    },
+    /// Roll back an upload without ever editing settings or removing a picture another screen now uses.
+    DiscardMedia {
         id: String,
     },
     /// Flashes one zone white for a few seconds so the user can see which it is. "deviceId/zoneId".

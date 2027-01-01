@@ -2,6 +2,7 @@
 // OpenRGB Controllers/CorsairPeripheralController/{CorsairPeripheralControllerDetect,CorsairPeripheralController}.cpp
 // DetectCorsairPeripheralControllers, ReadFirmwareInfo, SwitchMode (GPL-2.0-or-later).
 // OpenLinkHub src/devices/<model>/<model>.go, Init and saveDeviceProfile (GPL-3.0-or-later).
+// STRAFE 1B15 and K63 1B40 USB IDs and colour formats from ckb-next src/daemon/usb.h (GPL-2.0, facts only).
 use Block::*;
 use Format::*;
 use Layout::*;
@@ -13,7 +14,6 @@ pub(crate) enum Block {
     MouseButtons,
     UnverifiedEffect,
     Receiver,
-    UnknownKeys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +29,7 @@ pub(crate) enum Keyboard {
 pub(crate) enum Layout {
     Standard,
     Compact,
+    K63,
     Lux,
     Strafe,
     Mk2,
@@ -99,7 +100,9 @@ const fn mouse(pid: u16, name: &'static str, kind: MouseKind, dpi: Option<(u16, 
             name,
             Mouse(kind),
             match kind {
-                Generic | Sabre => UnknownKeys,
+                // OpenRGB LightingControl only takes the LEDs. The separate SpecialFunctionControl
+                // command that hands DPI and sniper buttons to the host is never sent for these mice.
+                Generic | Sabre => Ready,
                 DarkCore { radio: true } => Receiver,
                 DarkCore { radio: false } => UnverifiedEffect,
                 _ => MouseButtons,
@@ -117,6 +120,7 @@ pub(crate) const MODELS: &[Model] = &[
     row(0x1b3b, "MM800 RGB POLARIS", Mat, Ready, false),
     row(0x0a34, "ST100 RGB", Stand, Ready, false),
     row(0x1b3d, "K55 RGB", ThreeZones, KeyboardControls(Keyboard::K55), false),
+    row(0x1b40, "K63", Red(K63), Ready, false),
     row(0x1b17, "K65 RGB", Limited(Compact), Ready, false),
     row(0x1b37, "K65 LUX RGB", Full(Compact), Ready, false),
     row(0x1b39, "K65 RGB RAPIDFIRE", Full(Compact), Ready, false),
@@ -136,6 +140,7 @@ pub(crate) const MODELS: &[Model] = &[
     row(0x1b2d, "K95 RGB PLATINUM", Full(Platinum), KeyboardControls(Keyboard::Platinum), true),
     row(0x1b82, "K95 RGB PLATINUM SE", Full(Standard), Ready, false),
     row(0x1b20, "STRAFE RGB", Full(Strafe), Ready, true),
+    row(0x1b15, "STRAFE (red, first version)", Limited(Strafe), Ready, false),
     row(0x1b44, "STRAFE (red)", Red(Strafe), Ready, false),
     row(0x1b48, "STRAFE RGB MK.2", Full(Mk2), KeyboardControls(Keyboard::Mk2), true),
     mouse(0x1b34, "GLAIVE RGB", Glaive, Some((100, 16000))),

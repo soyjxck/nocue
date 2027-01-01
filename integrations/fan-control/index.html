@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Case fan curves · noCUE</title>
+  <link rel="stylesheet" href="../hub.css">
+  <link rel="stylesheet" href="curves.css">
+  <script defer src="curves.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a href="../index.html">← noCUE tools</a>
+      <h1>Case fan curves</h1>
+      <p>Preview extra airflow for a motherboard header in Fan Control. This editor runs offline. The readings are examples and no fan settings change here.</p>
+      <p class="notice"><strong>Use only for extra case fans.</strong> Keep essential cooling independent. Use a header with verified automatic firmware recovery and a local baseline curve. See the <a href="README.md">setup guide</a>.</p>
+    </header>
+    <noscript>Turn on JavaScript to preview and save curves.</noscript>
+    <section aria-labelledby="source-title">
+      <div class="bar">
+        <h2 id="source-title">Temperature curves</h2>
+        <label><input type="checkbox" id="fault"> Simulate lost connection</label>
+      </div>
+      <p>Enter four rising temperatures and keep the request level or rising. The last point always requests 100%. Move each slider to check the requested speed before the hold and gradual slowdown.</p>
+      <div class="pair" id="curves"></div>
+    </section>
+    <template id="curve">
+      <article>
+        <div class="bar"><h3></h3><output class="result"></output></div>
+        <svg viewBox="0 0 400 180" aria-hidden="true"></svg>
+        <div class="points">
+          <span>°C</span><div class="temps"></div>
+          <span>%</span><div class="speeds"></div>
+        </div>
+        <p class="error" role="alert"></p>
+        <label class="preview">Test temperature <output></output>
+          <input type="range" min="1" step="0.5">
+        </label>
+      </article>
+    </template>
+    <section aria-labelledby="options-title">
+      <h2 id="options-title">Fan targets and response</h2>
+      <div class="pair">
+        <article>
+          <div class="bar"><h3>Highest fan target</h3><output id="fan-result" class="result"></output></div>
+          <p>Follow the highest fan speed requested by noCUE, excluding pumps. Set a minimum for this request even if all USB fans stop.</p>
+          <label>Minimum (%) <input id="floor" type="number" min="30" max="100" required></label>
+          <label class="preview">Test target <output id="fan-value"></output>
+            <input id="fan" type="range" min="0" max="100" value="50">
+          </label>
+        </article>
+        <article>
+          <h3>Slowdown delay</h3>
+          <p>Each request rises immediately. After a drop of at least two percentage points, wait this long before lowering the request by up to three points per second.</p>
+          <label>Hold (seconds) <input id="hold" type="number" min="1" max="30" required></label>
+          <p>All three requests start at 100%. A lost connection or critical alert returns them to 100%.</p>
+        </article>
+      </div>
+    </section>
+    <section aria-labelledby="export-title">
+      <h2 id="export-title">Use in Fan Control</h2>
+      <p>Close Fan Control and put <code>FanControl.NoCue.json</code> next to <code>FanControl.NoCue.dll</code> in its Plugins folder. Reopen Fan Control. Only use requests for sources you have.</p>
+      <p>Each <strong>request</strong> is a percentage carried as °C. Use a Linear curve with <strong>30 °C → 30%</strong> and <strong>100 °C → 100%</strong>. Select <strong>Max</strong> to mix it with your existing baseline. The <strong>hottest</strong> readings show real temperatures.</p>
+      <div class="actions">
+        <button id="save" type="button" class="launch" disabled>Save profile</button>
+        <button id="open" type="button">Open profile</button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+        <button id="reset" type="button">Restore built-in curves</button>
+      </div>
+      <p id="invalid" role="alert" class="error"></p>
+      <p id="status" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>

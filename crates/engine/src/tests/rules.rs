@@ -111,6 +111,7 @@ pub fn example() -> NoCueConfig {
         effect,
     };
     let game = Scene {
+        require_all: false,
         id: "game".into(),
         name: "Game".into(),
         profile_id: Some("render".into()),
@@ -233,7 +234,13 @@ pub fn assert_safe(config: &NoCueConfig) {
             match cue {
                 Cue::Front(path) | Cue::Running(path) => assert!(is_line(path, 1000) && !path.contains(['/', '"']), "{path}"),
                 Cue::Daily { from, until } => assert!(*from < 1440 && *until < 1440 && from != until, "{cue:?}"),
-                Cue::Locked | Cue::Dark => {}
+                Cue::Locked | Cue::Dark | Cue::Alert { .. } => {}
+                Cue::Weekly { from, until, days } => {
+                    assert!(*from < 1440 && *until < 1440 && from != until && (1..127).contains(days));
+                }
+                Cue::Sensor { id, threshold, .. } => {
+                    assert!(is_line(id, 401) && !id.is_empty() && (-1000..=1_000_000).contains(threshold));
+                }
             }
         }
     }
@@ -794,6 +801,20 @@ fn a_program_can_be_copied_with_everything_around_it() {
 }
 
 #[test]
+fn a_scene_never_drops_just_one_required_condition() {
+    let read = |cue: &str| parse(&format!(r#"{{"scenes":[{{"id":"both","requireAll":true,"cues":["locked",{cue}]}}]}}"#));
+    for invalid in
+        [r#"{"unknown":true}"#, r#"{"weekly":{"from":100,"until":200,"days":0}}"#, r#"{"sensor":{"id":"","above":true,"threshold":10}}"#]
+    {
+        assert!(read(invalid).scenes[0].cues.is_empty());
+    }
+    let kept = read(r#"{"sensor":{"id":"hub/coolant","above":true,"threshold":42,"margin":1}}"#);
+    assert!(kept.scenes[0].require_all);
+    assert_eq!(kept.scenes[0].cues.len(), 2);
+    assert_eq!(parse(&serde_json::to_string(&kept).unwrap()), kept);
+}
+
+#[test]
 fn a_damaged_scene_costs_only_itself_unless_it_is_about_cooling() {
     let scenes = |text: &str| parse(&format!(r#"{{"cooling":{{"activeProfileId":"quiet"}},"scenes":{text}}}"#)).scenes;
     let read = scenes(
@@ -812,6 +833,7 @@ fn a_damaged_scene_costs_only_itself_unless_it_is_about_cooling() {
         r#""scenes":{}"#,
         r#""scenes":[{"profileId":"max","cues":["never"]}]"#,
         r#""scenes":[{"profileId":"max","cues":7}]"#,
+        r#""scenes":[{"profileId":"max","requireAll":"yes","cues":["locked"]}]"#,
         r#""scenes":[{"profileId":"max","id":7}]"#,
         r#""scenes":[{"profileId":7}]"#,
         r#""scenes":[{"profileId":[]}]"#,

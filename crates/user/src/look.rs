@@ -168,7 +168,7 @@ impl Look {
             Cue::Running(name) => self.running.iter().any(|path| is_meant(name, path)),
             Cue::Locked => self.is_locked,
             Cue::Dark => self.is_dark,
-            Cue::Daily { .. } => false,
+            Cue::Daily { .. } | Cue::Weekly { .. } | Cue::Sensor { .. } | Cue::Alert { .. } => false,
         };
         self.cues.iter().filter(is_met).cloned().collect()
     }

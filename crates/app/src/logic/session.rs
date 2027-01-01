@@ -235,6 +235,8 @@ impl<T: Clone + PartialEq> Section<T> {
 
 pub struct Session {
     link: Link,
+    transferring: bool,
+    choosing: usize,
     info: Option<ServiceInfo>,
     config: Option<Arc<NoCueConfig>>,
     state: Option<Arc<SystemState>>,
@@ -268,7 +270,7 @@ macro_rules! section {
             self.$field.draft.as_ref().or(self.config.as_ref().map(|c| &c.$field))
         }
         pub fn $change(&mut self, pace: Pace, now: Duration, change: impl FnOnce(&mut $type)) {
-            if let (Some(config), Link::Connected) = (&self.config, self.link) {
+            if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
                 self.$field.change(&config.$field, pace, now, change);
             }
         }
@@ -278,10 +280,10 @@ macro_rules! section {
 macro_rules! undo {
     ($can_undo:ident, $undo:ident, $field:ident) => {
         pub fn $can_undo(&self) -> bool {
-            self.link == Link::Connected && !self.$field.undo.is_empty()
+            self.can_change() && !self.$field.undo.is_empty()
         }
         pub fn $undo(&mut self, now: Duration) {
-            if self.link == Link::Connected {
+            if self.can_change() {
                 self.$field.step_back(now);
             }
         }
@@ -292,6 +294,8 @@ impl Session {
     pub fn new(now: Duration) -> Self {
         Self {
             link: Link::Connecting,
+            transferring: false,
+            choosing: 0,
             info: None,
             config: None,
             state: None,
@@ -333,7 +337,7 @@ impl Session {
     }
 
     pub fn change_groups(&mut self, pace: Pace, now: Duration, change: impl FnOnce(&mut Vec<FanGroup>)) {
-        if let (Some(config), Link::Connected) = (&self.config, self.link) {
+        if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
             self.groups.change(&config.groups, pace, now, change);
         }
     }
@@ -361,13 +365,13 @@ impl Session {
 
     /// `None`: everything as usual.
     pub fn choose_scene(&mut self, id: Option<&str>) {
-        if self.link == Link::Connected {
+        if self.can_change() {
             self.choices.push(id.map(Into::into));
         }
     }
 
     pub fn change_scenes(&mut self, pace: Pace, now: Duration, change: impl FnOnce(&mut Vec<Scene>)) {
-        if let (Some(config), Link::Connected) = (&self.config, self.link) {
+        if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
             self.scenes.change(&config.scenes, pace, now, change);
         }
     }
@@ -485,7 +489,7 @@ impl Session {
                 Some(device) => change(scene.screens.entry(device.into()).or_insert(before)),
             });
         }
-        if let (Some(config), Link::Connected) = (&self.config, self.link) {
+        if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
             self.screens.change(&Screens::of(config), pace, now, |screens| match device {
                 None => change(&mut screens.common),
                 Some(id) => change(screens.own.entry(id.into()).or_insert_with(|| screens.common.clone())),
@@ -500,7 +504,7 @@ impl Session {
                 scene.screens.remove(device);
             });
         }
-        if let (Some(config), Link::Connected) = (&self.config, self.link) {
+        if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
             self.screens.change(&Screens::of(config), Pace::Click, now, |screens| {
                 screens.own.remove(device);
             });
@@ -513,7 +517,7 @@ impl Session {
     }
 
     pub fn change_device(&mut self, device: &str, pace: Pace, now: Duration, change: impl FnOnce(&mut DeviceConfig)) {
-        if let (Some(config), Link::Connected) = (&self.config, self.link) {
+        if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
             self.devices.change(&config.devices, pace, now, |devices| {
                 change(devices.entry(device.into()).or_default());
                 // Nothing is left behind of a device that is back to normal.
@@ -541,6 +545,10 @@ impl Session {
     /// Exactly what the service last stored.
     pub fn stored(&self) -> Option<&NoCueConfig> {
         self.config.as_deref()
+    }
+
+    pub fn snapshot(&self) -> Option<Arc<NoCueConfig>> {
+        self.config.clone()
     }
 
     /// `None` when there is nothing recent enough to trust.
@@ -572,7 +580,32 @@ impl Session {
 
     /// Editing makes no sense while nobody is there to store it.
     pub fn can_change(&self) -> bool {
-        self.link == Link::Connected
+        self.link == Link::Connected && !self.transferring
+    }
+
+    pub fn begin_transfer(&mut self) {
+        self.transferring = true;
+    }
+
+    /// Old undo entries and pending replies must not reintroduce settings from before a restore.
+    pub fn end_transfer(&mut self, restored: bool, now: Duration) {
+        self.transferring = false;
+        if restored {
+            self.cooling = Section::default();
+            self.lighting = Section::default();
+            self.screens = Section::default();
+            self.devices = Section::default();
+            self.general = Section::default();
+            self.groups = Section::default();
+            self.scenes = Section::default();
+            self.whose = Whose::Now;
+            if self.link == Link::Connected {
+                self.greeting += 1;
+                self.link = Link::Reconnecting;
+                self.ask_config_at = Some(now);
+                self.give_up_at = Some(now + PATIENCE);
+            }
+        }
     }
 
     pub fn fahrenheit(&self) -> bool {
@@ -633,7 +666,7 @@ impl Session {
 
     /// Sends the cooling settings once more as they are, so that the service writes its file anew.
     pub fn save_again(&mut self, now: Duration) {
-        if let (Some(cooling), Link::Connected) = (self.cooling().cloned(), self.link) {
+        if let Some(cooling) = self.cooling().filter(|_| self.can_change()).cloned() {
             self.cooling.show(cooling, Pace::Click, now);
         }
     }
@@ -658,6 +691,7 @@ impl Session {
             && self.groups.draft.is_none()
             && self.scenes.draft.is_none()
             && self.choices.is_empty()
+            && self.choosing == 0
     }
 
     /// True when every change to the cooling settings has been answered.
@@ -706,6 +740,7 @@ impl Session {
         requests.extend(self.general.take(now).map(|(edit, v)| (Ticket::General(edit), Request::SetGeneral(v))));
         requests.extend(self.scenes.take(now).map(|(edit, v)| (Ticket::Scenes(edit), Request::SetScenes(v))));
         // After the scenes themselves, because it may be a new one.
+        self.choosing += self.choices.len();
         requests.extend(self.choices.drain(..).map(|id| (Ticket::Chosen, Request::ChooseScene(id))));
         requests
     }
@@ -789,6 +824,7 @@ impl Session {
                 self.refusals.extend(refusal);
             }
             Ticket::Chosen => {
+                self.choosing = self.choosing.saturating_sub(1);
                 let refusal = self.store(answer);
                 self.refusals.extend(refusal);
             }
@@ -943,6 +979,37 @@ mod tests {
         fn sent_brightness(&self) -> Vec<u8> {
             self.sent.iter().filter_map(|r| if let Request::SetLighting(l) = r { Some(l.brightness) } else { None }).collect()
         }
+    }
+
+    #[test]
+    fn transfers_wait_for_scene_choices_block_writes_and_reset_undo_only_after_restore() {
+        let mut b = Bench::new();
+        b.drag_brightness(29);
+        b.pass(500);
+        assert!(b.session.can_undo_lighting());
+        b.hold = true;
+        b.session.choose_scene(None);
+        b.pass(0);
+        assert!(!b.session.is_settled());
+        b.release();
+        assert!(b.session.is_settled());
+        b.sent.clear();
+        b.session.begin_transfer();
+        b.session.undo_lighting(b.now);
+        b.drag_brightness(83);
+        b.session.choose_scene(None);
+        b.pass(500);
+        assert!(b.sent.is_empty());
+        b.session.end_transfer(false, b.now);
+        assert!(b.session.can_undo_lighting());
+        b.session.begin_transfer();
+        b.stored.lighting.brightness = 72;
+        b.session.end_transfer(true, b.now);
+        assert!(!b.session.can_change());
+        b.pass(0);
+        assert!(b.session.can_change());
+        assert!(!b.session.can_undo_lighting());
+        assert_eq!(b.brightness(), 72);
     }
 
     #[test]

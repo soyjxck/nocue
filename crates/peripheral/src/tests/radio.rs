@@ -152,7 +152,18 @@ fn nobody_finds_anything_behind_a_closed_receiver() {
     assert!(radio.main.reports().is_empty() && radio.is_let_go());
 
     let hub = radio.open(&family);
-    assert_eq!((hub.kind(), &*hub.identity().name, hub.read(&soon())), (Some(DeviceKind::Accessory), "SLIPSTREAM receiver", Ok(vec![])));
+    assert_eq!((hub.kind(), &*hub.identity().name), (Some(DeviceKind::Accessory), "SLIPSTREAM receiver"));
+    let readings = hub.read(&soon()).unwrap();
+    assert!(readings.iter().all(|r| r.kind == SensorKind::Switch));
+    assert_eq!(
+        readings.iter().map(|r| (r.name.as_str(), r.value)).collect::<Vec<_>>(),
+        [
+            ("Devices paired", 1.0),
+            ("1 · M75 WIRELESS connected", 1.0),
+            ("2 · K100 AIR WIRELESS connected", 1.0),
+            ("3 · SCIMITAR RGB ELITE WIRELESS connected", 0.0),
+        ]
+    );
     // It only had to be asked, so it stays in its own mode, and so does everybody behind it.
     assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
     let parent = Some("receiver:D0NGLE");
@@ -238,7 +249,7 @@ fn wireless_keyboard_settings_leave_profiles_keys_and_the_receiver_alone() {
         assert_eq!((&*options[0].id, &*options[1].id), ("wireless.brightness", "wireless.sleep.time"));
         assert_eq!(options[1].value, choice("15"));
         assert_eq!(radio.firmware().target(1).kept_writes, 0);
-        assert!(!options[1].kind.fits(&choice("never")));
+        assert_eq!(options[1].kind.fits(&choice("never")), model.products.contains(&0x1BAB));
         assert_eq!(options[1].kind.fits(&choice("1")), product != 0x2B07);
         radio.main.clear();
         let (register, value, bytes) = if model.products.contains(&0x1B6E) {
@@ -274,6 +285,31 @@ fn wireless_keyboard_settings_leave_profiles_keys_and_the_receiver_alone() {
 }
 
 #[test]
+fn k100_air_sleep_off_and_back_only_change_confirmed_properties() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "K100 AIR WIRELESS", "ABC123")], 2);
+    let family = family(&world, CALM);
+    let _hub = radio.open(&family);
+    let meter = family.meter("keyboard:ABC123");
+    radio.main.clear();
+    for _ in 0..2 {
+        meter.set_option("wireless.sleep.time", &choice("never"), &soon()).unwrap();
+    }
+    assert_eq!(radio.firmware().target(1).properties[&0x0d], [0]);
+    assert_eq!(radio.firmware().target(1).kept_writes, 1);
+    meter.close();
+    let meter = family.meter("keyboard:ABC123");
+    assert_eq!(meter.options()[1].value, choice("never"));
+    meter.set_option("wireless.sleep.time", &choice("10"), &soon()).unwrap();
+    let writes = radio.main.reports().into_iter().filter(|bytes| bytes[2] == 1).collect::<Vec<_>>();
+    assert_eq!(writes.len(), 3);
+    assert_eq!(writes[0][..6], [0, 9, 1, 0x0D, 0, 0]);
+    assert_eq!(writes[1][..9], [0, 9, 1, 0x0E, 0, 0xC0, 0x27, 0x09, 0]);
+    assert_eq!(writes[2][..6], [0, 9, 1, 0x0D, 0, 1]);
+    assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+}
+
+#[test]
 fn wireless_vanguard_can_pick_the_two_flash_tap_keys() {
     let world = World::new();
     let radio = Radio::plug(&world, 0x2B1B, &[(1, "VANGUARD 96 WIRELESS", "ABC123")], 2);
@@ -297,16 +333,48 @@ fn scimitar_power_options_are_confirmed_on_the_radio() {
     let world = World::new();
     let radio = Radio::plug(&world, 0x1BDC, &[(1, "SCIMITAR RGB ELITE WIRELESS", "ABC123")], 2);
     let family = family(&world, CALM);
-    let _hub = radio.open(&family);
+    let hub = radio.open(&family);
     radio.firmware().target(1).properties.insert(0x0B, vec![0]);
     radio.firmware().target(1).properties.insert(0xD7, vec![0]);
+    radio.firmware().target(1).properties.insert(0x02, 700u16.to_le_bytes().to_vec());
     let lights = family.lights("mouse:ABC123");
+    let level = || lights.options().into_iter().find(|o| o.id == "mouse.brightness").unwrap().value;
+    assert_eq!(level(), OptionValue::Number(70));
+    lights.set_option("brightness", &OptionValue::Number(50), &soon()).unwrap();
+    assert_eq!(radio.firmware().target(1).kept_writes, 0);
     for _ in 0..2 {
         lights.set_option("power.saving", &switch(true), &soon()).unwrap();
         lights.set_option("motion.saving", &switch(true), &soon()).unwrap();
+        lights.set_option("mouse.brightness", &OptionValue::Number(45), &soon()).unwrap();
     }
-    assert_eq!(radio.firmware().target(1).kept_writes, 2);
+    assert_eq!(level(), OptionValue::Number(45));
+    assert_eq!(radio.firmware().target(1).properties[&0x02], 450u16.to_le_bytes());
+    assert_eq!(radio.firmware().target(1).kept_writes, 3);
+    let at = radio.firmware().commands;
+    radio.firmware().reject = Some(at + 3);
+    assert_eq!(lights.set_option("mouse.brightness", &OptionValue::Number(60), &soon()).unwrap_err().fault, Fault::BadReply);
+    assert_eq!(radio.firmware().target(1).kept_writes, 4);
+    assert_eq!(level(), OptionValue::Number(45));
     assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+    radio.online(0, false);
+    assert_eq!(lights.set_option("mouse.brightness", &OptionValue::Number(30), &soon()).unwrap_err().fault, Fault::Timeout);
+    radio.online(0, true);
+    eventually("asleep", || !family.receivers.all()[0].is_awake(1));
+    assert_eq!(lights.set_option("motion.saving", &switch(false), &soon()).unwrap_err().fault, Fault::NotAllowed);
+    assert_eq!(level(), OptionValue::Number(45));
+    radio.online(2, true);
+    eventually("awake", || {
+        hub.read(&soon()).unwrap();
+        family.receivers.all()[0].is_awake(1)
+    });
+    let _hands = Hands::on(&family.keys("mouse:ABC123"));
+    eventually("scimitar over radio", || {
+        lights.show(&vec![RED; lights.led_count()], &soon()).unwrap();
+        radio.mode(1) == 2
+    });
+    assert!(!lights.options().iter().any(|o| o.id == crate::unit::CALIBRATION));
+    assert!(lights.set_option(crate::unit::CALIBRATION, &choice("start"), &soon()).is_err());
+    assert_eq!(radio.firmware().target(1).kept_writes, 4);
 }
 
 #[test]
@@ -505,14 +573,17 @@ fn somebody_who_stays_away_is_gone() {
     let world = World::new();
     let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "MOUSE1")], 2);
     let family = family(&world, Pace { patience: Duration::from_millis(100), ..QUICK });
-    let _hub = radio.open(&family);
+    let hub = radio.open(&family);
     let lights = family.lights("mouse:MOUSE1");
     radio.online(0, true);
     eventually("gone", || lights.show(&vec![RED; lights.led_count()], &soon()).is_err_and(|e| e.is_lost()));
     assert!(family.found_lights().is_empty());
     lights.close();
     radio.online(2, true);
-    eventually("back", || family.found_lights().len() == 1);
+    eventually("back", || {
+        hub.read(&soon()).unwrap();
+        family.found_lights().len() == 1
+    });
     let lights = family.lights("mouse:MOUSE1");
     lights.show(&[RED; 2], &soon()).unwrap();
     assert_eq!(radio.mode(1), 2);
@@ -566,7 +637,7 @@ fn the_cable_comes_first() {
     let world = World::new();
     let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "ABC123")], 2);
     let family = family(&world, QUICK);
-    let _hub = radio.open(&family);
+    let hub = radio.open(&family);
     let by_radio = family.lights("mouse:ABC123");
     by_radio.show(&[RED; 2], &soon()).unwrap();
     assert!(by_radio.max_fps() < 30);
@@ -586,6 +657,7 @@ fn the_cable_comes_first() {
     radio.online(2, true);
     assert!(by_cable.show(&[Rgb::WHITE; 2], &soon()).unwrap_err().is_lost());
     eventually("behind its receiver again", || {
+        hub.read(&soon()).unwrap();
         family.found_lights().first().is_some_and(|found| found.parent.as_deref() == Some("receiver:D0NGLE"))
     });
 }
@@ -614,6 +686,30 @@ fn a_polling_rate_for_everybody() {
         let hub = Family::<dyn MeterDevice>::open(&*family, "receiver:D0NGLE", &options, &soon()).unwrap().unwrap();
         assert_eq!((hub.options()[0].value.clone(), radio.firmware().main().kept_writes), (choice("500"), writes));
     }
+}
+
+#[test]
+fn receiver_rates_are_confirmed_without_repeating_a_write_after_a_lost_acknowledgement() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[], 0);
+    let family = family(&world, CALM);
+    let hub = radio.open(&family);
+    let rate = || hub.options()[0].value.clone();
+    radio.main.fault(Trouble::Pass);
+    radio.main.fault(Trouble::Wrong { at: 3, byte: 3 });
+    hub.set_option("polling.rate", &choice("500"), &soon()).unwrap();
+    assert_eq!(rate(), choice("500"));
+    assert_eq!(radio.mode(0), 1);
+    assert_eq!(radio.firmware().main().kept_writes, 1);
+    let at = radio.firmware().commands;
+    radio.firmware().reject = Some(at + 3);
+    assert_eq!(hub.set_option("polling.rate", &choice("1000"), &soon()).unwrap_err().fault, Fault::BadReply);
+    assert_eq!(rate(), choice("500"));
+    assert_eq!(radio.firmware().main().kept_writes, 2);
+    hub.set_option("polling.rate", &choice("1000"), &soon()).unwrap();
+    assert_eq!(rate(), choice("1000"));
+    assert_eq!(radio.firmware().main().kept_writes, 2);
+    assert_eq!(radio.mode(0), 1);
 }
 
 /// A new receiver wants to know who talks to it, and so does everybody behind it, each time it wakes up.
@@ -766,6 +862,114 @@ fn a_setting_for_one_that_has_just_fallen_asleep() {
         height() == [3]
     });
     assert_eq!(radio.firmware().target(1).kept_writes, 1);
+}
+
+#[test]
+fn changing_the_owner_of_a_live_slot_and_then_clearing_it() {
+    // No change to the online bits and no event. The periodic list check must still notice.
+    for (product, name) in [(0x1BDC, "M75 WIRELESS"), (0x2B1B, "SABRE V3 PRO"), (0x2B07, "K65 PLUS WIRELESS")] {
+        let world = World::new();
+        let radio = Radio::plug(&world, product, &[(1, name, "FIRST123")], 2);
+        let family = family(&world, Pace { roster: Duration::ZERO, ..QUICK });
+        let hub = radio.open(&family);
+        let child = || family.found_meters().into_iter().find(|f| f.parent.is_some());
+        let first = family.meter(&child().unwrap().id);
+        pair(&mut radio.firmware(), product, &[(1, name, "SECOND123")], 2);
+        eventually("same slot, different occupant", || {
+            hub.read(&soon()).unwrap();
+            // The SABRE keeps its public device ID even when its private ID changes.
+            first.read(&soon()).is_err_and(|e| e.is_lost()) && child().is_some()
+        });
+        if !model(name).is_nameless {
+            assert!(child().unwrap().id.ends_with(":SECOND123"));
+        }
+        let second = family.meter(&child().unwrap().id);
+        pair(&mut radio.firmware(), product, &[], 0);
+        eventually("no pairings", || {
+            let readings = hub.read(&soon()).unwrap();
+            readings.len() == 1 && readings[0].id == "radio.paired" && readings[0].value == 0.0
+        });
+        assert!(child().is_none());
+        assert!(second.read(&soon()).unwrap_err().is_lost());
+        assert_eq!((radio.mode(0), radio.mode(1)), (1, 1));
+        assert_eq!(radio.firmware().target(1).kept_writes, 0);
+        assert_eq!(radio.firmware().main().kept_writes, 0);
+    }
+}
+
+#[test]
+fn a_wake_event_cannot_apply_a_sleeping_mouses_settings_to_its_replacement() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "OLD123")], 2);
+    // Ordinary polling would take ten minutes. The wake event must request immediate verification.
+    let family = family(&world, CALM);
+    let hub = radio.open(&family);
+    let lights = family.lights("mouse:OLD123");
+    lights.show(&[RED; 2], &soon()).unwrap();
+    radio.online(0, true);
+    eventually("mouse asleep", || hub.read(&soon()).unwrap()[1].value == 0.0);
+    lights.set_option("angle.snapping", &switch(true), &soon()).unwrap();
+    pair(&mut radio.firmware(), 0x1BDC, &[(1, "M75 WIRELESS", "NEW123")], 2);
+    radio.online(2, true);
+    eventually("new mouse", || {
+        hub.read(&soon()).unwrap();
+        family.found_lights().iter().any(|f| f.id == "mouse:NEW123")
+    });
+    assert!(lights.show(&[RED; 2], &soon()).unwrap_err().is_lost());
+    lights.close();
+    assert_eq!(radio.mode(1), 1);
+    assert_eq!(radio.firmware().target(1).kept_writes, 0);
+}
+
+#[test]
+fn unknown_damaged_and_empty_lists_are_distinct_and_never_create_targets() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "PRIVATE123")], 0b110);
+    let family = family(&world, Pace { roster: Duration::ZERO, ..QUICK });
+    radio.firmware().main().files.get_mut(&0x24).unwrap()[7..9].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    let hub = radio.open(&family);
+    let readings = hub.read(&soon()).unwrap();
+    assert_eq!(
+        readings.iter().map(|r| (r.name.as_str(), r.value)).collect::<Vec<_>>(),
+        [("Devices paired", 1.0), ("1 · Unsupported 1B1C:FFFF paired", 1.0), ("2 · Unidentified device connected", 1.0)]
+    );
+    assert!(readings.iter().all(|r| !r.id.contains("PRIVATE")));
+    assert_eq!(family.found_meters().len(), 1);
+    // Truncated identity. Never display this as an empty receiver.
+    radio.firmware().main().files.get_mut(&0x24).unwrap()[10] = 255;
+    eventually("unreadable", || {
+        let readings = hub.read(&soon()).unwrap();
+        readings.len() == 1 && readings[0].id == "radio.readable" && readings[0].value == 0.0
+    });
+    assert_eq!(family.found_meters().len(), 1);
+    pair(&mut radio.firmware(), 0x1BDC, &[], 0);
+    eventually("an empty but valid list", || {
+        let readings = hub.read(&soon()).unwrap();
+        readings.len() == 1 && readings[0].id == "radio.paired" && readings[0].value == 0.0
+    });
+    assert!(radio.main.reports().iter().all(|report| report[1] == 8));
+    assert_eq!(radio.mode(0), 1);
+}
+
+#[test]
+fn a_rejected_roster_never_takes_over_and_disables_stale_handles_until_recovery() {
+    let world = World::new();
+    let radio = Radio::plug(&world, 0x1BDC, &[(1, "M75 WIRELESS", "OWNER")], 2);
+    let family = family(&world, Pace { roster: Duration::ZERO, ..QUICK });
+    let hub = radio.open(&family);
+    let mouse = family.meter("mouse:OWNER");
+    radio.firmware().main().files.get_mut(&0x24).unwrap()[2] = 8;
+    eventually("impossible device count", || hub.read(&soon()).unwrap().iter().any(|r| r.id == "radio.readable" && r.value == 0.0));
+    assert!(mouse.read(&soon()).unwrap_err().is_lost());
+    assert_eq!(family.found_meters().len(), 1);
+    assert_eq!(radio.mode(0), 1);
+    pair(&mut radio.firmware(), 0x1BDC, &[(1, "M75 WIRELESS", "OWNER")], 2);
+    eventually("valid list restored", || {
+        hub.read(&soon()).unwrap();
+        family.found_meters().len() == 2
+    });
+    assert!(mouse.read(&soon()).unwrap_err().is_lost());
+    assert_eq!(radio.mode(0), 1);
 }
 
 /// iCUE pairs another mouse while noCUE is running.

@@ -37,6 +37,12 @@ pub trait SettingsStore: Send + Sync {
     /// Changes, normalises and saves. An error, written for the user, leaves the old settings in use. `change` may be called more than
     /// once, so it should only assign. While the settings are not `usable`, only a change of the cooling is accepted.
     fn update(&self, change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String>;
+
+    /// As above, but compare the current settings to the reviewed JSON before writing, in the same transaction.
+    /// Stores without this operation must refuse it.
+    fn update_if_unchanged(&self, _expected: &[u8], _change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
+        Err("Update the noCUE service to restore a backup.".into())
+    }
 }
 
 /// Ids of pictures are 32 hexadecimal digits in lower case. They become file names, so nothing else ever counts as one.

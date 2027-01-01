@@ -18,11 +18,11 @@ use nocue_core::{
     device::{DeviceError, DeviceResult, Fault, Measured},
     hid::{HidConnection, HidInfo},
     limit::Limit,
-    sensor::SensorKind::{Current, Load, Power, Speed, Temperature, Voltage},
+    sensor::SensorKind::{Current, Load, Power, Speed, Switch, Temperature, Voltage},
 };
 use nocue_hid::{Guard, SharedMutex};
 
-use crate::data::{Model, linear11, reading};
+use crate::data::{Model, add_max_temperature, linear11, reading};
 
 const SIZE: usize = 65; // 64 bytes plus Windows' zero report ID.
 const TIME: Duration = Duration::from_millis(250);
@@ -159,6 +159,39 @@ impl Wire {
         Ok(())
     }
 
+    fn status(&self, readings: &mut Vec<Measured>, limit: &Limit) -> DeviceResult<()> {
+        let _guard = self.turn(limit)?;
+        self.quiet(limit)?;
+        // 0x3b can hold an old request while the PSU follows its own plan. Check the
+        // mode on both sides of a fixed request before showing either reading.
+        let (mode, duty) = match self.value(0xf0, limit)? {
+            Some(0.0) => (Some(0.0), None),
+            Some(1.0) => {
+                let duty = self.value(0x3b, limit)?;
+                match self.value(0xf0, limit)? {
+                    Some(1.0) => (Some(1.0), duty.filter(|d| (0.0..=100.0).contains(d))),
+                    _ => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+        self.quiet(limit)?;
+        if let Some(manual) = mode {
+            readings.push(reading("fan.manual", "Manual fan control", Switch, manual));
+        }
+        if let Some(percent) = duty {
+            readings.push(reading("fan.duty", "Requested fan duty", Load, percent));
+        }
+        // OCP mode is a byte, not LINEAR11. A supply switching modes can
+        // return an undefined value. Only accept liquidctl's two known codes.
+        let ocp = self.exchange([3, 0xd8, 0], limit)?;
+        self.quiet(limit)?;
+        if let Some([mode @ (1 | 2), _]) = ocp {
+            readings.push(reading("ocp.multi", "Multi-rail +12 V OCP", Switch, f64::from(mode == 2)));
+        }
+        Ok(())
+    }
+
     pub fn read(&self, model: &Model, limit: &Limit) -> DeviceResult<Vec<Measured>> {
         let result = self.sample(model, limit);
         if result.as_ref().is_err_and(DeviceError::is_lost) {
@@ -197,7 +230,19 @@ impl Wire {
         for (page, nominal, key) in RAILS {
             self.rail(page, nominal, key, &mut readings, limit)?;
         }
-        if readings.is_empty() { Err(DeviceError::bad_reply("The power supply returned no usable readings.")) } else { Ok(readings) }
+        add_max_temperature(&mut readings);
+        if readings.is_empty() {
+            return Err(DeviceError::bad_reply("The power supply returned no usable readings."));
+        }
+        // Optional registers come last. A silent register must not hide the
+        // temperature used by a case fan. Stop, loss and contested replies still abort.
+        if limit.remaining() >= TIME {
+            match self.status(&mut readings, &limit.at_most(TIME)) {
+                Err(e) if e.fault == Fault::Timeout => self.check(limit)?,
+                result => result?,
+            }
+        }
+        Ok(readings)
     }
 }
 

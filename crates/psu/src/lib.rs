@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read-only HXi, RMi and AXi monitoring. The PSU stays in charge of its fan and protection.
+//! Read-only HXi, RMi and AXi monitoring. Case fans can follow `temperature.max`
+//! on a separate controller. noCUE leaves PSU fan control and protection unchanged.
 //! The AXi dongle (1C00) exposes a serial port, outside the HID transport.
 #![forbid(unsafe_code)]
 

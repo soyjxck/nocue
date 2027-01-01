@@ -1,0 +1,53 @@
+{
+  "cooling": "normal",
+  "profile": "performance",
+  "preset": "cooling",
+  "edge": {"columns": "6", "brightness": 80, "contrast": 105, "charts": true},
+  "devices": [
+    {"name": "Commander Core", "kind": "cooler", "connected": true, "firmware": "2.0.19", "zones": 6},
+    {"name": "Headset", "kind": "headset", "connected": false, "firmware": null, "zones": 0}
+  ],
+  "channels": [
+    {"name": "Pump", "kind": "pump", "rpm": 2135, "duty": 80, "target": 84},
+    {"name": "Fan 1", "kind": "fan", "rpm": 0, "duty": null, "target": 0},
+    {"name": "Fan 1", "kind": "fan", "rpm": null, "duty": 42, "target": 48}
+  ],
+  "sensors": [
+    {"key": "cpu.temperature", "name": "CPU temperature", "kind": "temperature", "value": 44.5},
+    {"key": "gpu.clock", "name": "GPU clock", "kind": "clock", "value": 2100.0},
+    {"key": "gpu.load", "name": "GPU load", "kind": "load", "value": 90.0},
+    {"key": "cpu.power", "name": "CPU power", "kind": "power", "value": 55.0},
+    {"key": "cooler.pump.rpm", "name": "Cooler pump", "kind": "speed", "value": 2135.0},
+    {"key": "sensor-00ab134455667789", "name": "Input current", "kind": "current", "value": 1.25},
+    {"key": "sensor-00ab134455667790", "name": "Input voltage", "kind": "voltage", "value": 230.0},
+    {"key": "sensor-00ab134455667791", "name": "Headset battery", "kind": "battery", "value": null},
+    {"key": "sensor-00ab134455667792", "name": "Charging", "kind": "switch", "value": 0.0}
+  ],
+  "alerts": [
+    {"level": "info", "message": "A device is waiting for approval."},
+    {"level": "warning", "message": "Missing temperature reading."}
+  ],
+  "scenes": [
+    {"id": "night", "name": "Night", "active": true},
+    {"id": "game", "name": "Gaming", "active": true},
+    {"id": "study", "name": "Study", "active": false}
+  ],
+  "controls": {
+    "profile": "balanced",
+    "profiles": [
+      {"id": "quiet", "name": "Quiet"},
+      {"id": "balanced", "name": "Balanced"},
+      {"id": "performance", "name": "Performance"},
+      {"id": "max", "name": "Max"},
+      {"id": "custom-a", "name": "Own"},
+      {"id": "custom-b", "name": "Own"}
+    ],
+    "lights": true,
+    "brightness": 64,
+    "effect": "static",
+    "effects": [
+      {"id": "static", "name": "Static"},
+      {"id": "rainbowWave", "name": "Rainbow wave"}
+    ]
+  }
+}

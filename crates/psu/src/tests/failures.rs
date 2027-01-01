@@ -129,8 +129,64 @@ fn an_unusable_voltage_omits_its_entire_rail_and_preserves_the_rest() {
 }
 
 #[test]
+fn a_short_budget_is_reserved_for_the_primary_telemetry() {
+    let rig = Rig::new(0x1c0d);
+    let dev = rig.open().unwrap();
+    let readings = dev.read(&Limit::time_only(Duration::from_millis(240))).unwrap();
+    assert_eq!(find(&readings, "temperature.max"), Some(33.5));
+    assert_eq!(find(&readings, "3v3.current"), Some(0.5625));
+    assert_eq!(find(&readings, "fan.manual"), None);
+    assert_eq!(find(&readings, "ocp.multi"), None);
+    assert_eq!(rig.shared.sent.lock().unwrap().last(), Some(&[2, 0, 0]));
+}
+
+#[test]
+fn a_changed_fan_mode_or_silent_register_leaves_the_main_readings_intact() {
+    for fault in 0..4 {
+        let rig = Rig::new(0x1c0d);
+        let dev = rig.open().unwrap();
+        let checked = AtomicBool::new(false);
+        rig.shared.intercept(move |_, cmd, reply| match cmd {
+            [3, 0xf0, 0] if fault == 0 => reply.clear(),
+            [3, 0x3b, 0] if fault == 1 => reply.clear(),
+            [3, 0xf0, 0] if checked.swap(true, Ordering::Relaxed) => {
+                if fault == 2 {
+                    reply[3] = 0;
+                } else {
+                    reply.clear();
+                }
+            }
+            _ => {}
+        });
+        let readings = dev.read(&limit()).unwrap();
+        assert_eq!(find(&readings, "fan.duty"), None);
+        assert_eq!(find(&readings, "fan.manual"), None);
+        assert_eq!(find(&readings, "fan.rpm"), Some(968.0));
+        assert_eq!(find(&readings, "temperature.max"), Some(33.5));
+    }
+}
+
+#[test]
+fn a_wrong_or_extra_reply_during_a_fan_query_still_signals_a_conflict() {
+    for duplicate in [false, true] {
+        let rig = Rig::new(0x1c0d);
+        let dev = rig.open().unwrap();
+        rig.shared.intercept(move |fake, cmd, reply| {
+            if cmd == [3, 0x3b, 0] {
+                if duplicate {
+                    fake.queue(reply.clone());
+                } else {
+                    reply[2] = 0x90;
+                }
+            }
+        });
+        assert_eq!(dev.read(&limit()).unwrap_err().fault, Fault::BadReply);
+    }
+}
+
+#[test]
 fn unplug_or_stop_after_every_command_ends_io_at_once() {
-    for at in 2..=24 {
+    for at in 2..=28 {
         for lost in [true, false] {
             let rig = Rig::new(0x1c0d);
             let dev = rig.open().unwrap();

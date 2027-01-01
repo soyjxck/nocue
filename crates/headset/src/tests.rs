@@ -524,22 +524,27 @@ fn receiver_tracks_sleep_wake_close_and_wrong_children() {
     let (f, plug) = setup(model(0x0a64));
     lock(&plug.firmware).bragi.target(1).silent = true;
     let receiver = rx(&f);
+    let connected = |on| assert_eq!(receiver.read(&limit()).unwrap(), [flag("radio.connected", "Headset connected", on)]);
+    connected(false);
     assert!(meters(&f).is_empty());
     {
         let mut sim = lock(&plug.firmware);
         sim.bragi.target(1).silent = false;
         sim.bragi.target(1).properties.insert(0x12, vec![1, 2]);
     }
-    receiver.read(&limit()).unwrap();
+    assert_eq!(
+        receiver.read(&limit()).unwrap(),
+        [flag("radio.connected", "Headset connected", false), flag("radio.mismatch", "Unexpected device 0201 (expected 0A62)", true),]
+    );
     assert!(meters(&f).is_empty());
     lock(&plug.firmware).bragi.target(1).properties.insert(0x12, vec![0x62, 0x0a]);
-    receiver.read(&limit()).unwrap();
+    connected(true);
     let dev = meter(&f);
     lock(&plug.firmware).bragi.target(1).silent = true;
-    receiver.read(&limit()).unwrap();
+    connected(false);
     assert!(lights(&f).is_empty());
     lock(&plug.firmware).bragi.target(1).silent = false;
-    receiver.read(&limit()).unwrap();
+    connected(true);
     assert!(dev.read(&limit()).unwrap_err().is_lost());
     let lamp = light(&f, &enabled());
     lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap();
@@ -548,6 +553,31 @@ fn receiver_tracks_sleep_wake_close_and_wrong_children() {
     assert_eq!(lock(&plug.firmware).bragi.target(1).mode, 1);
     assert!(lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap_err().is_lost());
     assert_eq!(plug.open_count(), 0);
+}
+
+#[test]
+fn a_replacement_on_an_active_headset_link_never_receives_the_old_lighting_jobs_handback() {
+    let (f, plug) = setup(model(0x0a64));
+    let receiver = rx(&f);
+    let lamp = light(&f, &enabled());
+    lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap();
+    assert_eq!(lock(&plug.firmware).bragi.target(1).mode, 2);
+    lock(&plug.firmware).bragi.target(1).properties.insert(0x12, vec![0x69, 0x0a]);
+    plug.clear();
+    let readings = receiver.read(&limit()).unwrap();
+    assert_eq!(readings[1], flag("radio.mismatch", "Unexpected device 0A69 (expected 0A62)", true));
+    assert!(lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap_err().is_lost());
+    lamp.close();
+    receiver.close();
+    let reports = plug.reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(&reports[0][2..4], &[2, 0x12]);
+    assert_eq!(plug.open_count(), 0);
+
+    lock(&plug.firmware).bragi.target(1).properties.insert(0x12, vec![0x62, 0x0a]);
+    let receiver = rx(&f);
+    assert_eq!(receiver.read(&limit()).unwrap(), [flag("radio.connected", "Headset connected", true)]);
+    assert_eq!(meters(&f).len(), 1);
 }
 
 #[test]

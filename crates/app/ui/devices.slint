@@ -189,6 +189,11 @@ component OptionLine inherits VerticalLayout {
                 enabled: ShellData.can-change;
                 toggled(on) => { DevicesData.turn(root.option.id, on); }
             }
+            if root.option.look == OptionLook.label: Button {
+                text: root.option.caption == "" ? "Set label…" : root.option.caption;
+                enabled: ShellData.can-change;
+                clicked => { DevicesData.edit-label(root.option.id, root.option.caption); }
+            }
             if root.option.look == OptionLook.list: Dropdown {
                 width: Density.compact ? 170px : 210px;
                 label: root.option.name;
@@ -295,7 +300,7 @@ component PowerPanel inherits Section {
             wrap: word-wrap;
         }
         Soft {
-            text: "Monitoring only. The power supply controls its own fan.";
+            text: DevicesData.supply.controls == "" ? "Monitoring only. noCUE leaves the fan and protection settings unchanged." : DevicesData.supply.controls;
             font-size: Theme.label-size;
             wrap: word-wrap;
         }
@@ -490,11 +495,18 @@ component DevicePage inherits VerticalLayout {
             is-first: i == 0;
         }
     }
+    if DevicesData.receiver: Section {
+        title: "Wireless receiver";
+        Soft {
+            text: "noCUE checks for paired devices automatically. To pair a new device, use a USB cable and iCUE. Close iCUE afterwards so noCUE can reconnect.";
+            wrap: word-wrap;
+        }
+    }
     if DevicesData.readings.length > 0: Section {
         title: "Readings";
         Rectangle {
             property <length> room: root.inner - Theme.pad - 20px;
-            property <int> columns: Tiles.columns(DevicesData.readings.length, self.room, 138px, 12px);
+            property <int> columns: Tiles.columns(DevicesData.readings.length, self.room, DevicesData.receiver ? 310px : 138px, 12px);
             property <length> tile: (self.room - 12px * (self.columns - 1)) / self.columns;
             height: Tiles.rows(DevicesData.readings.length, self.columns) * 58px;
             for reading[i] in DevicesData.readings: Rectangle {

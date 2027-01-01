@@ -88,14 +88,18 @@ impl Headset {
 
     // OpenLinkHub headsetdongle.go getDevices and {hs55,hs80max,hs80maxV2,virtuosomax,voidV2}dongle.go
     // initAvailableDevices (GPL-3.0-or-later). No receiver mode change or pairing operation.
-    fn probe(&self, limit: &Limit) -> DeviceResult<()> {
+    // Return a mismatched product ID separately from ordinary sleep or loss of range.
+    fn probe(&self, limit: &Limit) -> DeviceResult<Option<u16>> {
         let mut stream = self.turn(limit)?;
         let short = limit.at_most(Duration::from_millis(150));
+        let mut mismatch = None;
         let result = match &self.transport {
             Transport::Classic(hid) => classic::status(&**hid, self.model, &short).map(|v| v.is_some()),
-            Transport::Bragi(dev) if self.model.planes() => {
-                dev.wire().call(&short).property(Property::read_only(0x12)).map(|id| u16::from_le_bytes(id) == self.model.radio)
-            }
+            Transport::Bragi(dev) if self.model.planes() => dev.wire().call(&short).property(Property::read_only(0x12)).map(|id| {
+                let product = u16::from_le_bytes(id);
+                mismatch = (product != self.model.radio).then_some(product);
+                mismatch.is_none()
+            }),
             Transport::Bragi(dev) => dev.wire().call(&short).ping().map(|_| true),
         };
         let online = match result {
@@ -103,15 +107,25 @@ impl Headset {
             Err(e) if matches!(e.fault, Fault::Timeout | Fault::BadReply) => false,
             Err(e) => return Err(e),
         };
-        limit.check()?;
+        if mismatch.is_none() {
+            limit.check()?;
+        }
         if online != self.online() {
             self.generation.fetch_add(1, Ordering::AcqRel);
             stream.firmware = None;
-            if !online {
+            if mismatch.is_some()
+                && let Some(job) = stream.job.take()
+            {
+                // A Job normally restores onboard mode even on drop. The address now belongs to
+                // someone else, so close the old connection first and let discovery reopen it.
+                self.closed.store(true, Ordering::Release);
+                job.wire().close();
+            } else if !online {
                 let _ = self.release(&mut stream, limit);
             }
         }
-        Ok(())
+        limit.check()?;
+        Ok(mismatch)
     }
 
     fn online(&self) -> bool {
@@ -231,7 +245,7 @@ impl Handle {
 
     fn configure(&self, dev: &Headset, wanted: &Options, limit: &Limit) -> DeviceResult<()> {
         if self.role == Role::Receiver {
-            return dev.probe(limit);
+            return dev.probe(limit).map(|_| ());
         }
         if self.role == Role::Meter && dev.model.lights() {
             return Ok(());
@@ -344,8 +358,13 @@ impl MeterDevice for Handle {
     fn read(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
         let dev = self.target()?;
         if self.role == Role::Receiver {
-            dev.probe(limit)?;
-            return Ok(vec![]);
+            let mismatch = dev.probe(limit)?;
+            let mut readings = vec![flag("radio.connected", "Headset connected", dev.online())];
+            if let Some(product) = mismatch {
+                let name = format!("Unexpected device {product:04X} (expected {:04X})", dev.model.radio);
+                readings.push(flag("radio.mismatch", &name, true));
+            }
+            return Ok(readings);
         }
         let _turn = dev.turn(limit)?;
         self.check(&dev)?;

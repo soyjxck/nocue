@@ -1,0 +1,17 @@
+# noCUE headset v1 {"name":"Surround-51","bands":[0,0,0,0,0,0,0,0,0,0],"trim":0,"mix":"five"}
+# Include last under your headset playback Device selector in Equalizer APO.
+Stage: post-mix
+Channel: all
+If: (inputChannelCount == 6) and (outputChannelCount == 6)
+Preamp: -11 dB
+Copy: NCFL=1 NCFR=2
+Channel: NCFL NCFR
+Delay: 0.27 ms
+Filter: ON HS Fc 1500 Hz Gain -6 dB
+Copy: NCRL=5 NCRR=6
+Channel: NCRL NCRR
+Delay: 0.46 ms
+Filter: ON HS Fc 1500 Hz Gain -9 dB
+Copy: 1=1+0.25*NCFR+0.70*3+0.30*4+0.70*5+0.18*NCRR 2=2+0.25*NCFL+0.70*3+0.30*4+0.70*6+0.18*NCRL 3=0.0 4=0.0 5=0.0 6=0.0
+Channel: all
+EndIf:

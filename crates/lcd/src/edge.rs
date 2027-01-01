@@ -2,7 +2,7 @@
 // USB ID and report lengths from OpenLinkHub src/devices/devices.go and
 // src/devices/xeneonedge/xeneonedge.go, Init and transfer (GPL-3.0-or-later).
 // The reference writes panel settings without a confirmed readback. Never open the HID
-// connection. Windows drives the monitor and the dashboard selection is local to noCUE.
+// connection. Windows drives the monitor. The browser applies these options only while following this dashboard.
 use crate::{CORSAIR, key};
 use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, Measured, MeterDevice},
@@ -22,6 +22,7 @@ use std::{
 const PRODUCT: u16 = 0x1d0d;
 const NAME: &str = "XENEON EDGE (2560 × 720)";
 const DASHBOARD: &str = "edge.dashboard";
+const COLUMNS: &[(&str, &str)] = &[("auto", "Automatic"), ("2", "Two"), ("3", "Three"), ("6", "Six")];
 const PRESETS: &[(&str, &str)] =
     &[("none", "Off"), ("system", "System"), ("cooling", "Cooling"), ("performance", "Performance"), ("custom", "Custom")];
 
@@ -84,7 +85,7 @@ impl Family<dyn MeterDevice> for EdgeFamily {
             identity: DeviceIdentity { id: id.into(), name: NAME.into(), firmware: None, is_tested: false },
             place,
             closed: AtomicBool::new(false),
-            preset: Mutex::new(options.get(DASHBOARD).and_then(preset).unwrap_or("none")),
+            dashboard: Mutex::new(dashboard(options)),
         });
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         live.retain(|_, weak| weak.upgrade().is_some_and(|d| !d.closed.load(Ordering::Acquire)));
@@ -96,16 +97,34 @@ impl Family<dyn MeterDevice> for EdgeFamily {
     }
 }
 
-fn preset(value: &OptionValue) -> Option<&'static str> {
-    let OptionValue::Choice(id) = value else { return None };
-    PRESETS.iter().find(|(key, _)| *key == id).map(|(key, _)| *key)
+fn dashboard(saved: &Options) -> Vec<DeviceOption> {
+    let option = |id: &str, name: &str, kind: OptionKind, usual: OptionValue| DeviceOption {
+        id: id.into(),
+        name: name.into(),
+        group: "XENEON EDGE · Browser dashboard only".into(),
+        value: saved.get(id).filter(|value| kind.fits(value)).unwrap_or(&usual).clone(),
+        kind,
+        usual,
+        is_kept: false,
+        reopens: false,
+    };
+    let choices =
+        |items: &[(&str, &str)]| OptionKind::Choice(items.iter().map(|&(id, name)| Choice { id: id.into(), name: name.into() }).collect());
+    let percent = |min, max| OptionKind::Number { min, max, step: 1, unit: "%".into() };
+    vec![
+        option(DASHBOARD, "Dashboard layout", choices(PRESETS), OptionValue::Choice("none".into())),
+        option("edge.columns", "Dashboard columns", choices(COLUMNS), OptionValue::Choice("auto".into())),
+        option("edge.brightness", "Dashboard brightness", percent(10, 100), OptionValue::Number(100)),
+        option("edge.contrast", "Dashboard contrast", percent(50, 150), OptionValue::Number(100)),
+        option("edge.charts", "Show dashboard charts", OptionKind::Switch, OptionValue::Switch(true)),
+    ]
 }
 
 struct Edge {
     identity: DeviceIdentity,
     place: String,
     closed: AtomicBool,
-    preset: Mutex<&'static str>,
+    dashboard: Mutex<Vec<DeviceOption>>,
 }
 
 impl Device for Edge {
@@ -119,23 +138,15 @@ impl Device for Edge {
         self.closed.store(true, Ordering::Release);
     }
     fn options(&self) -> Vec<DeviceOption> {
-        vec![DeviceOption {
-            id: DASHBOARD.into(),
-            name: "Dashboard layout".into(),
-            group: "XENEON EDGE · 2560 × 720".into(),
-            kind: OptionKind::Choice(PRESETS.iter().map(|&(id, name)| Choice { id: id.into(), name: name.into() }).collect()),
-            value: OptionValue::Choice((*self.preset.lock().unwrap_or_else(PoisonError::into_inner)).into()),
-            usual: OptionValue::Choice("none".into()),
-            is_kept: false,
-            reopens: false,
-        }]
+        self.dashboard.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
     fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         self.read(limit)?;
-        let (DASHBOARD, Some(mode)) = (id, preset(value)) else {
-            return Err(DeviceError::not_allowed("Choose a XENEON EDGE dashboard layout."));
+        let mut options = self.dashboard.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(option) = options.iter_mut().find(|o| o.id == id && o.kind.fits(value)) else {
+            return Err(DeviceError::not_allowed("Choose a listed XENEON EDGE dashboard setting."));
         };
-        *self.preset.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+        option.value = value.clone();
         Ok(())
     }
 }

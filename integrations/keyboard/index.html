@@ -1,0 +1,141 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>noCUE · Keyboard profiles</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="profile.js"></script>
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header>
+    <div><span class="brand">noCUE</span> <span class="local">Offline editor</span></div>
+    <div class="tools">
+      <input type="file" id="file" accept=".json,application/json" hidden>
+      <button id="import">Import JSON</button>
+      <button id="save" class="primary">Save all profiles</button>
+    </div>
+  </header>
+  <main>
+    <h1>Keyboard profiles</h1>
+    <p>Changes live in this tab until you download them. This page never listens for keystrokes or connects to your keyboard.</p>
+    <noscript>Enable JavaScript to use this local editor.</noscript>
+    <div class="tools profiles">
+      <label for="profile">Profile</label>
+      <select id="profile"></select>
+      <button id="new">New</button>
+      <button id="duplicate">Duplicate</button>
+      <button id="rename">Rename</button>
+      <button id="delete">Delete</button>
+    </div>
+    <p id="status" role="status">Import a noCUE keyboard library or a PowerToys DSC profile to start from an existing map.</p>
+    <nav aria-label="Profile sections">
+      <button id="windows" aria-controls="maps" aria-pressed="true">Windows remaps</button>
+      <button id="board" aria-controls="macros" aria-pressed="false">Macros &amp; onboard profiles</button>
+    </nav>
+
+    <div id="maps">
+      <div class="columns">
+        <section>
+          <h2 id="ruleTitle">Add a remap</h2>
+          <form id="remap" autocomplete="off">
+            <datalist id="names"></datalist>
+            <label>Trigger
+              <input id="from" list="names" required maxlength="128" placeholder="CapsLock or Ctrl+Shift+S" spellcheck="false">
+            </label>
+            <label>Action
+              <select id="action">
+                <option value="key">Send a key or shortcut</option>
+                <option value="swap">Swap two keys</option>
+                <option value="text">Insert text</option>
+                <option value="disable">Disable</option>
+              </select>
+            </label>
+            <label id="keyField">Output
+              <input id="to" list="names" required maxlength="128" placeholder="Esc or Ctrl+C" spellcheck="false">
+            </label>
+            <label id="textField" hidden>Text to insert
+              <textarea id="text" rows="3" maxlength="4096" disabled required spellcheck="false"></textarea>
+              <small>Saved in plain text. Keep private information out.</small>
+            </label>
+            <div id="scope" hidden>
+              <label>Only in this app
+                <input id="app" maxlength="255" placeholder="All apps, or enter notepad.exe" spellcheck="false">
+              </label>
+              <label class="check"><input type="checkbox" id="exact"> Require an exact shortcut match</label>
+            </div>
+            <p class="hint">Use + to hold keys together. For a two-step trigger, try Ctrl+K, C. Use PgUp and PgDn here.</p>
+            <div class="tools">
+              <button id="commit" class="primary">Add remap</button>
+              <button type="button" id="cancel">Clear</button>
+            </div>
+            <span role="alert" id="ruleError"></span>
+          </form>
+        </section>
+
+        <section>
+          <div class="heading">
+            <h2>PowerToys map <span id="count"></span></h2>
+            <button id="export">Download DSC</button>
+          </div>
+          <p class="hint">Keyboard Manager must be enabled in PowerToys. Remaps affect all keyboards in this Windows session.</p>
+          <ul id="rules"></ul>
+          <details id="review">
+            <summary>Review PowerToys JSON</summary>
+            <pre id="json"></pre>
+          </details>
+          <p class="warning">Applying a DSC profile replaces every existing remap. Back up your current profile first. Only Windows remaps go into this download.</p>
+          <details>
+            <summary>How to use this map</summary>
+            <p>For a few changes, add the listed rules in PowerToys → Keyboard Manager → Open editor. For a complete replacement, follow the backup and apply steps in <a href="README.md" target="_blank" rel="noopener">the guide</a>. To stop remaps, turn off Keyboard Manager.</p>
+          </details>
+        </section>
+      </div>
+      <section class="picker">
+        <div class="heading">
+          <h2>Pick a key</h2>
+          <div class="tools">
+            <label class="check"><input type="radio" name="side" id="pickFrom" checked> Trigger</label>
+            <label class="check"><input type="radio" name="side" id="pickTo"> Output</label>
+          </div>
+        </div>
+        <p class="hint">Choose a key to fill the selected field. Mapped single keys are marked. Use the field lists for more keys, including media and F13–F24.</p>
+        <div class="scroll"><div id="keys" aria-label="US keyboard positions"></div></div>
+      </section>
+    </div>
+
+    <div class="columns" id="macros" hidden>
+      <section>
+        <h2>Macro library</h2>
+        <p class="hint">For supported extra buttons, paste a sequence into noCUE → Devices → Key assignments → Shortcut or macro. Keep noCUE running for playback.</p>
+        <form id="macro" autocomplete="off">
+          <label>Button label
+            <input id="button" required maxlength="64" placeholder="G1 or dial press" spellcheck="false">
+          </label>
+          <label>Keys and pauses
+            <textarea id="sequence" required maxlength="4096" rows="3" placeholder="Ctrl+C, 200ms, Ctrl+V" spellcheck="false"></textarea>
+          </label>
+          <p class="hint">Use + for simultaneous keys and commas for steps. Use PageUp and PageDown here. A sequence plays once.</p>
+          <div class="tools">
+            <button id="commitMacro" class="primary">Add macro</button>
+            <button id="cancelMacro" type="button">Clear</button>
+          </div>
+          <span role="alert" id="macroError"></span>
+        </form>
+        <ul id="sequences"></ul>
+      </section>
+      <section>
+        <h2>Onboard controls</h2>
+        <p>Choose your exact model for manual steps. Check the active hardware profile before recording. Saving on the keyboard can overwrite a key’s current function.</p>
+        <label>Keyboard model<select id="model"></select></label>
+        <div id="guide"></div>
+        <p class="warning">These steps require hardware mode. If noCUE or another app controls the keyboard, the controls may behave differently. Stop if the indicators do not match your manual.</p>
+        <p class="hint">The library stores your model and sequence notes. It cannot read or write device memory, select a hardware slot or guarantee the timing of manual recordings.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

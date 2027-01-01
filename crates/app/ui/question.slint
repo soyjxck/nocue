@@ -28,7 +28,7 @@ export component Question inherits Rectangle {
     background: Theme.smoke;
     forward-focus: first;
     property <length> card-width: min(QuestionData.has-entry ? 420px : 488px, root.width - 48px);
-    property <bool> has-list: QuestionData.profiles.length + QuestionData.pictures.length + QuestionData.notes.length > 0;
+    property <bool> has-list: QuestionData.can-restore-keys || QuestionData.profiles.length + QuestionData.pictures.length + QuestionData.notes.length > 0;
 
     keys := FocusScope {
         // Only listens for keys that nothing inside has used.
@@ -116,6 +116,12 @@ export component Question inherits Rectangle {
                                         title: "Pictures for the pump screen";
                                         rows: QuestionData.pictures;
                                         tick(index, on) => { QuestionData.tick-picture(index, on); }
+                                    }
+                                    if QuestionData.can-restore-keys: CheckBox {
+                                        text: "Also replace all key assignments and macros";
+                                        detail: "Only enable this for a backup you trust.";
+                                        on: QuestionData.restore-keys;
+                                        toggled(on) => { QuestionData.tick-restore-keys(on); }
                                     }
                                     if QuestionData.notes.length > 0: VerticalLayout {
                                         spacing: 4px;

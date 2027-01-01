@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Scenes: one click switches to another, and each has a page that says what is different in it and what brings it up by itself.
 
+mod settings;
+
 use nocue_core::{
     config::EffectKind,
     scene::{Cue, MAX_CUES, Scene},
+    sensor::{SensorKind, ids},
 };
 use nocue_window::{Choice, CueRow, MainWindow, Number, Page, SceneData, SceneRow};
 use slint::ComponentHandle;
 
+use super::sensors::{self, Reader};
 use crate::{
     app::{App, Core, Cx},
     logic::{
         profiles,
         scenes::{self, says},
         session::{Pace, Session, Whose},
+        units,
     },
-    rows::{Rows, choice},
+    rows::{Rows, choice, index},
     shell::{Body, Question},
 };
 
@@ -31,6 +36,8 @@ pub struct ScenesPage {
     list: (Rows<SceneRow>, Rows<Choice>),
     profiles: Rows<Choice>,
     cues: Rows<CueRow>,
+    sensors: Rows<Choice>,
+    settings: settings::SceneSettings,
 }
 
 impl ScenesPage {
@@ -147,6 +154,97 @@ impl ScenesPage {
         self.add_cue(cx, Cue::Daily { from: EVENING, until: MORNING });
     }
 
+    pub fn require_all(&mut self, cx: &mut Cx<'_>, all: bool) {
+        self.change(cx, Pace::Click, |scene| scene.require_all = all);
+    }
+
+    pub fn toggle_day(&mut self, cx: &mut Cx<'_>, place: Option<usize>, bit: i32) {
+        let Ok(bit) = u8::try_from(bit) else { return };
+        if !bit.is_power_of_two() || bit > 64 {
+            return;
+        }
+        self.change(cx, Pace::Click, |scene| {
+            let Some(cue) = place.and_then(|i| scene.cues.get_mut(i)) else { return };
+            let (from, until, days) = match *cue {
+                Cue::Daily { from, until } => (from, until, 127),
+                Cue::Weekly { from, until, days } => (from, until, days),
+                _ => return,
+            };
+            let days = days ^ bit;
+            match days {
+                0 => {}
+                127 => *cue = Cue::Daily { from, until },
+                _ => *cue = Cue::Weekly { from, until, days },
+            }
+        });
+    }
+
+    pub fn add_sensor(&mut self, cx: &mut Cx<'_>) {
+        let session = &cx.core.session;
+        let Some(scene) = self.opened(session) else { return };
+        let mut available = sensors::list(session, |_| true, "", Reader::Other);
+        let first = available.first().map(|entry| entry.id.clone());
+        let unused = available
+            .drain(..)
+            .find(|entry| !scene.cues.iter().any(|cue| matches!(cue, Cue::Sensor { id, .. } if id == entry.id.as_str())));
+        if let Some(id) = unused.map(|entry| entry.id).or(first)
+            && let Some(mut cue) = new_sensor(session, &id)
+        {
+            if scene.cues.contains(&cue)
+                && let Cue::Sensor { above, .. } = &mut cue
+            {
+                *above = !*above;
+            }
+            self.add_cue(cx, cue);
+        } else {
+            cx.shell.complain("No sensors are available right now.");
+        }
+    }
+
+    pub fn choose_sensor(&mut self, cx: &mut Cx<'_>, place: Option<usize>, id: &str) {
+        let Some(new) = new_sensor(&cx.core.session, id) else { return };
+        self.change(cx, Pace::Click, |scene| {
+            if let Some(cue @ Cue::Sensor { .. }) = place.and_then(|i| scene.cues.get_mut(i))
+                && !matches!(cue, Cue::Sensor { id: current, .. } if current == id)
+            {
+                *cue = new;
+            }
+        });
+    }
+
+    pub fn set_above(&mut self, cx: &mut Cx<'_>, place: Option<usize>, value: bool) {
+        self.change(cx, Pace::Click, |scene| {
+            if let Some(Cue::Sensor { above, .. }) = place.and_then(|i| scene.cues.get_mut(i)) {
+                *above = value;
+            }
+        });
+    }
+
+    pub fn set_threshold(&mut self, cx: &mut Cx<'_>, place: Option<usize>, value: i32, gap: bool) {
+        let session = &cx.core.session;
+        let Some(Cue::Sensor { id, .. }) = self.opened(session).and_then(|scene| scene.cues.get(place?)) else { return };
+        let fahrenheit = sensor_kind(session, id) == Some(SensorKind::Temperature) && session.fahrenheit();
+        let value = if gap && fahrenheit { f64::from(value) * 5.0 / 9.0 } else { units::to_celsius(f64::from(value), fahrenheit) };
+        let value = value.round() as i32;
+        self.change(cx, Pace::Drag, |scene| {
+            if let Some(Cue::Sensor { threshold, margin, .. }) = place.and_then(|i| scene.cues.get_mut(i)) {
+                if gap {
+                    *margin = value.clamp(0, i32::from(u16::MAX)) as u16;
+                } else {
+                    *threshold = value.clamp(-1000, 1_000_000);
+                }
+            }
+        });
+    }
+
+    pub fn set_critical(&mut self, cx: &mut Cx<'_>, place: Option<usize>, value: bool) {
+        self.change(cx, Pace::Click, |scene| {
+            if let Some(Cue::Alert { critical }) = place.and_then(|i| scene.cues.get_mut(i)) {
+                *critical = value;
+            }
+        });
+    }
+
     pub fn add_program(&mut self, cx: &mut Cx<'_>) {
         if self.opened(&cx.core.session).is_none() {
             return;
@@ -175,8 +273,14 @@ impl ScenesPage {
     /// `change` gets the beginning and the end, in minutes after midnight.
     pub fn set_time(&mut self, cx: &mut Cx<'_>, place: Option<usize>, change: impl FnOnce(&mut u16, &mut u16)) {
         self.change(cx, Pace::Drag, |scene| {
-            if let Some(Cue::Daily { from, until }) = place.and_then(|i| scene.cues.get_mut(i)) {
+            if let Some(Cue::Daily { from, until } | Cue::Weekly { from, until, .. }) = place.and_then(|i| scene.cues.get_mut(i)) {
+                // Equal endpoints have no duration. Do not let a momentary overlap
+                // while stepping the time erase a group of required conditions.
+                let previous = (*from, *until);
                 change(from, until);
+                if *from == *until {
+                    (*from, *until) = previous;
+                }
             }
         });
     }
@@ -233,7 +337,7 @@ impl ScenesPage {
         data.set_name(scene.name.as_str().into());
         let is_on = session.scenes_on().any(|on| on.id == scene.id);
         data.set_is_on(is_on);
-        data.set_when(if is_on { why(core, scene) } else { scenes::when(scene) }.into());
+        data.set_when(when(core, scene, is_on).into());
         let list = session.cooling().into_iter().flat_map(|c| profiles::all(&*core.parts.profiles, c));
         let list = std::iter::once(choice("", "As usual", "")).chain(list.map(|p| choice(p.id.as_str(), p.name.as_str(), "")));
         data.set_profiles(self.profiles.choices(list, scene.profile_id.as_deref().unwrap_or_default()));
@@ -256,8 +360,19 @@ impl ScenesPage {
         );
         let options = scene.options.values().map(|options| options.len()).sum::<usize>();
         data.set_options(if options == 0 { String::new() } else { crate::logic::names::count(options, "device setting") }.into());
+        self.settings.show(session, scene, window);
         data.set_can_add(scene.cues.len() < MAX_CUES);
-        data.set_cues(self.cues.show(scene.cues.iter().map(cue_row)));
+        data.set_require_all(scene.require_all);
+        let mut readings = sensors::list(session, |_| true, "", Reader::Other);
+        for cue in &scene.cues {
+            if let Cue::Sensor { id, .. } = cue
+                && !readings.iter().any(|entry| entry.id.as_str() == id)
+            {
+                readings.push(choice(id.as_str(), id.as_str(), "no reading"));
+            }
+        }
+        data.set_cues(self.cues.show(scene.cues.iter().map(|cue| cue_row(cue, session, &readings))));
+        data.set_sensors(self.sensors.show(readings));
 
         let at = session.scenes().iter().position(|s| s.id == scene.id).unwrap_or(0);
         let count = session.scenes().len();
@@ -282,7 +397,7 @@ pub fn show_list(core: &Core, (rows, brief): &mut (Rows<SceneRow>, Rows<Choice>)
     let row = |scene: &Scene| {
         let is_on = on.iter().any(|on| on.id == scene.id);
         let profiles = session.cooling().into_iter().flat_map(|c| profiles::all(&*core.parts.profiles, c));
-        let (what, when) = (scenes::what(scene, profiles), if is_on { why(core, scene) } else { scenes::when(scene) });
+        let (what, when) = (scenes::what(scene, profiles), when(core, scene, is_on));
         SceneRow {
             id: scene.id.as_str().into(),
             name: scene.name.as_str().into(),
@@ -295,7 +410,7 @@ pub fn show_list(core: &Core, (rows, brief): &mut (Rows<SceneRow>, Rows<Choice>)
     data.set_has_any(!session.scenes().is_empty());
     // What is on top says it.
     data.set_why(
-        on.first().map(|scene| format!("{}: {}", scene.name, why(core, scene).replacen("On", "on", 1))).unwrap_or_default().into(),
+        on.first().map(|scene| format!("{}: {}", scene.name, when(core, scene, true).replacen("On", "on", 1))).unwrap_or_default().into(),
     );
     data.set_scenes(rows.show(std::iter::once(usual).chain(session.scenes().iter().map(row))));
     let names = session.scenes().iter().map(|s| choice(s.id.as_str(), s.name.as_str(), ""));
@@ -303,18 +418,94 @@ pub fn show_list(core: &Core, (rows, brief): &mut (Rows<SceneRow>, Rows<Choice>)
     data.set_brief(brief.choices(std::iter::once(choice("", "As usual", "")).chain(names), top));
 }
 
-fn why(core: &Core, scene: &Scene) -> String {
-    let clock = (core.clock.wall)();
+fn when(core: &Core, scene: &Scene, is_on: bool) -> String {
     let is_chosen = core.session.chosen_scene().is_some_and(|chosen| chosen.id == scene.id);
+    if let [Cue::Sensor { id, above, threshold, .. }] = scene.cues.as_slice()
+        && !(is_on && is_chosen)
+    {
+        let name = core.session.names().sensor(id);
+        let value = sensor_number(&core.session, id, *threshold, false);
+        let how = if *above { "at least" } else { "at most" };
+        let start = if is_on { "On while" } else { "While" };
+        return format!("{start} {name} is {how} {} {}", value.value, value.unit).trim_end().into();
+    }
+    if !is_on {
+        return scenes::when(scene);
+    }
+    let clock = (core.clock.wall)();
     scenes::why(scene, is_chosen, u16::from(clock.hour) * 60 + u16::from(clock.minute))
 }
 
-fn cue_row(cue: &Cue) -> CueRow {
+fn sensor_kind(session: &Session, id: &str) -> Option<SensorKind> {
+    session.hardware()?.sensors.iter().find(|s| s.id == id).map(|s| s.kind)
+}
+
+fn new_sensor(session: &Session, id: &str) -> Option<Cue> {
+    let (above, threshold, margin) = match sensor_kind(session, id)? {
+        SensorKind::Temperature => (true, if id == ids::COOLANT || id.ends_with("/coolant") { 40 } else { 70 }, 2),
+        SensorKind::Load => (true, 80, 5),
+        SensorKind::Speed => (false, 500, 100),
+        SensorKind::Power => (true, 150, 10),
+        SensorKind::Clock => (true, 2000, 100),
+        SensorKind::Voltage => (true, 12, 0),
+        SensorKind::Current => (true, 10, 1),
+        SensorKind::Battery => (false, 20, 2),
+        SensorKind::Switch => (true, 1, 0),
+    };
+    Some(Cue::Sensor { id: id.into(), above, threshold, margin })
+}
+
+fn sensor_number(session: &Session, id: &str, value: i32, gap: bool) -> Number {
+    let kind = sensor_kind(session, id);
+    let fahrenheit = kind == Some(SensorKind::Temperature) && session.fahrenheit();
+    let (unit, least, most, step) = match kind {
+        Some(SensorKind::Temperature) => (units::symbol(session.fahrenheit()), -100, 200, 1),
+        Some(SensorKind::Load | SensorKind::Battery) => ("%", 0, 100, 1),
+        Some(SensorKind::Speed) => ("RPM", 0, 65_535, 50),
+        Some(SensorKind::Power) => ("W", 0, 10_000, 1),
+        Some(SensorKind::Clock) => ("MHz", 0, 100_000, 50),
+        Some(SensorKind::Voltage) => ("V", -100, 1000, 1),
+        Some(SensorKind::Current) => ("A", -100, 1000, 1),
+        Some(SensorKind::Switch) => ("", 0, 1, 1),
+        None => ("", -1000, 1_000_000, 1),
+    };
+    let shown = |value: i32| {
+        if !fahrenheit {
+            value
+        } else if gap {
+            (f64::from(value) * 9.0 / 5.0).round() as i32
+        } else {
+            units::from_celsius(f64::from(value), true).round() as i32
+        }
+    };
+    let least = if gap { 0 } else { shown(least).min(shown(value)) };
+    let most = shown(if gap { most.min(i32::from(u16::MAX)) } else { most }).max(shown(value));
+    Number { value: shown(value), least, most, step, unit: unit.into(), ..Default::default() }
+}
+
+fn cue_row(cue: &Cue, session: &Session, readings: &[Choice]) -> CueRow {
     let time = |value: u16| Number { value: value.into(), least: 0, most: 24 * 60 - 1, step: 15, unit: "".into(), is_clock: true };
     match cue {
-        Cue::Daily { from, until } => {
-            CueRow { text: "Every day".into(), is_daily: true, from: time(*from), until: time(*until), ..Default::default() }
+        Cue::Daily { from, until } | Cue::Weekly { from, until, .. } => {
+            let days = if let Cue::Weekly { days, .. } = cue { i32::from(*days) } else { 127 };
+            CueRow {
+                text: if days == 127 { "Every day" } else { "Selected days" }.into(),
+                is_daily: true,
+                days,
+                from: time(*from),
+                until: time(*until),
+                ..Default::default()
+            }
         }
+        Cue::Alert { critical } => CueRow { text: "Alert".into(), is_alert: true, critical: *critical, ..Default::default() },
+        Cue::Sensor { id, above, threshold, margin } => CueRow {
+            is_sensor: true,
+            sensor: index(readings.iter().position(|entry| entry.id.as_str() == id)),
+            above: *above,
+            threshold: sensor_number(session, id, *threshold, false),
+            margin: sensor_number(session, id, i32::from(*margin), true),
+            ..Default::default()
+        },
         Cue::Front(program) | Cue::Running(program) => {
             CueRow { text: program.as_str().into(), is_program: true, is_front: matches!(cue, Cue::Front(_)), ..Default::default() }
         }

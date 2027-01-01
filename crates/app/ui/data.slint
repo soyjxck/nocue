@@ -94,6 +94,9 @@ export global QuestionData {
     in property <[TickRow]> profiles;
     in property <[TickRow]> pictures;
     in property <[string]> notes;
+    in property <bool> can-restore-keys;
+    in property <bool> restore-keys;
+    callback tick-restore-keys(on: bool);
     callback entry-edited(text: string);
     callback tick-profile(index: int, on: bool);
     callback tick-picture(index: int, on: bool);
@@ -259,7 +262,17 @@ export struct SpeedGroup {
     parts: [TurningPart],
 }
 
+/// Two ends of a fan's observed response and an estimate at the chosen setting.
+export struct FanResponse {
+    name: string,
+    measured: string,
+    estimate: string,
+}
+
 export global CoolingData {
+    in property <[FanResponse]> fan-responses;
+    in property <string> calibration-note;
+    callback reset-calibration();
     in property <Choices> profiles;
     in property <string> name;
     in property <bool> is-built-in;
@@ -585,6 +598,7 @@ export struct Reading {
 }
 
 export struct PowerSummary {
+    controls: string,
     linked: string,
     output: string,
     rating: string,
@@ -607,7 +621,7 @@ export struct PartRow {
     can-flash: bool,
 }
 
-export enum OptionLook { toggle, list, number, shade }
+export enum OptionLook { toggle, list, number, shade, label }
 
 /// Something that the driver of a device says can be set.
 export struct OptionRow {
@@ -617,6 +631,7 @@ export struct OptionRow {
     name: string,
     note: string,
     look: OptionLook,
+    caption: string,
     on: bool,
     choices: Choices,
     number: Number,
@@ -666,6 +681,7 @@ export global DevicesData {
     in property <bool> has-lights;
     in property <bool> has-screen;
     in property <[Reading]> readings;
+    in property <bool> receiver;
     in property <PowerSummary> supply;
     in property <[RailReading]> rails;
     in property <string> case-help;
@@ -697,6 +713,7 @@ export global DevicesData {
     callback open-screen();
     callback turn(option: string, on: bool);
     callback choose(option: string, id: string);
+    callback edit-label(option: string, value: string);
     /// `held`: the mouse is still on the slider.
     callback set-number(option: string, value: int, held: bool);
     callback let-go();
@@ -778,6 +795,14 @@ export struct CueRow {
     text: string,
     /// Every day between these two.
     is-daily: bool,
+    days: int,
+    is-sensor: bool,
+    sensor: int,
+    above: bool,
+    threshold: Number,
+    margin: Number,
+    is-alert: bool,
+    critical: bool,
     from: Number,
     until: Number,
     /// A program, that has to be in front or only has to run.
@@ -810,7 +835,11 @@ export global SceneData {
     in property <string> screen;
     /// How many settings of devices it changes, in words. Empty for none.
     in property <string> options;
+    in property <Choices> available-options;
+    in property <[OptionRow]> settings;
     in property <[CueRow]> cues;
+    in property <[Choice]> sensors;
+    in property <bool> require-all;
     in property <bool> can-add;
     /// Which others lie below it and above it, in words. Empty when it is the only one.
     in property <string> order;
@@ -833,10 +862,23 @@ export global SceneData {
     /// The same as usual again.
     callback leave(page: Page);
     callback forget-options();
+    callback add-option(id: string);
+    callback option-switch(id: string, on: bool);
+    callback option-number(id: string, value: int);
+    callback option-choice(id: string, value: string);
+    callback remove-option(id: string);
     callback add-time();
     callback add-program();
     callback add-locked();
     callback add-dark();
+    callback add-sensor();
+    callback add-alert();
+    callback require-matches(all: bool);
+    callback toggle-day(index: int, bit: int);
+    callback choose-sensor(index: int, id: string);
+    callback set-above(index: int, above: bool);
+    callback set-threshold(index: int, value: int, margin: bool);
+    callback set-critical(index: int, critical: bool);
     callback remove-cue(index: int);
     callback set-from(index: int, minutes: int);
     callback set-until(index: int, minutes: int);
@@ -896,6 +938,11 @@ export global SensorsData {
 // Settings
 
 export global SettingsData {
+    in property <bool> can-backup;
+    in property <string> backup-notice;
+    in property <string> backup-status;
+    callback save-backup();
+    callback restore-backup();
     in property <string> install-block;
     in property <bool> can-update;
     in property <bool> has-update;
@@ -915,6 +962,7 @@ export global SettingsData {
     in property <string> record-status;
     callback set-recording(on: bool);
     callback set-web-enabled(on: bool);
+    callback open-integrations();
     callback set-rgb-enabled(on: bool);
     in property <Choices> units;
     in property <bool> starts-with-windows;

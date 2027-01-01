@@ -44,6 +44,26 @@ function table(id, rows) {
     return el;
   }));
 }
+// The EDGE is a Windows monitor. Only the readings grid follows its appearance settings.
+// Keep warnings, controls and the layout picker legible at every brightness.
+function applyEdge(edge) {
+  const grid = byId("grid");
+  grid.style.filter = edge ? "contrast(" + (edge.contrast ?? 100) + "%) brightness(" + (edge.brightness ?? 100) + "%)" : "";
+  const requested = Number(edge?.columns);
+  const columns = [2,3,6].includes(requested) && window.innerWidth >= requested * 180 ? requested : 0;
+  grid.style.gridTemplateColumns = columns ? "repeat(" + columns + ",minmax(0,1fr))" : "";
+  // The wide-screen stylesheet normally gives each tile a full row's height.
+  const rows = columns ? tiles.length / columns : 1;
+  const compact = rows > 1;
+  for (const {el} of tiles) {
+    el.style.minHeight = compact ? "max(140px,calc((100dvh - 140px - 6 * var(--gap)) / " + rows + "))" : "";
+    el.style.padding = compact ? "clamp(8px,1.5vh,18px)" : "";
+    el.querySelector("strong").style.fontSize = compact ? "clamp(2rem,min(14cqw," + (18 / rows) + "vh),5rem)" : "";
+    const chart = el.querySelector("svg");
+    chart.style.height = compact ? "max(24px," + (12 / rows) + "vh)" : "";
+    chart.style.display = edge?.charts === false ? "none" : "";
+  }
+}
 function draw(sample = false) {
   byId("clock").textContent = new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
   byId("units").textContent = fahrenheit ? "°F" : "°C";
@@ -56,6 +76,7 @@ function draw(sample = false) {
     [notice,...data.alerts.map(a=>a.message)].filter(Boolean).join(" · ");
   alert.hidden = !alert.textContent;
   const layout = view.value === "auto" ? (data?.preset || "system") : view.value;
+  applyEdge(view.value === "auto" && data?.preset ? data.edge : null);
   const custom = layout === "custom";
   const sensors = [...(data?.sensors || [])];
   for (const [i,c] of (data?.channels || []).filter(c=>c.kind==="fan").entries()) {

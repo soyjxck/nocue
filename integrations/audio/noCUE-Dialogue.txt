@@ -1,0 +1,6 @@
+# noCUE headset v1 {"name":"Dialogue","bands":[-4,-3,-2,-1,0,2,3,2,0,-1],"trim":0,"mix":"off"}
+# Include last under your headset playback Device selector in Equalizer APO.
+Stage: post-mix
+Channel: all
+Preamp: -3 dB
+GraphicEQ: 32 -4; 64 -3; 125 -2; 250 -1; 500 0; 1000 2; 2000 3; 4000 2; 8000 0; 16000 -1

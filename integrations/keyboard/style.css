@@ -1,0 +1,90 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+:root {
+  color-scheme: dark;
+  --bg: #10141b;
+  --well: #1a212c;
+  --border: #374456;
+  --muted: #b2c1d2;
+  --mint: #7ce6cc;
+  --amber: #f9ca81;
+  background: var(--bg);
+  color: #f4f7fa;
+  font: 16px/1.45 "Segoe UI Variable", "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { max-width: 1240px; margin: auto; padding: 0 clamp(14px, 3vw, 40px) 36px }
+header, .tools, .heading, nav, .check, ul li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+header, .heading { justify-content: space-between }
+header { border-bottom: 1px solid var(--border); padding-block: 22px }
+.brand { font-size: 1.5rem; font-weight: 680; letter-spacing: -.05em }
+.local { color: var(--mint); margin-left: 10px; font-size: .9rem }
+h1, h2, p { margin: 0; overflow-wrap: anywhere }
+h1 { margin: 26px 0 3px; line-height: 1.1; letter-spacing: -.04em; font-weight: 600; font-size: clamp(1.8rem, 4vw, 2.5rem) }
+h2 { font-size: 1.25rem; font-weight: 600; letter-spacing: -.02em }
+p, small, li { color: var(--muted) }
+.hint, .warning, #status, small, [role=alert] { font-size: .9rem }
+#status, #count, a, summary { color: var(--mint) }
+#status { margin-block: 12px; min-height: 1.45em }
+.warning, #status.warning, [role=alert] { color: var(--amber); overflow-wrap: anywhere }
+button, select, input, textarea {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  padding: .6em .75em;
+  max-width: 100%;
+  min-width: 0;
+}
+input, textarea { width: 100% }
+textarea { resize: vertical }
+button, select, summary, .check { cursor: pointer }
+button, select { background: #232c39; padding: .52em .85em }
+button { font-weight: 550; font-size: .92rem }
+button:hover:enabled, select:hover { background: #304351; border-color: var(--mint) }
+button.primary { color: var(--bg); background: var(--mint); border-color: transparent }
+button.primary:hover:enabled { background: #abf5df }
+button:disabled { opacity: .55; cursor: default }
+:focus-visible { outline: 3px solid var(--mint); outline-offset: 3px }
+nav { gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 18px }
+nav button { border: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); padding: .85em .95em }
+nav [aria-pressed=true] { color: var(--mint); box-shadow: inset 0 -3px var(--mint); background: #1d3034 }
+.profiles { margin-top: 20px }
+.profiles select { min-width: min(11em, 100%); max-width: min(100%, 26em); text-overflow: ellipsis }
+.columns { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); gap: 16px; align-items: start }
+#macros { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+section { background: var(--well); border-radius: 18px; padding: clamp(16px, 2vw, 26px); min-width: 0 }
+section > * + *, form > * + *, #scope > * + * { margin-top: 14px }
+form [role=alert]:not(:empty) { display: block }
+label { display: grid; gap: 6px; font-weight: 500; font-size: .94rem }
+.check { color: var(--muted); gap: 6px; flex-wrap: nowrap }
+.check input { width: 17px; height: 17px; margin: 0; accent-color: var(--mint); flex: none }
+ul { list-style: none; padding: 0; max-height: 22rem; overflow: auto; margin-bottom: 0 }
+ul li { padding: 12px 4px; border-bottom: 1px solid var(--border); gap: 6px }
+ul li:first-child { border-top: 1px solid var(--border) }
+ul li > div { flex: 1 1 11em; overflow-wrap: anywhere; min-width: 0; color: #e6edf4 }
+ul strong { color: var(--mint); font-weight: 600 }
+ul button { font-size: .84rem }
+ul small, code { display: block; color: var(--muted); margin-top: 4px }
+ol { padding-left: 1.35em }
+ol li { margin-bottom: .65em }
+summary { font-weight: 500 }
+details[open] > summary { margin-bottom: 8px }
+pre { background: var(--bg); max-height: 18rem; padding: 16px; overflow: auto; border-radius: 12px; font-size: .875rem }
+.picker { margin-top: 16px }
+.scroll { overflow-x: auto }
+#keys { display: grid; grid-template-columns: 15fr 3.3fr 4fr; min-width: 970px; gap: 14px; padding: 5px }
+#keys > div { display: grid; gap: 5px }
+#keys > div > div { display: flex; gap: 4px; height: 40px; justify-content: center }
+#keys button { flex: 1 0 0; padding: 0; font-size: .78rem; border-radius: 7px; box-shadow: inset 0 -3px #111923 }
+#keys button[title=Space] { flex-grow: 5 }
+#keys button:is([title=CapsLock], [title=Enter], [title=Backspace], [title=LShift], [title=RShift]) { flex-grow: 2 }
+#keys button[title=Up] { flex: 0 0 31% }
+#keys .mapped { background: #20403c; color: var(--mint); border-color: var(--mint); text-decoration: underline }
+@media (max-width: 800px) {
+  .columns, #macros { grid-template-columns: minmax(0, 1fr) }
+  .tools { gap: 7px }
+  nav button { flex-grow: 1; width: 0; min-width: 8em; padding: .7em .45em; align-self: stretch }
+  button { padding: .6em .7em }
+}

@@ -58,9 +58,9 @@ pub(crate) fn clock() -> WallClock {
 }
 
 pub(crate) fn moment() -> Moment {
-    let WallClock { hour, minute, second, .. } = clock();
+    let WallClock { hour, minute, second, weekday, .. } = clock();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
-    Moment { now, second: (u32::from(hour) * 60 + u32::from(minute)) * 60 + u32::from(second) }
+    Moment { now, second: (u32::from(hour) * 60 + u32::from(minute)) * 60 + u32::from(second), weekday }
 }
 
 /// Up to the first zero.

@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use nocue_core::{
     device::{Family, Fault, Measured},
-    option::Options,
+    option::{OptionValue, Options},
     sensor::SensorKind,
 };
 
@@ -28,7 +28,11 @@ fn captured_rmi_sample_and_page_order() {
     for (id, value) in [
         ("temperature.vrm", 33.5),
         ("temperature.case", 26.5),
+        ("temperature.max", 33.5),
         ("fan.rpm", 968.0),
+        ("fan.manual", 1.0),
+        ("fan.duty", 27.0),
+        ("ocp.multi", 1.0),
         ("voltage.in", 230.0),
         ("power.out", 140.0),
         ("power.rated", 1000.0),
@@ -58,6 +62,7 @@ fn captured_rmi_sample_and_page_order() {
             expected.push([2, 0, 0]);
         }
     }
+    expected.extend([[3, 0xf0, 0], [3, 0x3b, 0], [3, 0xf0, 0], [3, 0xd8, 0]]);
     assert_eq!(&*rig.shared.sent.lock().unwrap(), &expected);
     assert_eq!(rig.shared.page.load(Ordering::Acquire), 0);
     drop(dev);
@@ -77,6 +82,10 @@ fn all_fifteen_hid_models_and_only_their_own_curves() {
         assert_eq!(dev.identity().name, found[0].name);
         assert!(!dev.identity().is_tested);
         let values = dev.read(&limit()).unwrap();
+        assert!(values.iter().any(|m| m.id == "temperature.max" && m.kind == SensorKind::Temperature && m.value == 33.5));
+        assert!(values.iter().any(|m| m.id == "fan.manual" && m.kind == SensorKind::Switch && m.value == 1.0));
+        assert!(values.iter().any(|m| m.id == "fan.duty" && m.kind == SensorKind::Load && m.value == 27.0));
+        assert!(values.iter().any(|m| m.id == "ocp.multi" && m.kind == SensorKind::Switch && m.value == 1.0));
         assert_eq!(find(&values, "power.out"), Some(140.0));
         assert_eq!(find(&values, "power.rated"), Some(model.watts));
         assert_eq!(find(&values, "load"), Some(14_000.0 / model.watts));
@@ -84,6 +93,121 @@ fn all_fifteen_hid_models_and_only_their_own_curves() {
         for id in ["power.in.estimated", "efficiency.estimated"] {
             assert_eq!(find(&values, id).is_some(), expected);
         }
+    }
+}
+
+#[test]
+fn only_known_ocp_modes_are_shown_and_a_silent_supply_keeps_the_fan_sample() {
+    let rig = Rig::new(0x1c0d);
+    let dev = rig.open().unwrap();
+    for (data, expected) in [
+        (Some([0xd8, 2]), Some(1.0)),
+        (Some([0xd8, 1]), Some(0.0)),
+        (Some([0xd8, 0]), None),
+        (Some([0xd8, 3]), None),
+        (Some([0, 0]), None),
+        (None, None),
+    ] {
+        rig.shared.intercept(move |_, cmd, reply| {
+            if cmd == [3, 0xd8, 0] {
+                match data {
+                    Some(bytes) => reply[2..4].copy_from_slice(&bytes),
+                    None => reply.clear(),
+                }
+            }
+        });
+        let values = dev.read(&limit()).unwrap();
+        assert_eq!(find(&values, "ocp.multi"), expected);
+        assert_eq!(find(&values, "fan.duty"), Some(27.0));
+        assert_eq!(find(&values, "temperature.max"), Some(33.5));
+    }
+}
+
+#[test]
+fn auto_and_unknown_modes_never_use_a_stored_manual_setting() {
+    let rig = Rig::new(0x1c0d);
+    let dev = rig.open().unwrap();
+    assert_eq!(find(&dev.read(&limit()).unwrap(), "fan.duty"), Some(27.0));
+    for (raw, expected) in [(Some(0_u16), Some(0.0)), (Some(2), None), (Some(0xf801), None), (None, None)] {
+        rig.shared.intercept(move |_, cmd, reply| match cmd {
+            [3, 0x90, 0] => reply[3..5].fill(0),
+            [3, 0xf0, 0] => match raw {
+                Some(word) => reply[3..5].copy_from_slice(&word.to_le_bytes()),
+                None => reply[2] = 0,
+            },
+            [3, 0x3b, 0] => panic!("read fixed duty outside manual control"),
+            _ => {}
+        });
+        let values = dev.read(&limit()).unwrap();
+        assert_eq!(find(&values, "fan.manual"), expected);
+        assert_eq!(find(&values, "fan.duty"), None);
+        assert_eq!(find(&values, "fan.rpm"), Some(0.0));
+    }
+}
+
+#[test]
+fn manual_request_is_independent_of_measured_speed_and_never_clamped() {
+    let rig = Rig::new(0x1c05);
+    let dev = rig.open().unwrap();
+    for (raw, expected) in [
+        (Some(0_u16), Some(0.0)),
+        (Some(0xf850), Some(40.0)),
+        (Some(100), Some(100.0)),
+        (Some(101), None),
+        (Some(0xffff), None),
+        (None, None),
+    ] {
+        rig.shared.intercept(move |_, cmd, reply| match cmd {
+            [3, 0x90, 0] => reply[2] = 0,
+            [3, 0x3b, 0] => match raw {
+                Some(word) => reply[3..5].copy_from_slice(&word.to_le_bytes()),
+                None => reply[2] = 0,
+            },
+            _ => {}
+        });
+        let values = dev.read(&limit()).unwrap();
+        assert_eq!(find(&values, "fan.manual"), Some(1.0));
+        assert_eq!(find(&values, "fan.duty"), expected);
+        assert_eq!(find(&values, "fan.rpm"), None);
+    }
+}
+
+#[test]
+fn case_fan_input_requires_both_temperatures_from_the_same_sample_and_never_sets_a_duty() {
+    let rig = Rig::new(0x1c0d);
+    let options = Options::from([("fan".into(), OptionValue::Number(10))]);
+    let dev = rig.family.open("psu-hid:abc", &options, &limit()).unwrap().unwrap();
+    assert!(dev.options().is_empty());
+    let error = dev.set_option("fan", &OptionValue::Number(100), &limit()).unwrap_err();
+    assert_eq!(error.fault, Fault::NotAllowed);
+    assert_eq!(rig.shared.sent.lock().unwrap().len(), 1);
+
+    for (vrm, case, expected) in [
+        (Some(40_u16), Some(60_u16), Some(60.0)),
+        (None, Some(30), None),
+        (Some(40), None, None),
+        (Some(0), Some(30), None),
+        (Some(40), Some(126), None),
+        (Some(151), Some(30), None),
+        (None, None, None),
+        (Some(150), Some(125), Some(150.0)),
+        (Some(45), Some(45), Some(45.0)),
+    ] {
+        rig.shared.intercept(move |_, command, reply| {
+            let value = match command {
+                [3, 0x8d, 0] => vrm,
+                [3, 0x8e, 0] => case,
+                [3, 0x90, 0] => Some(0),
+                _ => return,
+            };
+            match value {
+                Some(value) => reply[3..5].copy_from_slice(&value.to_le_bytes()),
+                None => reply[2] = 0,
+            }
+        });
+        let sample = dev.read(&limit()).unwrap();
+        assert_eq!(find(&sample, "temperature.max"), expected);
+        assert_eq!(find(&sample, "fan.rpm"), Some(0.0));
     }
 }
 

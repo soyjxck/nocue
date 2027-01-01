@@ -1,6 +1,8 @@
 # Local connections
 
-These features are available in the 0.2.2 preview. Neither listener runs at startup. Enable them separately under **Settings → Local connections** in the Windows app. Keep the app in the tray while you use them. Quitting turns both off. The demo never opens a listening port.
+Version 0.2.2 introduced the dashboard, HTTP API, metrics and OpenRGB. The 0.3.0 preview adds the lighting studio, [command line and MCP](CONTROL.md), and an [offline guide](../integrations/index.html). Use **Settings → Local connections → Open guide** in the installed app.
+
+Enable the dashboard and OpenRGB separately under **Settings → Local connections**. Keep the app in the tray while you use them. Quitting turns both off. Neither listener runs at startup or in the demo. The CLI and MCP use the service directly with both listeners off.
 
 Both listeners bind to the IPv4 loopback address. They have **no password**. Other programs and other signed-in users on this PC can use them while they are on. Only enable them on a PC you trust. Keep them off public networks and do not forward the ports. Hardware access stays with the service.
 
@@ -12,6 +14,13 @@ Both listeners bind to the IPv4 loopback address. They have **no password**. Oth
 4. **Controls and readings** shows pumps, fans, devices, all sensors, the base cooling profile and lighting settings. Choose a scene at the top. An active scene can override the base profile or lighting. A zone with its own effect keeps that effect.
 
 The page includes an app manifest for browsers that offer installation. All assets are local. The dashboard needs the Windows app running and a live service connection. After five seconds without a fresh report the API stops serving old readings. A missing value displays as a dash. A stopped fan can legitimately report zero.
+
+## Lighting studio
+
+1. Enable **Dashboard and API** and open the [lighting studio](http://127.0.0.1:6744/studio). Drag the numbered zones over the canvas, then choose a strip, grid or ring. Match the LED order, position, size and rotation to your setup.
+2. Combine up to eight layers. The top layer appears in front. Adjust opacity and blending. The browser remembers the layout and layers locally.
+3. For ambient or audio effects, select **Choose source**. Grant access only to the tab, window or display you want to sample. Audio availability depends on the browser and source. Analysis happens locally. Only the resulting LED colours go to noCUE.
+4. Choose **Start live lighting**. Global brightness and the lighting switch still apply. Use one live lighting source at a time. Stopping the stream lets the service resume saved effects after about three seconds. End sharing in the browser when finished.
 
 ## HTTP and metrics
 
@@ -29,8 +38,12 @@ Use HTTP/1.1 with host `127.0.0.1:6744`. Requests are bounded and each response 
 | `GET /metrics` | Prometheus text exposition of cooling status, alerts, device counts, up to 128 channels and 512 sensor slots. Slots may change after a reconnect. |
 | `POST /api/scene` | Choose a saved scene by ID or send `{"id":null}` to clear the manual selection |
 | `POST /api/control` | Set exactly one of `profile`, `lights`, `brightness` or `effect` |
+| `GET /api/studio` | Eligible zone IDs, display names, LED counts, lights and brightness in 0.3.0 |
+| `POST /api/studio` | Send temporary colours to one or more complete zones in 0.3.0 |
 
-For a change, send JSON with `Content-Length` of 1 to 512 bytes, `Content-Type: application/json`, `Origin: http://127.0.0.1:6744` and `X-noCUE: control` or `X-noCUE: scene` matching the endpoint. The headers prevent accidental browser writes. They do not authenticate a local program. Use a listed profile or effect ID, a Boolean for lights and an integer from 0 to 100 for brightness. Selecting a different effect loads its usual colours and speed. No route accepts device reports, keystrokes, files or arbitrary fan duties.
+For a scene or control change, send JSON with `Content-Length` of 1 to 512 bytes, `Content-Type: application/json`, `Origin: http://127.0.0.1:6744` and `X-noCUE: control` or `X-noCUE: scene` matching the endpoint. The headers prevent accidental browser writes. They do not authenticate a local program. Use a listed profile or effect ID, a Boolean for lights and an integer from 0 to 100 for brightness. Selecting a different effect loads its usual colours and speed. No route accepts device reports, keystrokes, files or arbitrary fan duties.
+
+Studio uses the same origin, type and length headers with `X-noCUE: studio` and a 128 KiB limit. For a two-LED zone the body looks like `{"zones":[{"id":"<zone ID>","rgb":"ff00000000ff"}]}`. Use the exact ID from the latest layout and six hex digits per LED without a prefix. A frame can contain 1–64 unique zones, up to 4,096 LEDs per zone and 16,384 in total. noCUE validates the whole frame before submitting zones individually. A service error can interrupt delivery. Refresh the layout after reconnecting.
 
 ```powershell
 $base = 'http://127.0.0.1:6744'
@@ -51,4 +64,19 @@ Enable **OpenRGB** and connect one OpenRGB SDK client to `127.0.0.1:6743`. If a 
 
 The bridge caps a controller at 4,096 LEDs and a connection at 256 zones. The saved brightness and global lights switch still apply. Live colours stay in memory. The service returns to the saved effect within about three seconds of the last update or keepalive, including after an unexpected exit. Identify flashes still take priority.
 
-Protocol tests use simulated devices and in-memory traffic. A physical EDGE, a live OpenRGB client and browser installation remain unverified.
+## Companion tools
+
+| Guide | What you need |
+| --- | --- |
+| [Home Assistant](../integrations/home-assistant/README.md) | Custom integration, read-only by default. Its runtime needs a route to the Windows loopback API. |
+| [Stream Deck](../integrations/stream-deck/README.md) | Windows Stream Deck 7.1 or newer, manual plugin setup and the dashboard API |
+| [Hue, Nanoleaf and Govee](../integrations/smart-lights/README.md) | Python bridge and configured lights on your network. Protect your local bridge settings and pairing keys. |
+| [Fan Control](../integrations/fan-control/README.md) | Edit supplemental case fan curves offline. Fan Control maps the plugin’s temperature and duty requests to motherboard outputs. |
+| [Game SDK](../integrations/game-sdk/README.md) | C++17 game source and the OpenRGB listener. Existing games require changes and a rebuild. |
+| [Keyboard editor](../integrations/keyboard/README.md) | Local browser editor for shortcut profiles and timed sequences. PowerToys handles supported typing-key remaps. |
+| [Headset audio](../integrations/audio/README.md) | Compare five pairs of settings with a local file and fine-tune ten EQ bands in the browser. Equalizer APO applies the exported EQ and headphone mix across Windows. |
+| [NEXUS and EDGE](../integrations/displays/README.md) | Supported USB device, or the dashboard for the EDGE layout |
+| [Profile migration](../integrations/migration/README.md) | Python, a trusted noCUE backup and an exported XML software profile |
+| [Firmware and recovery](../integrations/firmware/README.md) | Python and the device PID. Offline checks never open or flash devices. |
+
+Protocol tests use simulated devices and in-memory traffic. Physical displays, live companion apps and browser capture on a real setup remain unverified.

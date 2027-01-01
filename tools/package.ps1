@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 param(
     [string]$Compiler = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-    [switch]$SignUpdate
+    [switch]$SignUpdate,
+    [switch]$Development
 )
 $ErrorActionPreference = 'Stop'
+if ($Development -and $SignUpdate) { throw 'Development packages cannot be signed as updates.' }
 $root = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path -LiteralPath $Compiler -PathType Leaf)) { throw 'Install Inno Setup 6 or specify -Compiler.' }
 Push-Location -LiteralPath $root
@@ -18,6 +20,7 @@ try {
     $triple = 'x86_64-pc-windows-msvc'
     $stage = Join-Path $workspace.target_directory "$triple\release"
     $out = Join-Path $root 'artifacts\package'
+    if ($Development) { $out = Join-Path $out 'development' }
     [void][IO.Directory]::CreateDirectory($out)
     # Programs remember where their source was, for messages about a crash. That is nobody's business: it names whoever built them.
     $options = Join-Path $out 'cargo.toml'
@@ -25,20 +28,20 @@ try {
     [IO.File]::WriteAllText($options, "[target.$triple]`nrustflags = [$flags]`n")
     # One after the other. Built together, they would share the features of their libraries, and the service would get the unsafe code that
     # the window toolkit asks the JPEG decoder for.
-    foreach ($program in 'nocue-service', 'nocue-app') {
+    foreach ($program in 'nocue-service', 'nocue-app', 'nocuectl') {
         & cargo build --release --locked --config $options --target $triple -p $program
         if ($LASTEXITCODE) { throw "Building $program failed." }
     }
-    foreach ($file in 'nocue-service.exe', 'noCUE.exe') {
+    foreach ($file in 'nocue-service.exe', 'noCUE.exe', 'nocuectl.exe') {
         $content = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$stage\$file"))
         if ($content -match "[\\/]$([regex]::Escape($env:USERNAME))[\\/]") { throw "$file contains the name of the user who built it." }
     }
     # Many licences ask for their text to come with the program.
     & "$PSScriptRoot\licenses.ps1" -Out (Join-Path $out 'licenses.txt')
-    & $Compiler "/DStage=$stage" "/DProductVersion=$version" "/O$out" (Join-Path $root 'installer\noCUE.iss')
+    & $Compiler "/DStage=$stage" "/DProductVersion=$version" "/DLicenses=$out\licenses.txt" "/O$out" (Join-Path $root 'installer\noCUE.iss')
     if ($LASTEXITCODE) { throw 'Inno Setup compilation failed.' }
     # The source archive comes from this tree, including new files used by the build.
-    & "$PSScriptRoot\source.ps1"
+    & "$PSScriptRoot\source.ps1" -Development:$Development
     $installer = "noCUE-$version-x64.exe"
     $assets = @($installer, "noCUE-$version-source.zip")
     if ($SignUpdate) {

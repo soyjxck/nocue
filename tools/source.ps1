@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Package the sources on disk, including new files that Cargo uses before they are committed.
+param([switch]$Development)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,10 +17,10 @@ function Get-SourceNames([string]$folder) {
     Assert-RegularPath $dir
     foreach ($item in Get-ChildItem -LiteralPath $dir.FullName -Force) {
         Assert-RegularPath $item
-        if ($item.Name -notmatch '^[a-z0-9_][a-z0-9_.-]*$') { continue }
+        if ($item.Name -ne '.gitignore' -and $item.Name -notmatch '^[a-z0-9_][a-z0-9_@.-]*$') { continue }
         $name = "$folder/$($item.Name)"
         if ($item.PSIsContainer) {
-            if ($item.Name -notin 'target', 'artifacts', 'node_modules') { Get-SourceNames $name }
+            if ($item.Name -notin 'target', 'artifacts', 'node_modules', '__pycache__', 'obj') { Get-SourceNames $name }
         } else {
             $name
         }
@@ -32,9 +33,23 @@ $required = @(
     'LICENSE', 'README.md', 'THIRD-PARTY.md', 'installer/noCUE.iss', 'installer/licenses/taffy.txt',
     'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1', 'tools/usb-report.py',
     'tools/sign-update.ps1', 'tools/verify-update.ps1', 'crates/app/assets/update-key.bin',
-    'tools/firmware_report.py', 'tools/test_firmware_report.py',
+    'tools/firmware_report.py', 'tools/test_firmware_report.py', 'tools/test_control.py', 'tools/test_companions.py',
     'crates/app/app.manifest', 'crates/app/assets/noCUE.ico', 'crates/app/ui/app.slint',
     'crates/app/src/integrations/index.html', 'crates/app/src/integrations/dashboard.js',
+    'crates/app/src/integrations/studio/index.html', 'crates/app/src/integrations/studio/style.css',
+    'crates/app/src/integrations/studio/core.js', 'crates/app/src/integrations/studio/studio.js', 'crates/app/src/integrations/studio/test.cjs',
+    'installer/integrations.iss', 'crates/psu/README.md',
+    'integrations/audio/test.cjs', 'integrations/audio/listening.test.cjs', 'integrations/displays/edge.test.cjs',
+    'integrations/fan-control/curves.test.cjs',
+    'integrations/fan-control/.gitignore', 'integrations/fan-control/tests/Fakes.cs', 'integrations/fan-control/tests/Program.cs',
+    'integrations/fan-control/tests/Simulation.csproj',
+    'integrations/home-assistant/tests/fakes.py', 'integrations/home-assistant/tests/state.json', 'integrations/home-assistant/tests/test_nocue.py',
+    'integrations/keyboard/editor.test.js', 'integrations/keyboard/profile.test.js',
+    'integrations/keyboard/fixtures/powertoys.json', 'integrations/keyboard/fixtures/unsupported.json',
+    'integrations/migration/fixtures/desk.cueprofile', 'integrations/migration/test_migrate.py',
+    'integrations/smart-lights/.gitignore', 'integrations/smart-lights/test_bridge.py',
+    'integrations/stream-deck/test/inspector.test.mjs', 'integrations/stream-deck/test/stream-deck.test.mjs',
+    'integrations/stream-deck/pack_manual.py', 'integrations/stream-deck/test/test_pack_manual.py',
     'crates/app/src/integrations/style.css', 'crates/app/src/integrations/manifest.webmanifest', 'docs/images/nocue.svg',
     'crates/app/ui/fonts/HostGrotesk.ttf', 'crates/app/ui/fonts/OFL-HostGrotesk.txt',
     'crates/app/assets/demo/Hills.jpg', 'crates/app/assets/demo/Rings.gif', 'crates/app/assets/demo/Sunset.png',
@@ -43,6 +58,15 @@ $required = @(
     'crates/peripheral/facts/make.py', 'crates/peripheral/facts/keyboards.txt', 'crates/peripheral/facts/mice.txt',
     'tests/fixtures/commander-core-fw2.0.19.json'
 )
+# Only ship companion files explicitly listed in the installer. A user's own
+# bridge settings, build outputs and credentials must never be swept up.
+foreach ($line in (Get-Content -LiteralPath (Join-Path $root 'installer/integrations.iss'))) {
+    if ($line.StartsWith(';') -or !$line.Trim()) { continue }
+    if ($line -cnotmatch '^Source: "\.\.\\(integrations\\[A-Za-z0-9_@.\\-]+)"; DestDir: "\{app\}\\[A-Za-z0-9_@.\\-]+"; Flags: ignoreversion$') {
+        throw "Unexpected integration input: $line"
+    }
+    $required += $Matches[1].Replace('\','/')
+}
 foreach ($tray in 'dark', 'dark-alert', 'light', 'light-alert') { $required += "crates/app/assets/tray-$tray.ico" }
 foreach ($module in 'AMDFamily10', 'AMDFamily17', 'IntelMSR', 'SmbusI801', 'SmbusPIIX4') {
     $required += "crates/board/modules/$module.bin"
@@ -55,7 +79,7 @@ $public = @(
             $name
         }
     }
-    foreach ($dir in '.cargo', '.github', 'crates', 'docs', 'installer', 'tests', 'tools') {
+    foreach ($dir in '.cargo', '.github', 'crates', 'docs', 'installer', 'tests', 'tools', 'integrations') {
         if ($dir -eq '.github' -and !(Test-Path -LiteralPath (Join-Path $root $dir))) { continue }
         foreach ($name in Get-SourceNames $dir) {
             if ($name -in $required -or $name -in $optional -or
@@ -127,7 +151,9 @@ try {
     } finally { $zip.Dispose() }
 
     $out = $root
-    foreach ($folder in 'artifacts', 'package') {
+    $folders = @('artifacts', 'package')
+    if ($Development) { $folders += 'development' }
+    foreach ($folder in $folders) {
         $out = Join-Path $out $folder
         Assert-RegularPath ([IO.Directory]::CreateDirectory($out))
     }

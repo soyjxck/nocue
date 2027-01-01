@@ -120,6 +120,12 @@ impl Desk for DemoDesk {
         self.files.clone()
     }
 
+    #[cfg(test)]
+    fn choose_backup(&self, _owner: Option<WindowId>, _save: bool) -> Result<Option<PathBuf>, String> {
+        self.dialogs.fetch_add(1, Ordering::Relaxed);
+        Ok(self.files.first().cloned())
+    }
+
     fn copy(&self, _text: &str) -> bool {
         !self.refuses
     }

@@ -236,6 +236,8 @@ fn all_jobs_are_replaced_at_once_or_not_at_all() {
     rig.key("g2", Clicked);
     assert_eq!(rig.actions()[5..], [up(Key(4)), down(Key(6)), up(Key(6))]);
     assert_eq!(lock(&rig.client.calls).len(), 2, "the same once more changes nothing");
-    rig.hands.replace(Bindings::default()).unwrap();
+    assert!(rig.hands.replace_if_unchanged(Some(&before.1), Bindings::default()).is_err());
+    assert!(crate::storage::read(&rig.folder.0).unwrap() == *now);
+    rig.hands.replace_if_unchanged(Some(&now), Bindings::default()).unwrap();
     assert!(crate::storage::read(&rig.folder.0).unwrap() == Bindings::default());
 }

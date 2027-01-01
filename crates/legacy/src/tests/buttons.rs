@@ -144,7 +144,7 @@ fn products_and_discovery_require_the_right_companion() {
     let lights = Family::<dyn LightingDevice>::products(&family);
     let buttons = Family::<dyn KeyDevice>::products(&family);
     assert_eq!(buttons, CONTROLS);
-    assert_eq!(lights.len(), CONTROLS.len() + 15);
+    assert_eq!(lights.len(), CONTROLS.len() + 21);
     for m in MODELS {
         let rig = Rig::new(m.pid);
         assert_eq!(Family::<dyn LightingDevice>::find(&rig.family).unwrap().len(), usize::from(lights.contains(&m.pid)));
