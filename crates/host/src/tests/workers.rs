@@ -452,6 +452,28 @@ fn failed_sensor_factory_raises_a_warning_and_preserves_cooling() {
     assert!(r.host.halt(Reason::Stop));
     assert!(worker.is_ok_and(|t| t.join().is_ok()));
 }
+/// What a service is made of, without any device.
+pub(super) fn parts(r: &Rig) -> crate::Parts {
+    crate::Parts {
+        firmware: None,
+        lights: vec![],
+        screens: vec![],
+        meters: vec![],
+        keys: vec![],
+        sensors: Vec::new,
+        strangers: Box::new(Vec::new),
+        controller: r.fleet(vec![]).controller,
+        profiles: r.engine.clone(),
+        effects: r.engine.clone(),
+        media_loader: Arc::new(Picture),
+        renderer: || Box::new(Renderer),
+        memory_driver_installed: || true,
+        settings: Arc::new(Store::default()),
+        media: Arc::new(Store::default()),
+        log: r.log.clone(),
+        serve: Box::new(|_| unreachable!()),
+    }
+}
 #[test]
 fn the_pipe_guard_is_dropped_after_cooling_is_confirmed() {
     struct Server(Arc<Trace>);
@@ -465,28 +487,16 @@ fn the_pipe_guard_is_dropped_after_cooling_is_confirmed() {
     let trace = r.trace.clone();
     let display = Arc::new(Display { board: r.board.clone(), frames: Trace::default(), stall: None });
     let parts = crate::Parts {
-        firmware: None,
-        lights: vec![],
         screens: vec![Arc::new(DisplayPlug(display, false))],
-        meters: vec![],
-        keys: vec![],
         sensors: || vec![Box::new(Source)],
         strangers: Box::new(|| vec![Stranger { kind: None, name: "Corsair device 0001".into() }]),
-        controller: r.fleet(vec![]).controller,
-        profiles: r.engine.clone(),
-        effects: r.engine.clone(),
-        media_loader: Arc::new(Picture),
-        renderer: || Box::new(Renderer),
-        memory_driver_installed: || true,
-        settings: Arc::new(Store::default()),
-        media: Arc::new(Store::default()),
-        log: r.log.clone(),
         serve: Box::new(move |handler| {
             let response = handler.handle(nocue_core::ipc::Request::Info, None);
             assert!(matches!(response.0, nocue_core::ipc::Response::Info(_)));
             trace.push("pipe-started");
             Ok(Box::new(Server(trace)))
         }),
+        ..parts(&r)
     };
     let result = crate::runtime::drive(&r.host, vec![r.both.clone()], parts, false, || {
         r.host.poll();

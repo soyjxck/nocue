@@ -149,13 +149,14 @@ fn keep_changes(host: &Supervisor, store: &dyn SettingsStore) {
 
 #[cfg(windows)]
 pub fn start(factory: Factory, folder: Option<&Path>, console: bool, ready: impl FnOnce() -> Result<(), String>) -> Result<i32, String> {
-    start_beside(|clock| Arc::new(crate::monitor::Icue::new(clock)), factory, folder, console, ready)
+    start_beside(|clock| Arc::new(crate::monitor::Icue::new(clock)), factory, |_| Ok(()), folder, console, ready)
 }
 
-/// `clients`: who knows whether iCUE runs.
+/// `clients`: who knows whether iCUE runs. `allow` may refuse what the factory has made, before any of it is used.
 pub(crate) fn start_beside(
     clients: impl FnOnce(Clock) -> Arc<dyn Clients>,
     factory: Factory,
+    allow: fn(&Parts) -> Result<(), String>,
     folder: Option<&Path>,
     console: bool,
     ready: impl FnOnce() -> Result<(), String>,
@@ -191,6 +192,7 @@ pub(crate) fn start_beside(
         instance = take_lock(&host, factory, folder, console)?;
         let parts = (factory.parts)(folder)?;
         log.set(parts.log.clone());
+        allow(&parts)?;
         drive(&host, coolers, parts, console, ready)
     });
     if !host.done.is_requested() {

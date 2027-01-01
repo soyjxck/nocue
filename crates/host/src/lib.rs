@@ -55,7 +55,7 @@ pub use consent::{Answers, Memory};
 /// The whole service in this process, for a PC of simulated devices: `tools/fake-pc`. Console mode without its checks, so nothing in the factory may
 /// reach real hardware, which could be under the control of an installed noCUE. There is no iCUE in such a PC.
 pub fn simulate(factory: Factory, folder: &Path) -> Result<i32, String> {
-    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, Some(folder), true, || Ok(()))
+    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, |_| Ok(()), Some(folder), true, || Ok(()))
 }
 
 /// Returning the pipe guard lets the host shut it down after the cooler is safe.
@@ -138,12 +138,22 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<std::thread::J
         .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
+const READ_ONLY: &str = "noCUE only reads on Linux. Control of devices is not enabled.";
+
 /// Linux exposes kernel-owned telemetry only. Never start a cooling worker
 /// without a verified handback and a way to arbitrate with other controllers.
 #[cfg(target_os = "linux")]
 pub fn monitor_linux(factory: Factory) -> Result<i32, String> {
     if !(factory.coolers)().is_empty() {
-        return Err("Linux cooling control is not enabled.".into());
+        return Err(READ_ONLY.into());
     }
-    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, None, true, || Ok(()))
+    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, only_reads, None, true, || Ok(()))
+}
+
+/// Meters and sensors read. Everything else that drives a device also writes to it, and even its keys need it in another mode.
+#[cfg(target_os = "linux")]
+fn only_reads(parts: &Parts) -> Result<(), String> {
+    let writes = parts.firmware.is_some() || !parts.lights.is_empty() || !parts.screens.is_empty() || !parts.keys.is_empty();
+    if writes { Err(READ_ONLY.into()) } else { Ok(()) }
 }

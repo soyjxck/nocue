@@ -55,6 +55,8 @@ mod api;
 mod consent;
 mod cooling;
 mod lifecycle;
+#[cfg(target_os = "linux")]
+mod linux;
 mod parts;
 mod scenes;
 mod stack;

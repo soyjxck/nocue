@@ -14,27 +14,27 @@ pub(super) fn run() -> Result<(), String> {
         _ => return Err("Usage: nocue-service [--no-hardware]".into()),
     };
     INVENTORY.set(devices).map_err(|_| "Already running")?;
-    let memory = Memory { read: allowed::read, write: allowed::write };
-    let factory = Factory {
-        coolers: Vec::new,
-        parts,
-        lock: |_| DataFolder::open()?.lock(),
-        memory,
-        purge: || Err("Purge is not available.".into()),
-        log_error: FileLog::write_line,
-    };
-    match nocue_host::monitor_linux(factory)? {
+    match nocue_host::monitor_linux(FACTORY)? {
         0 => Ok(()),
         code => Err(format!("Service exited with status {code}")),
     }
 }
 
-fn parts(_: Option<&Path>) -> Result<Parts, String> {
-    let folder = Some(Arc::new(DataFolder::open()?));
+const FACTORY: Factory = Factory {
+    coolers: Vec::new,
+    parts: |_| parts(DataFolder::open()?, INVENTORY.get().ok_or("Missing device inventory")?.clone()),
+    lock: |_| DataFolder::open()?.lock(),
+    memory: Memory { read: allowed::read, write: allowed::write },
+    purge: || Err("Purge is not available.".into()),
+    log_error: FileLog::write_line,
+};
+
+/// Only the meters of the kernel, and the names of what else is there. Nothing here may write to a device.
+fn parts(folder: DataFolder, inventory: LinuxDevices) -> Result<Parts, String> {
+    let folder = Some(Arc::new(folder));
     let log: Arc<dyn Log> = Arc::new(FileLog::open(folder.clone()));
     let pipe_log = log.clone();
     let loader: Arc<dyn MediaLoader> = Arc::new(Loader);
-    let inventory = INVENTORY.get().ok_or("Missing device inventory")?;
     let meter = Arc::new(inventory.clone());
     let trouble = log.clone();
     Ok(Parts {
@@ -61,4 +61,22 @@ fn parts(_: Option<&Path>) -> Result<Parts, String> {
         serve: Box::new(move |handler| Ok(Box::new(Server::start(handler, pipe_log)?))),
         log,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever is plugged in, and whatever the user has allowed or set before.
+    #[test]
+    fn nothing_that_could_change_a_device_is_registered() {
+        assert!((FACTORY.coolers)().is_empty());
+        let folder = env::temp_dir().join(format!("nocue-service-{}", std::process::id()));
+        let parts = parts(DataFolder::at(&folder).unwrap(), LinuxDevices::system()).unwrap();
+        assert!(parts.lights.is_empty() && parts.screens.is_empty() && parts.keys.is_empty() && parts.firmware.is_none());
+        assert!((parts.sensors)().is_empty() && !(parts.memory_driver_installed)());
+        assert_eq!(parts.meters.len(), 1);
+        drop(parts);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

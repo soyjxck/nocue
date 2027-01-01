@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 #[cfg(windows)]
+use std::path::Path;
+#[cfg(windows)]
 use std::{collections::BTreeSet, fs::File, process};
-use std::{env, path::Path, sync::Arc};
+use std::{env, sync::Arc};
 
 #[cfg(windows)]
 use nocue_board::MemoryConnector;

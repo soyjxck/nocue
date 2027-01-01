@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! On Linux noCUE only watches. What the user has allowed or set has no say in that: whatever could write to a device is not let in.
+use super::{workers::parts, *};
+use crate::{Factory, Memory, Parts, READ_ONLY, monitor_linux, only_reads};
+use nocue_core::firmware::{FirmwareControl, FirmwareState, FirmwareTarget};
+
+/// A driver that nobody may even ask what is there.
+struct Driver;
+impl<T: ?Sized> Family<T> for Driver {
+    fn name(&self) -> &str {
+        "Driver"
+    }
+    fn find(&self) -> DeviceResult<Vec<Found>> {
+        unreachable!()
+    }
+    fn open(&self, _: &str, _: &Options, _: &Limit) -> DeviceResult<Option<Arc<T>>> {
+        unreachable!()
+    }
+}
+impl FirmwareControl for Driver {
+    fn status(&self) -> FirmwareState {
+        unreachable!()
+    }
+    fn pause(&self, _: &FirmwareTarget) -> Result<(), String> {
+        unreachable!()
+    }
+    fn resume(&self, _: &FirmwareTarget) -> Result<String, String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_cooler_is_refused_before_anything_starts() {
+    let factory = Factory {
+        coolers: || {
+            let rig = nocue_cooler::fake::Rig::new();
+            vec![Arc::new(rig.connector_for(rig.hid.clone()))]
+        },
+        parts: |_| unreachable!(),
+        lock: |_| unreachable!(),
+        memory: Memory { read: || unreachable!(), write: |_| unreachable!() },
+        purge: || unreachable!(),
+        log_error: |_| unreachable!(),
+    };
+    assert_eq!(monitor_linux(factory), Err(READ_ONLY.into()));
+}
+
+#[test]
+fn only_what_reads_is_let_in() {
+    let r = Rig::new();
+    assert_eq!(only_reads(&Parts { meters: vec![Arc::new(Driver)], ..parts(&r) }), Ok(()));
+    for parts in [
+        Parts { lights: vec![Arc::new(Driver)], ..parts(&r) },
+        Parts { screens: vec![Arc::new(Driver)], ..parts(&r) },
+        Parts { keys: vec![Arc::new(Driver)], ..parts(&r) },
+        Parts { firmware: Some(Arc::new(Driver)), ..parts(&r) },
+    ] {
+        assert_eq!(only_reads(&parts), Err(READ_ONLY.into()));
+    }
+}
