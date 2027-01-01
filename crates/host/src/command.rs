@@ -12,14 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    Factory, SECOND, attempt, care::is_good, consent::Consent, everyone::Everyone, lock, monitor, ms, platform::Token, runtime, scm, spawn,
-};
+use crate::{Factory, SECOND, attempt, care::is_good, consent::Consent, everyone::Everyone, lock, ms, spawn};
 use nocue_core::{
     device::{CoolerRescue, Handback, Which},
     limit::Limit,
 };
 
+#[cfg(windows)]
+use crate::{monitor, platform::Token, runtime, scm};
+#[cfg(windows)]
 const USAGE: &str = "Usage: nocue-service.exe [--console [--data folder] | install | uninstall [--anyway] | start | stop [--anyway] | purge | release | rescue]";
 
 #[derive(Debug, Eq, PartialEq)]
@@ -130,6 +131,7 @@ pub(crate) fn everyone(factory: &Factory) -> Arc<dyn CoolerRescue> {
     Arc::new(everyone)
 }
 
+#[cfg(windows)]
 fn release(factory: Factory, effort: Effort) -> i32 {
     let rescue = everyone(&factory);
     let which = whoever_is_there(|| monitor::is_running() != Ok(false) || scm::is_running() != Ok(false));
@@ -137,6 +139,7 @@ fn release(factory: Factory, effort: Effort) -> i32 {
 }
 
 /// For after the service has stopped.
+#[cfg(windows)]
 fn is_safe(factory: Factory, must_be_there: bool) -> bool {
     let none = (!must_be_there).then_some(SECOND * 2);
     release(factory, Effort { time: SECOND * 12, none, stuck: SECOND * 4 }) == 0
@@ -144,11 +147,13 @@ fn is_safe(factory: Factory, must_be_there: bool) -> bool {
 
 /// Two programs must not control the cooler at once. Console mode is for trying noCUE without installing it, so there is no service that
 /// Windows could start at any moment, and while it runs none can be installed. If nobody can say whether that is so, the answer is no.
+#[cfg(windows)]
 fn alone() -> Result<Token, String> {
     Token::take(r"Global\noCUE console").ok_or_else(|| "noCUE is running in console mode already. End that first.".into())
 }
 
 /// The folder has a lock, but the service does without it if it has to. So it is not enough that the lock is free.
+#[cfg(windows)]
 pub(crate) fn purge(factory: Factory, is_running: impl FnOnce() -> Result<bool, String>) -> Result<(), String> {
     if is_running()? {
         return Err("The noCUE service is running. Stop it first.".into());
@@ -156,6 +161,7 @@ pub(crate) fn purge(factory: Factory, is_running: impl FnOnce() -> Result<bool, 
     (factory.purge)()
 }
 
+#[cfg(windows)]
 fn execute(command: Command, factory: Factory) -> Result<i32, String> {
     match command {
         Command::Service => return scm::dispatch(factory),
@@ -185,10 +191,12 @@ fn execute(command: Command, factory: Factory) -> Result<i32, String> {
 
 /// Pass std::env::args_os().skip(1). A successful command returns zero.
 /// 3 means that a cooler did not confirm its own mode. The installer asks the user then.
+#[cfg(windows)]
 pub fn run(args: impl IntoIterator<Item = OsString>, factory: Factory) -> i32 {
     command(args, factory, std::io::stderr())
 }
 
+#[cfg(windows)]
 pub(crate) fn command(args: impl IntoIterator<Item = OsString>, factory: Factory, mut stderr: impl Write) -> i32 {
     let Some(command) = parse(&args.into_iter().collect::<Vec<_>>()) else {
         let _ = writeln!(stderr, "{USAGE}");

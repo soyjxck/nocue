@@ -8,7 +8,14 @@ mod mcp;
 mod monitor;
 mod pairing;
 #[allow(unsafe_code)]
+#[cfg(windows)]
 mod permission;
+#[cfg(target_os = "linux")]
+mod permission {
+    pub fn ask(_: &str) -> bool {
+        false
+    }
+}
 
 use commands::Access;
 use monitor::{Backend, Demo, Live};
@@ -45,7 +52,7 @@ The default command is status. Use --json for compact machine-readable output.
 Pairing with peripheral cable IDs gives offline steps unless you choose watch.
 Two or three IDs check SLIPSTREAM Multipoint. No pairing command writes to a device.
 The stdio MCP server offers reads by default. Every enabled MCP change also
-needs confirmation on the Windows desktop. Demo mode never opens the service.";
+requires Windows desktop confirmation. Linux denies MCP changes. Demo mode never opens the service.";
 
 fn run() -> Result<(), String> {
     let mut args =
@@ -84,6 +91,9 @@ fn run() -> Result<(), String> {
     if args.first().is_some_and(|s| s == "mcp") {
         let access = match &args[1..] {
             [] => Access::Read,
+            [flag] if flag == "--allow-control" && cfg!(target_os = "linux") => {
+                return Err("MCP changes require Windows desktop confirmation.".into());
+            }
             [flag] if flag == "--allow-control" => Access::Confirm(permission::ask),
             _ => return Err("Usage: nocuectl mcp [--allow-control]".into()),
         };

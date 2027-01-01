@@ -737,6 +737,7 @@ fn a_command_that_gets_through_late_does_not_win_against_the_watchdog() {
 
 /// The service has lost its cooler and says so. The command that stops it has never seen one.
 #[test]
+#[cfg(windows)]
 fn stopping_a_service_that_has_lost_its_cooler_is_no_success() {
     struct Service(Trace);
     impl crate::scm::Stoppable for Service {

@@ -22,6 +22,7 @@ use std::{
 
 mod api;
 mod care;
+#[cfg(any(windows, test))]
 mod command;
 mod consent;
 mod cooling;
@@ -33,10 +34,12 @@ mod monitor;
 mod options;
 mod peripheral;
 #[allow(unsafe_code)]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod platform;
 mod runtime;
 mod scenes;
 #[allow(unsafe_code)]
+#[cfg(windows)]
 mod scm;
 mod supervisor;
 mod telemetry;
@@ -45,6 +48,7 @@ mod time;
 #[cfg(test)]
 mod tests;
 
+#[cfg(windows)]
 pub use command::run;
 pub use consent::{Answers, Memory};
 
@@ -132,4 +136,14 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<std::thread::J
             let _ = attempt(f);
         })
         .map_err(|e| e.to_string())
+}
+
+/// Linux exposes kernel-owned telemetry only. Never start a cooling worker
+/// without a verified handback and a way to arbitrate with other controllers.
+#[cfg(target_os = "linux")]
+pub fn monitor_linux(factory: Factory) -> Result<i32, String> {
+    if !(factory.coolers)().is_empty() {
+        return Err("Linux cooling control is not enabled.".into());
+    }
+    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, None, true, || Ok(()))
 }

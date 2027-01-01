@@ -2,33 +2,52 @@
 //! The noCUE service. The only place where the real drivers meet the host. Everything else works against the traits in `nocue-core`.
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeSet, env, fs::File, path::Path, process, sync::Arc};
+#[cfg(windows)]
+use std::{collections::BTreeSet, fs::File, process};
+use std::{env, path::Path, sync::Arc};
 
+#[cfg(windows)]
 use nocue_board::MemoryConnector;
+#[cfg(windows)]
 use nocue_cooler::commander_cores;
+#[cfg(windows)]
 use nocue_core::{
     device::{Family, LightingDevice, MeterDevice, ScreenDevice},
     hid::HidSystem,
     key::KeyDevice,
-    screen::MediaLoader,
-    store::Log,
 };
+use nocue_core::{screen::MediaLoader, store::Log};
 use nocue_engine::{Catalog, Controller, Effects, Rules};
+#[cfg(windows)]
 use nocue_headset::HeadsetFamily;
+#[cfg(windows)]
 use nocue_hid::WindowsHid;
-use nocue_host::{Cooler, Factory, Memory, Parts};
+#[cfg(windows)]
+use nocue_host::Cooler;
+use nocue_host::{Factory, Memory, Parts};
+#[cfg(windows)]
 use nocue_hydro::{AsetekCoolers, hydros};
 use nocue_ipc::Server;
+#[cfg(windows)]
 use nocue_known::{CORSAIR, strangers};
+#[cfg(windows)]
 use nocue_lcd::{LcdFamily, NexusFamily};
+#[cfg(windows)]
 use nocue_legacy::LegacyFamily;
+#[cfg(windows)]
 use nocue_link::link_hubs;
+#[cfg(windows)]
 use nocue_nodes::{LightingNodes, commander_pros};
+#[cfg(windows)]
 use nocue_peripheral::PeripheralFamily;
+#[cfg(windows)]
 use nocue_psu::PsuFamily;
 use nocue_screen::{Loader, Renderer};
-use nocue_store::{DataFolder, FileFirmware, FileLog, FileMedia, FileSettings, allowed};
+#[cfg(windows)]
+use nocue_store::FileFirmware;
+use nocue_store::{DataFolder, FileLog, FileMedia, FileSettings, allowed};
 
+#[cfg(windows)]
 fn main() {
     let memory = Memory { read: allowed::read, write: allowed::write };
     let factory = Factory { coolers, parts, lock, memory, purge, log_error: FileLog::write_line };
@@ -36,16 +55,19 @@ fn main() {
 }
 
 /// Everything that noCUE has kept.
+#[cfg(windows)]
 fn purge() -> Result<(), String> {
     DataFolder::purge()?;
     allowed::forget()
 }
 
 /// `None` is the protected folder of the installed service.
+#[cfg(windows)]
 fn folder(path: Option<&Path>) -> Result<DataFolder, String> {
     path.map_or_else(DataFolder::open, DataFolder::at)
 }
 
+#[cfg(windows)]
 fn lock(path: Option<&Path>) -> Result<Option<File>, String> {
     match (folder(path), path) {
         (Ok(folder), _) => folder.lock(),
@@ -56,6 +78,7 @@ fn lock(path: Option<&Path>) -> Result<Option<File>, String> {
 }
 
 /// Everything that turns fans or pumps. The one that somebody has seen working comes first: it is what everybody means by "the cooler".
+#[cfg(windows)]
 fn coolers() -> Vec<Arc<dyn Cooler>> {
     let hid: Arc<dyn HidSystem> = Arc::new(WindowsHid::new());
     vec![
@@ -69,6 +92,7 @@ fn coolers() -> Vec<Arc<dyn Cooler>> {
 }
 
 /// Everything else that noCUE can drive. One device can be in several of them.
+#[cfg(windows)]
 struct Families {
     peripherals: Arc<PeripheralFamily>,
     lights: Vec<Arc<dyn Family<dyn LightingDevice>>>,
@@ -77,6 +101,7 @@ struct Families {
     keys: Vec<Arc<dyn Family<dyn KeyDevice>>>,
 }
 
+#[cfg(windows)]
 impl Families {
     fn new(hid: &Arc<dyn HidSystem>, folder: Option<Arc<DataFolder>>) -> Self {
         let lcd = Arc::new(LcdFamily::new(hid.clone()));
@@ -127,6 +152,7 @@ impl Families {
     }
 }
 
+#[cfg(windows)]
 fn parts(path: Option<&Path>) -> Result<Parts, String> {
     // Cooling does not depend on a folder. Without one it runs at full speed and the app says why.
     let (folder, problem) = match folder(path) {
@@ -163,7 +189,7 @@ fn parts(path: Option<&Path>) -> Result<Parts, String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -275,4 +301,11 @@ mod tests {
             println!("USB {id:04X} {}", jobs.into_iter().collect::<Vec<_>>().join(","));
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+fn main() -> Result<(), String> {
+    linux::run()
 }

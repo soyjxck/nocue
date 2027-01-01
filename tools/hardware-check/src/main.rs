@@ -14,10 +14,13 @@ macro_rules! say {
     }};
 }
 
+#[cfg(windows)]
 mod cooler;
 mod listen;
+#[cfg(windows)]
 mod screen;
 
+#[cfg(windows)]
 use std::{
     process::{Command, ExitCode},
     sync::Arc,
@@ -25,10 +28,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use nocue_core::{
     hid::HidSystem,
     sensor::{Values, ids},
 };
+#[cfg(windows)]
 use nocue_hid::WindowsHid;
 
 /// Counts what went wrong, so that the last line tells the truth.
@@ -46,6 +51,7 @@ impl Report {
     }
 }
 
+#[cfg(windows)]
 fn main() -> ExitCode {
     let command = std::env::args().nth(1).unwrap_or_default();
     let mut report = Report::default();
@@ -58,7 +64,12 @@ fn main() -> ExitCode {
     }
     match command.as_str() {
         "sensors" => sensors(&mut report),
-        "list" => list(&*hid),
+        "list" => {
+            if let Err(e) = list(&*hid) {
+                say!("FAIL {e}");
+                return ExitCode::from(5);
+            }
+        }
         "listen" => listen::check(&*hid, std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(10), &mut report),
         "cooler" => cooler::check(hid, &mut report),
         "lights" => cooler::lights(hid, &mut report),
@@ -76,6 +87,7 @@ fn main() -> ExitCode {
 }
 
 /// Neither a program that is known to control the cooler, nor one that is heard to.
+#[cfg(windows)]
 fn nobody_else(hid: &Arc<dyn HidSystem>) -> Result<(), String> {
     for name in ["iCUE.exe", "nocue-service.exe"] {
         let answer = Command::new("tasklist").args(["/fi", &format!("imagename eq {name}"), "/nh"]).output();
@@ -91,7 +103,7 @@ fn nobody_else(hid: &Arc<dyn HidSystem>) -> Result<(), String> {
     }
 }
 
-fn list(hid: &dyn HidSystem) {
+fn list(hid: &dyn HidSystem) -> Result<(), String> {
     let start = Instant::now();
     let found = hid.enumerate(0x1b1c);
     say!("     looked for {:.1?}", start.elapsed());
@@ -111,10 +123,12 @@ fn list(hid: &dyn HidSystem) {
                 );
             }
         }
-        Err(e) => say!("FAIL {e}"),
+        Err(e) => return Err(e.to_string()),
     }
+    Ok(())
 }
 
+#[cfg(windows)]
 fn sensors(report: &mut Report) {
     let mut sources = nocue_board::sensor_sources();
     let mut values = Values::new();
@@ -129,4 +143,28 @@ fn sensors(report: &mut Report) {
     }
     let found = [ids::CPU_LOAD, ids::MEMORY_LOAD, ids::GPU_TEMPERATURE].iter().all(|&id| values.contains_key(id));
     report.check("CPU load, memory load and GPU", found, format_args!("PawnIO installed: {}", nocue_board::memory_driver_installed()));
+}
+
+#[cfg(target_os = "linux")]
+use nocue_core::hid::HidSystem;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
+
+#[cfg(target_os = "linux")]
+fn main() -> Result<(), String> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let hid = nocue_hid::LinuxHid;
+    match args.as_slice() {
+        [cmd] if cmd == "list" => list(&hid)?,
+        [cmd, seconds] if cmd == "listen" => {
+            let seconds = seconds.parse::<u64>().ok().filter(|n| (1..=60).contains(n)).ok_or("Choose 1–60 seconds.")?;
+            let mut report = Report::default();
+            listen::check(&hid, seconds, &mut report);
+            if report.failures > 0 {
+                return Err("Passive HID check failed.".into());
+            }
+        }
+        _ => return Err("Linux diagnostics: hardware-check list | listen SECONDS".into()),
+    }
+    Ok(())
 }

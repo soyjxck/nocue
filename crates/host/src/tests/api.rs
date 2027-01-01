@@ -262,6 +262,7 @@ fn identify_accepts_only_a_current_zone() {
     assert_eq!(api.state().devices.len(), 1);
 }
 #[test]
+#[cfg(windows)]
 fn console_only_data_directory_and_force_exit_warning() {
     let args = |v: &[&str]| parse(&v.iter().map(OsString::from).collect::<Vec<_>>());
     assert_eq!(args(&[]), Some(Command::Service));
@@ -281,6 +282,7 @@ fn console_only_data_directory_and_force_exit_warning() {
 }
 
 #[test]
+#[cfg(windows)]
 fn local_commands_do_not_construct_parts_unnecessarily_and_log_real_errors() {
     static FAILURES: AtomicUsize = AtomicUsize::new(0);
     let factory = crate::Factory {
@@ -308,6 +310,7 @@ fn local_commands_do_not_construct_parts_unnecessarily_and_log_real_errors() {
 }
 
 #[test]
+#[cfg(windows)]
 fn official_install_location_is_required_for_termination_or_skipping_release() {
     let root = Path::new(r"C:\Program Files");
     for path in [r"C:\Program Files\Corsair\iCUE.exe", r"c:\PROGRAM FILES\CORSAIR\iCUE 5\iCUE.exe", r"C:\Program Files\Corsair\Service.exe"]
@@ -329,6 +332,7 @@ fn official_install_location_is_required_for_termination_or_skipping_release() {
     assert!(!monitor::is_client(Path::new(r"C:\Program Files\Corsair\Other.exe")));
 }
 #[test]
+#[cfg(windows)]
 fn pid_scan_drops_absent_ids_and_refreshes_after_thirty_seconds() {
     let mut cache = monitor::Cache::default();
     let mut queried = vec![];
@@ -351,6 +355,7 @@ fn pid_scan_drops_absent_ids_and_refreshes_after_thirty_seconds() {
 
 /// It could be iCUE. Until somebody knows, everything goes on, and everybody keeps asking.
 #[test]
+#[cfg(windows)]
 fn a_process_that_did_not_say_its_name_is_asked_again() {
     let mut cache = monitor::Cache::default();
     for second in 0..5 {
@@ -516,82 +521,86 @@ fn whoever_only_takes_a_look_at_the_cooler_does_not_control_it() {
     assert!(matches!(which(), Which::Silent { since: again, .. } if again > since));
 }
 
-/// What `stop` does with the service, without one.
-#[derive(Default)]
-struct FakeService {
-    trace: Trace,
-    /// It ended with an error.
-    failed: AtomicBool,
-    /// Windows is just starting it again after a crash.
-    comes_back: AtomicBool,
-    cannot_stop: AtomicBool,
-    cannot_run: AtomicBool,
-}
-impl crate::scm::Stoppable for FakeService {
-    fn halt(&self) -> Result<bool, String> {
-        self.trace.push("halt");
-        if self.cannot_stop.load(SeqCst) { Err("It does not stop.".into()) } else { Ok(!self.failed.load(SeqCst)) }
+#[cfg(windows)]
+mod windows_only {
+    use super::*;
+    /// What `stop` does with the service, without one.
+    #[derive(Default)]
+    struct FakeService {
+        trace: Trace,
+        /// It ended with an error.
+        failed: AtomicBool,
+        /// Windows is just starting it again after a crash.
+        comes_back: AtomicBool,
+        cannot_stop: AtomicBool,
+        cannot_run: AtomicBool,
     }
-    fn enable(&self, on: bool) -> Result<(), String> {
-        self.trace.push(if on { "enable" } else { "disable" });
-        self.cannot_stop.store(!on && self.comes_back.load(SeqCst), SeqCst);
-        Ok(())
+    impl crate::scm::Stoppable for FakeService {
+        fn halt(&self) -> Result<bool, String> {
+            self.trace.push("halt");
+            if self.cannot_stop.load(SeqCst) { Err("It does not stop.".into()) } else { Ok(!self.failed.load(SeqCst)) }
+        }
+        fn enable(&self, on: bool) -> Result<(), String> {
+            self.trace.push(if on { "enable" } else { "disable" });
+            self.cannot_stop.store(!on && self.comes_back.load(SeqCst), SeqCst);
+            Ok(())
+        }
+        fn run(&self) -> Result<(), String> {
+            self.trace.push("run");
+            if self.cannot_run.load(SeqCst) { Err("It does not start.".into()) } else { Ok(()) }
+        }
     }
-    fn run(&self) -> Result<(), String> {
-        self.trace.push("run");
-        if self.cannot_run.load(SeqCst) { Err("It does not start.".into()) } else { Ok(()) }
+    fn stop(service: &FakeService, anyway: bool, safe: bool) -> Result<bool, String> {
+        crate::scm::stop_with(service, anyway, |must_be_there| {
+            service.trace.push(if must_be_there { "ask for the lost one" } else { "ask" });
+            safe
+        })
     }
-}
-fn stop(service: &FakeService, anyway: bool, safe: bool) -> Result<bool, String> {
-    crate::scm::stop_with(service, anyway, |must_be_there| {
-        service.trace.push(if must_be_there { "ask for the lost one" } else { "ask" });
-        safe
-    })
-}
-#[test]
-fn a_stopped_service_is_not_enough_the_cooler_has_to_say_so() {
-    let s = FakeService::default();
-    assert_eq!(stop(&s, false, true), Ok(true));
-    // Until the cooler has answered nothing is changed.
-    assert_eq!(s.trace.all(), ["halt", "ask", "disable", "halt"]);
-    // Somebody has to go on trying.
-    let s = FakeService::default();
-    assert_eq!(stop(&s, false, false), Ok(false));
-    s.trace.tail(&["disable", "halt", "ask for the lost one", "enable", "run"]);
-    let s = FakeService::default();
-    assert_eq!(stop(&s, true, false), Ok(true));
-    assert!(!s.trace.has("run"));
-}
-/// It has lost a cooler, or it has crashed at some time. That there is none to be seen now means nothing.
-#[test]
-fn a_service_that_failed_has_lost_a_cooler() {
-    let s = FakeService::default();
-    s.failed.store(true, SeqCst);
-    assert_eq!(stop(&s, false, true), Ok(true));
-    assert_eq!(s.trace.all(), ["halt", "disable", "halt", "ask for the lost one"]);
-}
-#[test]
-fn a_service_that_does_not_stop_keeps_its_safety_net() {
-    let s = FakeService::default();
-    s.cannot_stop.store(true, SeqCst);
-    assert!(stop(&s, true, true).is_err());
-    assert_eq!(s.trace.all(), ["halt"]);
-    let s = FakeService::default();
-    s.comes_back.store(true, SeqCst);
-    assert_eq!(stop(&s, true, true), Err("It does not stop.".into()));
-    assert_eq!(s.trace.all(), ["halt", "ask", "disable", "halt", "enable", "run"]);
-    // The worst case has to be said aloud.
-    let s = FakeService::default();
-    s.cannot_run.store(true, SeqCst);
-    assert!(stop(&s, false, false).is_err_and(|e| e.contains("It does not start.") && e.contains("Check the cooler now.")));
-}
-#[test]
-fn only_one_process_can_have_a_token() {
-    let name = format!(r"Local\noCUE test {}", std::process::id());
-    let first = crate::platform::Token::take(&name);
-    assert!(first.is_some() && crate::platform::Token::take(&name).is_none());
-    drop(first);
-    assert!(crate::platform::Token::take(&name).is_some());
+    #[test]
+    fn a_stopped_service_is_not_enough_the_cooler_has_to_say_so() {
+        let s = FakeService::default();
+        assert_eq!(stop(&s, false, true), Ok(true));
+        // Until the cooler has answered nothing is changed.
+        assert_eq!(s.trace.all(), ["halt", "ask", "disable", "halt"]);
+        // Somebody has to go on trying.
+        let s = FakeService::default();
+        assert_eq!(stop(&s, false, false), Ok(false));
+        s.trace.tail(&["disable", "halt", "ask for the lost one", "enable", "run"]);
+        let s = FakeService::default();
+        assert_eq!(stop(&s, true, false), Ok(true));
+        assert!(!s.trace.has("run"));
+    }
+    /// It has lost a cooler, or it has crashed at some time. That there is none to be seen now means nothing.
+    #[test]
+    fn a_service_that_failed_has_lost_a_cooler() {
+        let s = FakeService::default();
+        s.failed.store(true, SeqCst);
+        assert_eq!(stop(&s, false, true), Ok(true));
+        assert_eq!(s.trace.all(), ["halt", "disable", "halt", "ask for the lost one"]);
+    }
+    #[test]
+    fn a_service_that_does_not_stop_keeps_its_safety_net() {
+        let s = FakeService::default();
+        s.cannot_stop.store(true, SeqCst);
+        assert!(stop(&s, true, true).is_err());
+        assert_eq!(s.trace.all(), ["halt"]);
+        let s = FakeService::default();
+        s.comes_back.store(true, SeqCst);
+        assert_eq!(stop(&s, true, true), Err("It does not stop.".into()));
+        assert_eq!(s.trace.all(), ["halt", "ask", "disable", "halt", "enable", "run"]);
+        // The worst case has to be said aloud.
+        let s = FakeService::default();
+        s.cannot_run.store(true, SeqCst);
+        assert!(stop(&s, false, false).is_err_and(|e| e.contains("It does not start.") && e.contains("Check the cooler now.")));
+    }
+    #[test]
+    fn only_one_process_can_have_a_token() {
+        let name = format!(r"Local\noCUE test {}", std::process::id());
+        let first = crate::platform::Token::take(&name);
+        assert!(first.is_some() && crate::platform::Token::take(&name).is_none());
+        drop(first);
+        assert!(crate::platform::Token::take(&name).is_some());
+    }
 }
 #[test]
 fn reject_paths_and_control_characters_in_media_labels() {

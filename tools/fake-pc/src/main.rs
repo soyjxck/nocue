@@ -79,6 +79,11 @@ fn main() {
         process::exit(2);
     }
     let seconds = arguments.next().and_then(|text| text.to_str()?.parse().ok());
+    #[cfg(target_os = "linux")]
+    if let Err(e) = DataFolder::at(&folder) {
+        eprintln!("{e}");
+        process::exit(1);
+    }
     if let Err(problem) = std::fs::create_dir_all(&folder) {
         eprintln!("{problem}");
         process::exit(1);

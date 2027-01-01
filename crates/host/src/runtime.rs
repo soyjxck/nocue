@@ -18,7 +18,7 @@ use crate::{
     keys::{self, Keys},
     lighting::Lights,
     lock,
-    monitor::{Clients, Icue},
+    monitor::Clients,
     ms,
     options::Changed,
     peripheral::{self, Screens},
@@ -33,6 +33,9 @@ use nocue_core::{
     store::{Log, SettingsStore},
 };
 
+#[cfg(target_os = "linux")]
+pub(crate) const CONSOLE_WARNING: &str = "noCUE foreground service. Stop with Ctrl+C or SIGTERM.";
+#[cfg(windows)]
 pub(crate) const CONSOLE_WARNING: &str =
     "Ending this process by force leaves the fans frozen at their current speed. Stop noCUE with Ctrl+C to restore onboard cooling.";
 
@@ -144,8 +147,9 @@ fn keep_changes(host: &Supervisor, store: &dyn SettingsStore) {
     }
 }
 
+#[cfg(windows)]
 pub fn start(factory: Factory, folder: Option<&Path>, console: bool, ready: impl FnOnce() -> Result<(), String>) -> Result<i32, String> {
-    start_beside(|clock| Arc::new(Icue::new(clock)), factory, folder, console, ready)
+    start_beside(|clock| Arc::new(crate::monitor::Icue::new(clock)), factory, folder, console, ready)
 }
 
 /// `clients`: who knows whether iCUE runs.
@@ -162,6 +166,7 @@ pub(crate) fn start_beside(
     let hub = Arc::new(Hub::new(clock.clone(), log.clone(), Consent::recall(factory.memory)));
     let host = Supervisor::new(hub, Guard::new(Arc::new(platform::terminate)), clients(clock), Patience::default());
     platform::introduce(host.clone())?;
+    #[cfg(windows)]
     if !platform::stay_in_memory() {
         log.problem("Windows does not let noCUE keep its memory. It may react late when the PC runs out of it.");
     }
@@ -290,8 +295,14 @@ pub(crate) fn drive(
         memory: parts.memory_driver_installed,
         firmware: parts.firmware,
     });
+    #[cfg(windows)]
     let done = host.done.clone();
+    // Report a conflicting IPC owner to the foreground launcher immediately.
+    #[cfg(target_os = "linux")]
+    let _server = (parts.serve)(api as Arc<dyn Handler>)?;
+    #[cfg(windows)]
     let log = hub.log.clone();
+    #[cfg(windows)]
     workers.push(spawn("pipe", move || {
         let _ = attempt(|| match (parts.serve)(api as Arc<dyn Handler>) {
             Ok(_server) => while !done.wait(SECOND) {},

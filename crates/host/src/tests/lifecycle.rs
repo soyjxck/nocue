@@ -1161,6 +1161,7 @@ fn a_doubt_is_only_settled_by_a_look_that_began_after_it() {
 }
 
 #[test]
+#[cfg(windows)]
 fn what_the_service_needs_stays_in_memory() {
     assert!(crate::platform::stay_in_memory());
 }
