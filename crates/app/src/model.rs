@@ -900,6 +900,7 @@ SensorsData, SensorsDataState {
     left: ModelRc<SensorGroup> = Default::default() => get_left, set_left;
     right: ModelRc<SensorGroup> = Default::default() => get_right, set_right;
     nothing: String = Default::default() => get_nothing, set_nothing;
+    waiting: bool = Default::default() => get_waiting, set_waiting;
 } actions {
 }
 }

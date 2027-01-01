@@ -413,7 +413,7 @@ fn add_pictures(parts: &AppParts, pictures: &[IcueImage]) -> (usize, usize) {
 }
 
 fn report(service: &str, link: Link, notifications: Notifications) -> String {
-    let (service, build) = (service.trim_end(), desktop::windows_build());
-    let app = format!("App {VERSION}, link {link:?}\nWindows build {build}\nNotifications {}", notifications.brief());
+    let (service, system) = (service.trim_end(), desktop::system());
+    let app = format!("App {VERSION}, link {link:?}\n{system}\nNotifications {}", notifications.brief());
     format!("{service}\n\n{app}\n{}", troubles::report()).trim_end().to_string()
 }

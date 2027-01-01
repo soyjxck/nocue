@@ -221,10 +221,12 @@ fn help(d: &SettingsData) -> Node {
             note("Copy a short summary for a bug report without serial numbers or names."),
             row(vec![label("Community hardware tests"), button("Copy readings", true, action(d, SettingsData::invoke_copy_observations))]),
             note("Copy device types, versions, light layouts and readings. Names and serial numbers stay out. Nothing is sent."),
+            #[cfg(windows)]
             row(vec![
                 label("Review a device"),
                 button("Open reviewer", d.get_can_connect(), action(d, SettingsData::invoke_open_community)),
             ]),
+            #[cfg(windows)]
             note("Paste the readings, choose one device and mark what worked. Save a report to share yourself."),
             row(vec![label("Quit the app"), button("Quit noCUE", true, action(d, SettingsData::invoke_quit))]),
             #[cfg(windows)]

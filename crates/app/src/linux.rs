@@ -62,8 +62,10 @@ pub fn idle_time() -> Duration {
 pub fn ordinary_user() -> bool {
     false
 }
-pub fn windows_build() -> u32 {
-    0
+/// For a bug report.
+pub fn system() -> String {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    format!("Linux {}", release.trim()).trim_end().into()
 }
 pub fn is_switched_off(_: &str) -> bool {
     false
@@ -239,5 +241,12 @@ mod tests {
             assert!(begun.elapsed() < patience, "a zombie stays");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_bug_report_names_the_kernel() {
+        let system = system();
+        assert!(system.strip_prefix("Linux ").is_some_and(|release| release.starts_with(|c: char| c.is_ascii_digit())), "{system}");
+        assert!(!system.contains('\n'));
     }
 }

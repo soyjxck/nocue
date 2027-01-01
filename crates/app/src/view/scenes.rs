@@ -144,7 +144,9 @@ fn overview(w: &MainWindow, d: &SceneData, enabled: bool) -> Node {
     if has_scenes {
         body.push(note("A click switches at once. Whatever a scene leaves unchanged stays as usual."));
     } else {
-        body.push(note("A scene can change the lights, pump screen or cooling profile for a while, at night or during a game."));
+        // Only Windows says which program is in front.
+        let when = if cfg!(windows) { "at night or during a game" } else { "such as at night" };
+        body.push(note(format!("A scene can change the lights, pump screen or cooling profile for a while, {when}.")));
         body.push(ideas(&d, enabled));
     }
     col(body)
@@ -154,6 +156,7 @@ fn ideas(d: &SceneData, enabled: bool) -> Node {
     let mut items = Vec::new();
     for (id, name, description) in [
         ("night", "Night", "Dim amber lights, a dim clock on the pump and quiet fans, every day from 22:00 to 07:00."),
+        #[cfg(windows)]
         ("program", "For a program", "Use the Performance profile while a game or another program is in front."),
         ("dark", "Lights off", "Turn the lights off for a film. This scene only runs when you choose it."),
     ] {
@@ -279,12 +282,17 @@ fn conditions(d: &SceneData, enabled: bool) -> Node {
     let add = enabled && d.get_can_add();
     items.push(row(vec![
         button("A time of day", add, action(d, SceneData::invoke_add_time)),
+        #[cfg(windows)]
         button("A program", add, action(d, SceneData::invoke_add_program)),
+        #[cfg(windows)]
         button("PC locked", add, action(d, SceneData::invoke_add_locked)),
+        #[cfg(windows)]
         button("Monitors off", add, action(d, SceneData::invoke_add_dark)),
         button("Sensor reading", add && d.get_sensors().row_count() > 0, action(d, SceneData::invoke_add_sensor)),
         button("Alert", add, action(d, SceneData::invoke_add_alert)),
     ]));
+    #[cfg(target_os = "linux")]
+    items.push(note("On Linux, a scene can't follow programs, a locked screen or monitors that are off yet."));
     card("What brings it up", items)
 }
 

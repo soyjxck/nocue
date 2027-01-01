@@ -40,7 +40,17 @@ impl ReadingsPage {
             columns[column].push(SensorGroup { name, rows: model.show(rows) });
         }
         let data = window.global::<SensorsData>();
-        data.set_nothing(if columns[0].is_empty() { "Waiting for readings from the noCUE service." } else { "" }.into());
+        // Windows always has some readings of the PC itself. On Linux there can be none at all, and waiting doesn't change that.
+        let is_waiting = cfg!(windows) || session.state().is_none();
+        let nothing = if !columns[0].is_empty() {
+            ""
+        } else if is_waiting {
+            "Waiting for readings from the noCUE service."
+        } else {
+            "No sensors found. On Linux, noCUE only reads those of supported Corsair devices."
+        };
+        data.set_waiting(is_waiting);
+        data.set_nothing(nothing.into());
         let [left, right] = columns;
         data.set_left(self.columns[0].show(left));
         data.set_right(self.columns[1].show(right));

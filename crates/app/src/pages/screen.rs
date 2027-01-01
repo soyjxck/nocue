@@ -425,6 +425,9 @@ impl ScreenPage {
             Some(id) if data.get_is_many() => {
                 format!("{} isn't connected. Its settings wait for it here.", session.names().device(id))
             }
+            #[cfg(target_os = "linux")]
+            _ => "No pump screen found. noCUE can't control one on Linux yet.".into(),
+            #[cfg(windows)]
             _ => "No pump screen found. If your cooler has one, check its USB cable.".into(),
         });
         data.set_is_on(config.enabled);

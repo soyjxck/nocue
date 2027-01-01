@@ -293,7 +293,7 @@ fn pairing_guide_works_without_a_receiver_and_never_contacts_the_service() {
     assert!(ui.get_pairing_steps().contains("F6"));
     assert!(ui.get_bt_visible() && !ui.get_bt_ready());
     ui.invoke_bt_scan();
-    assert!(ui.get_bt_status().contains("demo"));
+    assert!(ui.get_bt_status().contains(if cfg!(windows) { "demo" } else { "Linux" }));
     assert_eq!(ui.get_pairing_second().items.row_count(), 0);
     ui.invoke_back();
     assert!(!ui.get_pairing());
@@ -892,7 +892,8 @@ fn diagnostics_hold_no_names() {
     s.data::<SettingsData>().invoke_copy_diagnostics();
     assert!(s.notice().starts_with("Copied."));
     let copied = clipboard.0.lock().expect("nobody panics here").to_lowercase();
-    assert!(copied.contains("nocue 0.1.0") && copied.contains("windows build"), "{copied}");
+    let system = if cfg!(windows) { "\nwindows build " } else { "\nlinux " };
+    assert!(copied.contains("nocue 0.1.0") && copied.contains(system), "{copied}");
     assert!(copied.contains("\nnotifications not available"), "{copied}");
     for name in ["USERNAME", "COMPUTERNAME"].into_iter().filter_map(|n| std::env::var(n).ok()) {
         assert!(!copied.contains(&name.to_lowercase()));

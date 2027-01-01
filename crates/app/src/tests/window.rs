@@ -501,6 +501,26 @@ fn a_screen_reader_hears_that_no_picture_is_chosen() {
     assert!(!find(&s, Role::Button, "Add pictures").is_disabled());
 }
 
+/// A button that can never do anything is worse than none.
+#[test]
+fn only_what_works_on_this_system_is_offered() {
+    let s = scene(Case::Normal);
+    let offered = |name| s.screen.control(Role::Button, name).is_some();
+    s.open(Page::Settings);
+    assert!(offered("Copy diagnostics") && offered("Save backup"));
+    assert_eq!(offered("Open reviewer"), cfg!(windows), "its page is only in the installed folder on Windows");
+    s.open(Page::Scenes);
+    let about = find(&s, Role::Label, "A scene can change the lights").label().unwrap_or_default().to_owned();
+    assert_eq!(about.contains("game"), cfg!(windows), "{about}");
+    assert!(offered("Add “Night”") && offered("Add “Lights off”"));
+    assert_eq!(offered("Add “For a program”"), cfg!(windows));
+    activate(&s, Role::Button, "Add “Night”");
+    assert!(offered("A time of day") && offered("Sensor reading") && offered("Alert"));
+    for name in ["A program", "PC locked", "Monitors off"] {
+        assert_eq!(offered(name), cfg!(windows), "{name}");
+    }
+}
+
 /// The warnings are notifications of Windows. Linux has none yet and no button to try them.
 #[cfg(windows)]
 #[test]

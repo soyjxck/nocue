@@ -13,7 +13,8 @@ pub(super) fn page(w: &MainWindow) -> Node {
     let data = w.global::<SensorsData>();
     let nothing = data.get_nothing();
     if !nothing.is_empty() {
-        return card("", vec![row(vec![badge("Waiting", Mood::Busy), note(nothing)])]);
+        let (name, mood) = if data.get_waiting() { ("Waiting", Mood::Busy) } else { ("Sensors", Mood::Notice) };
+        return card("", vec![row(vec![badge(name, mood), note(nothing)])]);
     }
 
     let p = Palette::new(w);

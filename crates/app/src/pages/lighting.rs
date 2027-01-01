@@ -571,6 +571,10 @@ fn no_lights(state: Option<&SystemState>) -> &'static str {
         Some(state) if state.cooling == CoolingStatus::Blocked => {
             "Another program is controlling the lights. The home page shows what to do."
         }
+        // No cable helps there: the service only reads.
+        #[cfg(target_os = "linux")]
+        Some(_) => "No lights found. noCUE can't control lights on Linux yet.",
+        #[cfg(windows)]
         Some(_) => "No lights found. Check the cooler's USB cable.",
     }
 }

@@ -175,7 +175,13 @@ const CONSENT: &str = "consent";
 /// Stands for a warning that the user asked for, to see whether warnings arrive.
 pub const TEST: &str = "test-warning";
 
-/// What to do about it. The service starts with Windows. On Linux the user starts it.
+/// Windows starts the service, and starts it again when it ends. On Linux the user does both.
+#[cfg(windows)]
+const LOST_SERVICE: &str = "The noCUE service is restarting. The pump and fans keep running.";
+#[cfg(target_os = "linux")]
+const LOST_SERVICE: &str = "The connection to nocue-service was lost. The pump and fans keep running.";
+
+/// What to do about it.
 #[cfg(windows)]
 const NO_SERVICE: &str = "The pump and fans keep running, but nothing can be shown or changed until the service is back. noCUE keeps trying. \
                           If this doesn't clear within a minute, restart your PC.";
@@ -187,7 +193,7 @@ pub fn connection(link: Link) -> Option<Message> {
     Some(match link {
         Link::Connected => return None,
         Link::Connecting => Message::new(Mood::Busy, "Connecting…", "Waiting for the noCUE service."),
-        Link::Reconnecting => Message::new(Mood::Busy, "Reconnecting…", "The noCUE service is restarting. The pump and fans keep running."),
+        Link::Reconnecting => Message::new(Mood::Busy, "Reconnecting…", LOST_SERVICE),
         Link::Unreachable => Message::new(Mood::Warning, "The noCUE service isn't answering", NO_SERVICE).about(SERVICE, Fix::None),
         Link::WrongVersion => Message::new(
             Mood::Warning,
@@ -482,7 +488,10 @@ impl Notifications {
             Self::OffInWindows => "turned off in Windows",
             Self::OffByAdministrator => "turned off by an administrator",
             Self::NotInStartMenu => "not available, because noCUE isn't in the start menu",
+            #[cfg(windows)]
             Self::Refused => "refused by Windows",
+            #[cfg(target_os = "linux")]
+            Self::Refused => "not available on Linux",
         }
     }
 
@@ -793,6 +802,7 @@ mod tests {
             let message = away(link);
             assert!(!message.text.is_empty() && !message.text.contains("pipe"), "{link:?}");
         }
+        assert_eq!(away(Link::Reconnecting).text.contains("restarting"), cfg!(windows), "nobody does that on Linux");
         assert_eq!(away(Link::Connected).mood, Mood::Busy);
     }
 

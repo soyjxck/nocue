@@ -17,6 +17,15 @@ use crate::{
     shell::Question,
 };
 
+#[cfg(windows)]
+const NO_BLUETOOTH: &str = "Bluetooth pairing is unavailable in the demo.";
+#[cfg(target_os = "linux")]
+const NO_BLUETOOTH: &str = "noCUE can't pair Bluetooth devices on Linux. Use the Bluetooth settings of your desktop.";
+#[cfg(windows)]
+const NO_WATCH: &str = "Live verification is unavailable in the demo.";
+#[cfg(target_os = "linux")]
+const NO_WATCH: &str = "noCUE can't check a new pairing on Linux yet.";
+
 #[derive(Default)]
 pub struct Guide {
     pub open: bool,
@@ -209,7 +218,7 @@ impl Guide {
             };
         }
         if !core.firmware.enabled {
-            "Live verification is unavailable in the demo.".into()
+            NO_WATCH.into()
         } else if !ready {
             "Wait for the service, close competing tools and finish any update first.".into()
         } else if !self.outcome.is_empty() {
@@ -328,7 +337,7 @@ impl Guide {
             if core.firmware.bluetooth_busy {
                 "Waiting for Windows. Check for a pairing prompt."
             } else if !core.firmware.enabled {
-                "Bluetooth pairing is unavailable in the demo."
+                NO_BLUETOOTH
             } else if !ready {
                 "Wait for the service, close other device tools and finish any update first."
             } else if self.scanning {

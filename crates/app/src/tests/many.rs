@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::Role;
 use nocue_core::{
     config::{DeviceConfig, EffectKind, RuleKind, ScreenFace, channel_key},
-    ipc::Request,
+    ipc::{Request, ServiceEvent},
     option::OptionValue,
     sensor::ids,
     state::DeviceKind,
@@ -905,6 +905,30 @@ fn the_demo_uses_a_profile_that_can_be_changed() {
 }
 
 // Sensors
+
+/// On a PC with Linux and nothing from Corsair it used to say for ever that readings would come.
+#[test]
+fn nobody_waits_for_sensors_that_do_not_exist() {
+    let s = on(Case::NoCooler, Page::Sensors);
+    let data = s.data::<SensorsData>();
+    s.act(|app| app.on_event(ServiceEvent::State(Arc::default())));
+    let nothing = data.get_nothing();
+    assert_eq!((data.get_left().row_count(), data.get_waiting()), (0, cfg!(windows)));
+    assert!(nothing.starts_with(if cfg!(windows) { "Waiting for" } else { "No sensors found." }), "{nothing}");
+}
+
+/// Lights and screens are not read at all there, so a cable is not the reason.
+#[test]
+fn nobody_looks_for_a_loose_cable_when_nocue_only_reads() {
+    let s = on(Case::NoCooler, Page::Lighting);
+    s.act(|app| app.on_event(ServiceEvent::State(Arc::default())));
+    let lights = s.data::<LightingData>().get_no_lights();
+    s.open(Page::Screen);
+    for text in [lights.to_string(), s.data::<ScreenData>().get_no_screen().to_string()] {
+        assert!(text.starts_with("No ") && text.contains("found."), "{text}");
+        assert_eq!((text.contains("USB cable"), text.contains("on Linux yet")), (cfg!(windows), cfg!(target_os = "linux")), "{text}");
+    }
+}
 
 #[test]
 fn every_sensor_is_listed_with_what_it_belongs_to() {

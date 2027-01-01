@@ -382,6 +382,11 @@ fn read_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&text))
 }
 
+/// For a bug report.
+pub fn system() -> String {
+    format!("Windows build {}", windows_build())
+}
+
 /// 0 when Windows doesn't say.
 pub fn windows_build() -> u32 {
     read_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber")
