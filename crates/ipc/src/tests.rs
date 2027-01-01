@@ -757,6 +757,19 @@ fn a_name_that_is_taken_is_waited_for_and_never_shared() {
     assert!(Raw::connect(&name).works());
 }
 
+/// Linux gives the name back as soon as its owner is gone, even after a crash. So whoever has it is alive, and nobody waits for it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_name_that_is_taken_is_refused_at_once_and_never_shared() {
+    let (name, service) = (new_name(), Service::new());
+    let first = serve(&name, &service);
+    let start = || Server::with(&name, service.clone(), Arc::new(Notes::default()), limits());
+    assert!(start().is_err_and(|error| error.contains("could not be set up")));
+    assert!(Raw::connect(&name).works());
+    drop(first);
+    until("the name is free", || start().is_ok_and(|_second| Raw::connect(&name).works()));
+}
+
 #[test]
 #[cfg(windows)]
 fn windows_applied_exactly_the_rights_we_meant() {
@@ -872,6 +885,7 @@ fn a_request_whose_answer_got_lost_is_not_sent_again() {
                 if seen {
                     break;
                 }
+                assert!(!call.is_finished(), "the request was given up before it was sent");
             }
             drop(open);
             let error = call.join().unwrap().unwrap_err();
@@ -880,6 +894,9 @@ fn a_request_whose_answer_got_lost_is_not_sent_again() {
         let mut ends = trap.catch(&name);
         Trap::greet(&mut ends, VERSION);
         assert!(wire::read_head(&mut ends.reader, Some(ms(300)), SECOND).is_err(), "sent twice");
+        // The next request needs a connection that is still there, so the client has to know first that this one is not.
+        drop(ends);
+        until("the loss", || heard.statuses().ends_with('d'));
     }
 }
 

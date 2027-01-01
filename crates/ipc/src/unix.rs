@@ -42,13 +42,20 @@ impl Event {
 }
 pub struct Link(UnixStream, Event);
 impl Link {
-    fn transfer(&self, result: io::Result<usize>) -> io::Result<usize> {
-        if self.1.is_set() {
-            return Err(io::ErrorKind::ConnectionAborted.into());
-        }
-        match result {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(io::ErrorKind::TimedOut.into()),
-            other => other,
+    /// One read or write. `prepare` sets how long it may take, and fails once there is no time left.
+    fn transfer(&self, prepare: impl Fn() -> io::Result<()>, mut act: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {
+        loop {
+            prepare()?;
+            let result = act();
+            if self.1.is_set() {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            match result {
+                // A signal, or the process was stopped for a while. The connection is as good as before.
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
+                other => return other,
+            }
         }
     }
     pub fn close(&self) {
@@ -76,8 +83,8 @@ fn remaining(t: Instant) -> io::Result<Duration> {
 pub struct Reader(Arc<Link>);
 impl Reader {
     pub fn read(&mut self, b: &mut [u8], until: Option<Instant>) -> io::Result<usize> {
-        self.0.0.set_read_timeout(until.map(remaining).transpose()?)?;
-        match self.0.transfer((&self.0.0).read(b))? {
+        let mut stream = &self.0.0;
+        match self.0.transfer(|| stream.set_read_timeout(until.map(remaining).transpose()?), || stream.read(b))? {
             0 => Err(io::ErrorKind::UnexpectedEof.into()),
             n => Ok(n),
         }
@@ -94,8 +101,8 @@ pub struct Writer(Arc<Link>);
 impl Writer {
     pub fn write_all(&mut self, mut b: &[u8], until: Instant) -> io::Result<()> {
         while !b.is_empty() {
-            self.0.0.set_write_timeout(Some(remaining(until)?))?;
-            let n = self.0.transfer((&self.0.0).write(b))?;
+            let mut stream = &self.0.0;
+            let n = self.0.transfer(|| stream.set_write_timeout(Some(remaining(until)?)), || stream.write(b))?;
             if n == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
@@ -174,7 +181,57 @@ mod tests {
         client.link.close();
         assert!(server.reader.read_exact(&mut [0], Some(until)).is_err());
         drop(listener);
-        assert!(Listener::create(&name, true).is_ok());
+        // A process that another test starts at this very moment holds on to the name until it runs its own program.
+        while Listener::create(&name, true).is_err() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    /// Ctrl+Z and `fg` do this to a service in a terminal. Linux then ends a read that has a deadline, although nothing is wrong with the
+    /// connection.
+    #[test]
+    fn a_process_that_was_stopped_and_continued_keeps_its_connection() {
+        use rustix::process::{Pid, Signal, kill_process};
+        const NAME: &str = "NOCUE_TEST_STOPPED";
+        let until = Instant::now() + Duration::from_secs(10);
+        // The same test in a process of its own, because every thread of it stands still for a moment.
+        if let Ok(name) = std::env::var(NAME) {
+            let (mut client, _) = connect(&name).unwrap();
+            client.writer.write_all(b"ready", until).unwrap();
+            let mut word = [0; 5];
+            client.reader.read_exact(&mut word, Some(until)).expect("the rest of the conversation");
+            assert_eq!(&word, b"still");
+            return;
+        }
+        let name = format!("stopped.{}", std::process::id());
+        let mut listener = Listener::create(&name, true).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pipe::tests::a_process_that_was_stopped_and_continued_keeps_its_connection"])
+            .env(NAME, &name)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(listener.accept(&Event::default()).unwrap());
+        let mut server = listener.take_ends().unwrap();
+        server.reader.read_exact(&mut [0; 5], Some(until)).unwrap();
+        let state = || std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap().rsplit(')').next().unwrap().as_bytes()[1];
+        let wait_for = |is_stopped: bool| {
+            while (state() == b'T') != is_stopped {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let pid = Pid::from_raw(child.id() as i32).unwrap();
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(20));
+            kill_process(pid, Signal::STOP).unwrap();
+            wait_for(true);
+            kill_process(pid, Signal::CONT).unwrap();
+            wait_for(false);
+        }
+        server.writer.write_all(b"still", until).unwrap();
+        let end = child.wait_with_output().unwrap();
+        assert!(end.status.success(), "{}", String::from_utf8_lossy(&end.stdout));
     }
     #[test]
     fn deadlines_and_bad_handshakes_are_enforced() {
