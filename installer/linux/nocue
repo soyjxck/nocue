@@ -10,18 +10,30 @@ case "$*" in
 esac
 if [ "$(id -u)" = 0 ]; then echo 'Launch noCUE as your desktop user.' >&2; exit 1; fi
 unset NOCUE_PIPE
+window=
 "$here/nocue-service" "$@" &
 service=$!
-stop_service() {
+stop_session() {
+    if [ -n "$window" ]; then kill -TERM "$window" 2>/dev/null || :; fi
     kill -TERM "$service" 2>/dev/null || :
-    wait "$service" || :
+    wait || :
 }
-trap stop_service EXIT
+trap stop_session EXIT
 trap 'exit 1' HUP INT TERM
-# Never attach to an existing controller under the guise of --no-hardware.
-sleep 0.4
-if ! kill -0 "$service" 2>/dev/null; then
-    echo 'Could not start a private service. If one is already running, open noCUE directly.' >&2
-    exit 1
-fi
-"$here/noCUE"
+# Never attach to an existing controller under the guise of --no-hardware. This service is the only one as soon as it has its lock.
+tries=0
+until grep -qs " WRITE *$service " /proc/locks; do
+    if [ "$tries" -ge 100 ] || ! kill -0 "$service" 2>/dev/null; then
+        echo 'Could not start a private service. If one is already running, open noCUE directly.' >&2
+        exit 1
+    fi
+    tries=$((tries + 1))
+    sleep 0.1
+done
+# In the background, because a shell only reacts to a signal once the program in front has ended.
+"$here/noCUE" &
+window=$!
+result=0
+wait "$window" || result=$?
+window=
+exit "$result"
