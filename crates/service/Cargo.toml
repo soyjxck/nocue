@@ -9,23 +9,25 @@ publish.workspace = true
 
 [dependencies]
 nocue-core.workspace = true
-nocue-board.workspace = true
-nocue-cooler.workspace = true
 nocue-engine.workspace = true
-nocue-headset.workspace = true
 nocue-hid.workspace = true
 nocue-host.workspace = true
-nocue-hydro.workspace = true
 nocue-ipc.workspace = true
 nocue-known.workspace = true
+nocue-screen.workspace = true
+nocue-store.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nocue-board.workspace = true
+nocue-cooler.workspace = true
+nocue-headset.workspace = true
+nocue-hydro.workspace = true
 nocue-lcd.workspace = true
 nocue-legacy.workspace = true
 nocue-link.workspace = true
 nocue-nodes.workspace = true
 nocue-peripheral.workspace = true
 nocue-psu.workspace = true
-nocue-screen.workspace = true
-nocue-store.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

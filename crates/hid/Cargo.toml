@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 nocue-core.workspace = true
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Communication",
@@ -22,8 +23,12 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_System_Pipes"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nocue-known.workspace = true
+rustix = { version = "1.1.7", features = ["fs"] }

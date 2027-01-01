@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 nocue-core.workspace = true
 serde_json.workspace = true
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -23,3 +24,6 @@ windows = { workspace = true, features = [
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.7", features = ["net", "process", "fs"] }

@@ -13,6 +13,7 @@ nocue-engine.workspace = true
 nocue-hands.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -40,3 +41,6 @@ nocue-ipc.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+chrono = "0.4.42"

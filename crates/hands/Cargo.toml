@@ -11,6 +11,7 @@ publish.workspace = true
 nocue-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security",
     "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_RemoteDesktop",

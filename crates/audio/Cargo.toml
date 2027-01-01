@@ -25,6 +25,7 @@ required-features = ["apo-prototype"]
 
 [dependencies]
 nocue-headset.workspace = true
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",

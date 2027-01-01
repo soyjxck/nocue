@@ -61,3 +61,11 @@ opt-level = 2
 # Draws the preview in the app, 30 times a second.
 [profile.dev.package.nocue-screen]
 opt-level = 2
+
+[profile.deck]
+inherits = "dev"
+debug = 0
+incremental = false
+
+[profile.deck.package."*"]
+opt-level = 0

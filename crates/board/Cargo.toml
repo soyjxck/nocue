@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 nocue-core.workspace = true
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Wdk_Graphics_Direct3D",
     "Win32_Foundation",
