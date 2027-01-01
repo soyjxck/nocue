@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     fs,
-    os::windows::fs::OpenOptionsExt,
     sync::Arc,
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -178,7 +179,10 @@ fn two_files_of_limited_size_and_the_history_survives_a_restart() {
 #[test]
 fn a_disk_that_does_not_work_costs_lines_but_no_time() {
     let place = Place::new();
+    #[cfg(windows)]
     let held = fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(place.path("service.log")).unwrap();
+    #[cfg(target_os = "linux")]
+    let held = place.block("service.log");
     let log = open(&place);
     let start = Instant::now();
     for n in 0..5000 {
@@ -193,7 +197,10 @@ fn a_disk_that_does_not_work_costs_lines_but_no_time() {
     assert!(place.read("service.log").contains("Better now"));
 
     // Somebody who takes a short look costs nothing.
+    #[cfg(windows)]
     let held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path("service.log")).unwrap();
+    #[cfg(target_os = "linux")]
+    let held = fs::File::open(place.path("service.log")).unwrap();
     log.event("Seen by a scanner");
     thread::sleep(ms(50));
     drop(held);

@@ -13,6 +13,7 @@ use crate::{DataFolder, files, lock, win};
 
 const CURRENT: &str = "firmware.pause";
 const NEXT: &str = "firmware.new";
+#[cfg(windows)]
 pub const FILES: [&str; 2] = [CURRENT, NEXT];
 const MAX_BYTES: usize = 4096;
 const FORMAT: u8 = 1;

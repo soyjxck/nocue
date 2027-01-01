@@ -20,7 +20,7 @@ mod settings;
 #[cfg_attr(target_os = "linux", path = "unix.rs")]
 mod win;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

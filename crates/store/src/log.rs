@@ -17,6 +17,7 @@ use crate::{DataFolder, files, lock, private};
 
 const CURRENT: &str = "service.log";
 const OLD: &str = "service.log.old";
+#[cfg(windows)]
 pub const FILES: [&str; 2] = [CURRENT, OLD];
 
 /// Of each of the two files.

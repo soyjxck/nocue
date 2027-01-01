@@ -14,8 +14,12 @@ use nocue_core::store::{Log, NoLog};
 
 use crate::{DataFolder, lock};
 
+mod files;
 mod firmware;
+#[cfg(windows)]
 mod folder;
+#[cfg(target_os = "linux")]
+mod linux;
 mod log;
 mod media;
 mod settings;
@@ -41,9 +45,28 @@ impl Place {
     fn new() -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/store").join(name);
+        let above = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/store");
+        fs::create_dir_all(&above).unwrap();
+        let path = std::path::absolute(above.join(name)).unwrap();
+        #[cfg(windows)]
         fs::create_dir_all(&path).unwrap();
-        Self(std::path::absolute(path).unwrap())
+        // noCUE refuses a folder that others can look into.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        }
+        Self(path)
+    }
+
+    /// Keeps noCUE from replacing or deleting a file. Windows does that while somebody has it open. Linux never does, so there a folder takes
+    /// its place. Not even root can write over that.
+    #[cfg(target_os = "linux")]
+    fn block(&self, name: &str) -> Blocked {
+        let (path, aside) = (self.path(name), self.0.with_extension("aside"));
+        let _ = fs::rename(&path, &aside);
+        fs::create_dir_all(path.join("in the way")).unwrap();
+        Blocked { path, aside }
     }
 
     fn folder(&self) -> Arc<DataFolder> {
@@ -74,6 +97,21 @@ impl Place {
 impl Drop for Place {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Everything is as it was once this is dropped.
+#[cfg(target_os = "linux")]
+struct Blocked {
+    path: PathBuf,
+    aside: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.path).unwrap();
+        let _ = fs::rename(&self.aside, &self.path);
     }
 }
 

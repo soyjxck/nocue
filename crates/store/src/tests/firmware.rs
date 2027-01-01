@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{fs, os::windows::fs::OpenOptionsExt};
+use std::fs;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 
 use nocue_core::firmware::{FirmwareStore, FirmwareTarget};
 
 use super::Place;
-use crate::{DataFolder, FileFirmware};
+#[cfg(windows)]
+use crate::DataFolder;
+use crate::FileFirmware;
 
 fn target() -> FirmwareTarget {
     FirmwareTarget { id: "mouse:AB12345".into(), pid: 0x1BAC, version: "1.6.26".into() }
@@ -75,7 +79,11 @@ fn a_failed_commit_preserves_the_existing_pause() {
     let place = Place::new();
     let store = FileFirmware::open(Some(place.folder()));
     store.save(&target()).unwrap();
+    #[cfg(windows)]
     let held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path("firmware.pause")).unwrap();
+    // The pause can still be read, so this is the commit that fails.
+    #[cfg(target_os = "linux")]
+    let held = place.block("firmware.new");
     assert!(store.clear_if(&target()).is_err());
     drop(held);
     assert_eq!(store.load(), Ok(Some(target())));
@@ -88,8 +96,13 @@ fn a_stale_temporary_link_is_never_truncated_and_uninstall_owns_only_our_files()
     place.write("keep", b"unrelated");
     fs::hard_link(place.path("keep"), place.path("firmware.new")).unwrap();
     FileFirmware::open(Some(place.folder())).save(&target()).unwrap();
-    place.write("firmware.new", b"incomplete");
-    assert!(DataFolder::at(&place.0).unwrap().remove().is_err());
-    assert_eq!(place.names(), ["keep"]);
+    assert_eq!(place.names(), ["firmware.pause", "keep"]);
     assert_eq!(place.read("keep"), "unrelated");
+    #[cfg(windows)]
+    {
+        place.write("firmware.new", b"incomplete");
+        assert!(DataFolder::at(&place.0).unwrap().remove().is_err());
+        assert_eq!(place.names(), ["keep"]);
+        assert_eq!(place.read("keep"), "unrelated");
+    }
 }

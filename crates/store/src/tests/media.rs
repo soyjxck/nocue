@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     any::Any,
     fs,
-    os::windows::fs::OpenOptionsExt,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -252,8 +253,11 @@ fn a_picture_that_cannot_be_deleted_is_not_hidden() {
     let place = Place::new();
     let media = open(&place);
     let items = [add(&media, "a", &[GOOD]).unwrap(), add(&media, "b", &[GOOD]).unwrap()];
-    let path = place.path(&(items[0].id.clone() + ".media"));
-    let held = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+    let name = items[0].id.clone() + ".media";
+    #[cfg(windows)]
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path(&name)).unwrap();
+    #[cfg(target_os = "linux")]
+    let held = place.block(&name);
     assert!(media.remove(&items[0].id).unwrap_err().contains("could not be deleted"));
     assert_eq!(media.list().unwrap(), items);
     drop(held);
@@ -266,7 +270,11 @@ fn a_place_is_free_only_when_the_picture_is_really_gone() {
     let place = Place::new();
     let media = open_with(&place, Limits { pictures: 1, ..LIMITS }).0;
     let item = add(&media, "a", &[GOOD]).unwrap();
-    let held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path(&(item.id.clone() + ".media"))).unwrap();
+    let name = item.id.clone() + ".media";
+    #[cfg(windows)]
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path(&name)).unwrap();
+    #[cfg(target_os = "linux")]
+    let held = place.block(&name);
     thread::scope(|scope| {
         let removing = scope.spawn(|| media.remove(&item.id));
         while !removing.is_finished() {
@@ -281,6 +289,7 @@ fn a_place_is_free_only_when_the_picture_is_really_gone() {
 }
 
 #[test]
+#[cfg(windows)]
 fn pictures_in_use_at_the_start_are_not_left_out() {
     let place = Place::new();
     let media = open(&place);

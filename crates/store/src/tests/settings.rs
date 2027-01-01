@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     fs,
-    os::windows::fs::OpenOptionsExt,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -154,6 +155,7 @@ fn with_nothing_to_read_cooling_is_not_trusted_until_the_user_saves_it() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_file_in_use_at_the_start_does_not_bring_old_settings_back() {
     let place = Place::new();
     let settings = load(&place);
@@ -187,7 +189,10 @@ fn a_save_that_fails_changes_nothing() {
     set(&settings, 60).unwrap();
     let before = settings.current();
     let same = |settings: &FileSettings| Arc::ptr_eq(&settings.current().config, &before.config);
+    #[cfg(windows)]
     let held = fs::OpenOptions::new().read(true).share_mode(0).open(place.path("config.json")).unwrap();
+    #[cfg(target_os = "linux")]
+    let held = place.block("config.json");
     let error = set(&settings, 90).unwrap_err();
     assert!(error.contains("free space") && same(&settings), "{error}");
     drop(held);
