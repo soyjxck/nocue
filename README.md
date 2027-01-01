@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="docs/images/nocue.svg" alt="noCUE icon" width="112">
-
-# noCUE
+<a href="https://soyjxck.github.io/nocue/"><img src=".github/project-header.svg" width="100%" alt="noCUE — Corsair hardware control"></a>
 
 **A free, open-source alternative to Corsair iCUE for Windows.**
 
