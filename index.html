@@ -1,0 +1,1002 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>noCUE — Free, open-source control for Corsair hardware</title>
+    <meta
+      name="description"
+      content="Control Corsair fans, pumps, RGB lighting and LCDs with noCUE, a free, open-source Windows app. Check your hardware and download the preview."
+    />
+    <link rel="canonical" href="https://soyjxck.github.io/nocue/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://soyjxck.github.io/nocue/" />
+    <meta property="og:title" content="noCUE — Corsair control for Windows" />
+    <meta
+      property="og:description"
+      content="Set fan curves, sync RGB lighting and customize your pump display. Free and open source."
+    />
+    <meta property="og:image" content="https://soyjxck.github.io/nocue/assets/home.png" />
+    <meta
+      property="og:image:alt"
+      content="The noCUE demo showing coolant temperature, pump speed and six fans."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="assets/nocue.svg" />
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="style.css" />
+    <noscript>
+      <style>
+        .switch, .palette, .lookup-panel { display: none; }
+      </style>
+    </noscript>
+    <script defer src="devices.js"></script>
+    <script defer src="script.js"></script>
+  </head>
+  <body id="top">
+    <a href="#main" class="skip">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a href="#top" class="brand" aria-label="noCUE home">
+          <img src="assets/nocue.svg" alt="" width="35" height="35" />
+          noCUE
+        </a>
+        <nav aria-label="Main">
+          <a href="#tour">Tour</a>
+          <a href="#features">Features</a>
+          <a href="#devices">Devices</a>
+          <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/DEVELOPMENT.md">
+            Docs
+            <svg
+              aria-hidden="true"
+              class="ico out"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 19 19 5M6 5h13v13" />
+            </svg>
+          </a>
+        </nav>
+        <div class="resources">
+          <a class="github-link" href="https://github.com/soyjxck/nocue" aria-label="GitHub repository">
+            <svg
+              aria-hidden="true"
+              class="ico github"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                stroke="none"
+                fill="currentColor"
+                d="M12 .8a11.5 11.5 0 0 0-3.63 22.41c.58.11.79-.25.79-.55l-.02-2.15c-3.2.7-3.88-1.35-3.88-1.35-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.09 1.77 1.2 1.77 1.2 1.03 1.76 2.69 1.25 3.35.95.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.25.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.91 10.91 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.12 3.05a4.44 4.44 0 0 1 1.18 3.09c0 4.42-2.7 5.4-5.26 5.69.42.36.78 1.06.78 2.14l-.01 3.15c0 .3.21.66.79.55A11.5 11.5 0 0 0 12 .8Z"
+              />
+            </svg>
+            <span>GitHub</span>
+          </a>
+          <a class="tip" href="https://ko-fi.com/soyjack" aria-label="Support noCUE on Ko-fi">
+            <svg
+              aria-hidden="true"
+              class="ico coffee"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M3 8h14v6a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6zM17 9h1a3.5 3.5 0 0 1 0 7h-1M6 3v1.5M10 3v1.5M14 3v1.5"
+              />
+            </svg>
+            <span>Ko-fi</span>
+          </a>
+          <fieldset class="themes" hidden>
+            <legend class="sr-only">Website theme</legend>
+            <label title="Use system theme">
+              <input class="sr-only" type="radio" name="appearance" value="system" checked />
+              <span>
+                <span class="sr-only">Use system theme</span>
+                <svg
+                  aria-hidden="true"
+                  class="ico"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="2.5" y="4" width="19" height="13" rx="2.5" />
+                  <path d="M8 20.5h8M12 17v3" />
+                </svg>
+              </span>
+            </label>
+            <label title="Light theme">
+              <input class="sr-only" type="radio" name="appearance" value="light" />
+              <span>
+                <span class="sr-only">Light theme</span>
+                <svg
+                  aria-hidden="true"
+                  class="ico"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="12" cy="12" r="4" />
+                  <path
+                    d="M12 1.75V4m0 16v2.25M1.75 12H4m16 0h2.25M4.75 4.75l1.6 1.6m11.3 11.3 1.6 1.6M4.75 19.25l1.6-1.6m11.3-11.3 1.6-1.6"
+                  />
+                </svg>
+              </span>
+            </label>
+            <label title="Dark theme">
+              <input class="sr-only" type="radio" name="appearance" value="dark" />
+              <span>
+                <span class="sr-only">Dark theme</span>
+                <svg
+                  aria-hidden="true"
+                  class="ico"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M20.8 14a9.15 9.15 0 0 1-10.87-10.8 9.15 9.15 0 1 0 10.87 10.8Z" />
+                </svg>
+              </span>
+            </label>
+          </fieldset>
+        </div>
+        <details class="menu">
+          <summary aria-label="Navigation">
+            <span></span>
+            <span></span>
+          </summary>
+          <div>
+            <a href="#tour">Tour</a>
+            <a href="#features">Features</a>
+            <a href="#devices">Devices</a>
+            <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/DEVELOPMENT.md">Docs</a>
+            <a href="#help">Getting started</a>
+            <a class="mobile-github" href="https://github.com/soyjxck/nocue">GitHub</a>
+            <a href="https://ko-fi.com/soyjack">Support on Ko-fi</a>
+          </div>
+        </details>
+      </div>
+    </header>
+    <main id="main">
+      <section class="hero wrap">
+        <div class="intro">
+          <a class="version" href="https://github.com/soyjxck/nocue/releases/tag/v0.5.1">
+            <i></i>
+            v0.5.1 preview
+            <b>·</b>
+            Windows x64
+            <svg
+              aria-hidden="true"
+              class="ico out"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 19 19 5M6 5h13v13" />
+            </svg>
+          </a>
+          <h1>
+            Corsair control.
+            <br />
+            <em>Without iCUE.</em>
+          </h1>
+          <p>
+            Set fan curves, sync RGB lighting and customize your pump display in one free, open-source
+            Windows app.
+          </p>
+          <div class="actions">
+            <a
+              class="primary"
+              href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"
+            >
+              <svg
+                aria-hidden="true"
+                class="ico windows"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path
+                  fill="currentColor"
+                  stroke="none"
+                  d="M2 2h9.2v9.2H2zm10.8 0H22v9.2h-9.2zM2 12.8h9.2V22H2zm10.8 0H22V22h-9.2z"
+                />
+              </svg>
+              Download for Windows
+            </a>
+            <a href="#devices" class="secondary">
+              Check compatibility
+              <svg
+                aria-hidden="true"
+                class="ico arrow"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M5 12h14m-6-6 6 6-6 6" />
+              </svg>
+            </a>
+          </div>
+        </div>
+        <div class="art">
+          <!-- Clip both themes to the fan frame in the original 1280 px artwork. -->
+          <svg class="silhouette" width="0" height="0" aria-hidden="true">
+            <defs>
+              <clipPath id="fan-frame" clipPathUnits="objectBoundingBox">
+                <path
+                  transform="scale(.00078125)"
+                  d="M246 76 Q258 30 308 36 L1142 166 Q1171 171 1180 201 L1214 287 Q1220 303 1216 320 L1062 1172 Q1052 1227 994 1219 L113 1025 Q82 1019 65 995 L33 932 Q20 911 27 884 Z"
+                />
+              </clipPath>
+            </defs>
+          </svg>
+          <div class="fan">
+            <img
+              width="1280"
+              height="1280"
+              fetchpriority="high"
+              src="assets/fan.png"
+              alt="Illustration of an illuminated PC cooling fan"
+            />
+          </div>
+          <div class="palette" role="group" aria-label="Preview fan colors">
+            <span id="color-name" aria-live="polite">Spectrum</span>
+            <button aria-label="Spectrum" data-color="0" aria-pressed="true"></button>
+            <button aria-label="Ice" data-color="1" aria-pressed="false"></button>
+            <button aria-label="Amber" data-color="2" aria-pressed="false"></button>
+            <button aria-label="Orchid" data-color="3" aria-pressed="false"></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="exhibit" id="tour" aria-labelledby="tour-title">
+        <h2 id="tour-title" class="sr-only">Tour the desktop app</h2>
+        <svg id="wind" viewBox="0 0 1500 715" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="wrap">
+          <div class="gallery">
+            <div class="switch" role="group" aria-label="App screenshots">
+              <button data-shot="home" aria-pressed="true">
+                <svg
+                  aria-hidden="true"
+                  class="ico home"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M3 10 12 3l9 7v11H3ZM10 20v-7h4v7" />
+                </svg>
+                Home
+              </button>
+              <button data-shot="cooling" aria-pressed="false">
+                <svg
+                  aria-hidden="true"
+                  class="ico cooling"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="12" cy="12" r="2" />
+                  <path d="M10 10C0 6 14-3 14 6l-1 4m1 2c9-7 11 9 4 6l-5-4m-1 0C13 26-2 19 5 14l5-2" />
+                </svg>
+                Cooling
+              </button>
+              <button data-shot="lighting" aria-pressed="false">
+                <svg
+                  aria-hidden="true"
+                  class="ico lighting"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M8 16c0-3-3-3-3-8a7 7 0 0 1 14 0c0 5-3 5-3 8zM9 20h6" />
+                </svg>
+                Lighting
+              </button>
+              <button data-shot="screen" aria-pressed="false">
+                <svg
+                  aria-hidden="true"
+                  class="ico screen"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="2" y="4" width="20" height="14" rx="3" />
+                  <path d="M8 22h8m-4-4v3" />
+                </svg>
+                Screen
+              </button>
+            </div>
+            <figure>
+              <div class="window">
+                <div data-view="home">
+                  <a
+                    class="shot-dark"
+                    href="assets/home.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/home.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Home showing coolant temperature, pump speed and six fan speeds."
+                    />
+                  </a>
+                  <a
+                    class="shot-light"
+                    href="assets/home-light.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/home-light.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Home showing coolant temperature, pump speed and six fan speeds."
+                    />
+                  </a>
+                </div>
+                <div data-view="cooling" hidden>
+                  <a
+                    class="shot-dark"
+                    href="assets/cooling.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/cooling.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Cooling with a custom fan curve and a selected temperature point."
+                    />
+                  </a>
+                  <a
+                    class="shot-light"
+                    href="assets/cooling-light.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/cooling-light.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Cooling with a custom fan curve and a selected temperature point."
+                    />
+                  </a>
+                </div>
+                <div data-view="lighting" hidden>
+                  <a
+                    class="shot-dark"
+                    href="assets/lighting.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/lighting.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Lighting with effect previews and controls for individual zones."
+                    />
+                  </a>
+                  <a
+                    class="shot-light"
+                    href="assets/lighting-light.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/lighting-light.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Lighting with effect previews and controls for individual zones."
+                    />
+                  </a>
+                </div>
+                <div data-view="screen" hidden>
+                  <a
+                    class="shot-dark"
+                    href="assets/screen.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/screen.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Screen with a round coolant gauge and a selection of display layouts."
+                    />
+                  </a>
+                  <a
+                    class="shot-light"
+                    href="assets/screen-light.png"
+                    target="_blank"
+                    rel="noopener"
+                    title="Open full-size screenshot in a new tab"
+                  >
+                    <img
+                      loading="lazy"
+                      src="assets/screen-light.png"
+                      width="1230"
+                      height="826"
+                      alt="noCUE Screen with a round coolant gauge and a selection of display layouts."
+                    />
+                  </a>
+                </div>
+              </div>
+              <figcaption>
+                <div aria-live="polite">
+                  <span data-view="home">
+                    Check coolant temperature, pump speed and fan speeds at a glance.
+                  </span>
+                  <span data-view="cooling" hidden>
+                    Move a point on the curve to set the fan speed at that temperature.
+                  </span>
+                  <span data-view="lighting" hidden>
+                    Preview an effect and choose which lighting zones use it.
+                  </span>
+                  <span data-view="screen" hidden>
+                    Choose a layout, select a sensor and rotate the display to match your pump.
+                  </span>
+                </div>
+                <small>Demo PC · Simulated readings</small>
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+      <section class="wrap features" id="features" aria-labelledby="feature-title">
+        <div class="kicker mono">
+          <i></i>
+          Features
+        </div>
+        <div class="feature-heading">
+          <h2 id="feature-title">Inside noCUE.</h2>
+          <a class="link" href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/DEVELOPMENT.md">
+            Read the feature guide
+            <svg
+              aria-hidden="true"
+              class="ico out"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 19 19 5M6 5h13v13" />
+            </svg>
+          </a>
+        </div>
+        <div class="feature-list">
+          <article>
+            <svg class="mark" aria-hidden="true" viewBox="0 0 36 36">
+              <path d="M3 4v27h29" opacity=".5" />
+              <path d="M4 24h7m5-2 6-9m4-4 6-5" />
+              <circle cx="13.5" cy="24" r="2.5" />
+              <circle cx="24" cy="11" r="2.5" />
+            </svg>
+            <h3>Fan curves and groups</h3>
+            <p>
+              Choose one of four presets, draw a curve or set a target RPM. Radiator fans can follow
+              coolant temperature while case fans respond to the hotter of your CPU and GPU when
+              both readings are available.
+            </p>
+          </article>
+          <article>
+            <svg class="mark" aria-hidden="true" viewBox="0 0 36 36">
+              <circle cx="18" cy="13" r="10" />
+              <circle cx="12" cy="23" r="10" />
+              <circle cx="24" cy="23" r="10" />
+            </svg>
+            <h3>RGB by zone</h3>
+            <p>
+              Choose from 29 effects. Give each zone its own colors, adjust brightness and speed, or
+              set the lights to fade from blue to red as the coolant warms up.
+            </p>
+          </article>
+          <article>
+            <svg class="mark" aria-hidden="true" viewBox="0 0 36 36">
+              <circle cx="18" cy="18" r="15" opacity=".5" />
+              <path d="M10.5 25.5a10.6 10.6 0 1 1 15 0M19.5 16.5l4-4" />
+              <circle cx="18" cy="18" r="2" />
+            </svg>
+            <h3>Custom LCD layouts</h3>
+            <p>
+              Show one or two readings, display a clock or overlay a temperature on a favorite image.
+              Compatible 480 × 480 displays also play animations.
+            </p>
+          </article>
+          <article>
+            <svg class="mark" aria-hidden="true" viewBox="0 0 36 36">
+              <path d="M3 19h6l5-13 7 24 5-15 3 4h4" />
+            </svg>
+            <h3>Sensor history</h3>
+            <p>
+              Review the last five minutes of readings, including highs and lows. For longer sessions,
+              record to a CSV file every five seconds and compare temperatures and fan speeds after a game.
+            </p>
+          </article>
+          <article>
+            <svg class="mark" aria-hidden="true" viewBox="0 0 36 36">
+              <path d="M4 23h28M10 22a8 8 0 0 1 16 0M18 4v5M5 9l4 4M31 9l-4 4M8 28h20M13 32h10" />
+            </svg>
+            <h3>Automatic scenes</h3>
+            <p>
+              Schedule a quieter profile and dim the lights at night. With noCUE in the tray, launching
+              a game can change the cooling profile, lighting and display together.
+            </p>
+          </article>
+          <article>
+            <svg class="mark" aria-hidden="true" viewBox="0 0 36 36">
+              <rect x="2" y="7" width="32" height="22" rx="4" />
+              <path d="M8 13h1m5 0h1m5 0h1m5 0h1M8 18h1m5 0h1m5 0h1m5 0h1M12 23h12" />
+            </svg>
+            <h3>Shortcuts and macros</h3>
+            <p>
+              Assign media controls, lighting actions or keyboard shortcuts to extra buttons and dials
+              on supported devices. Build a sequence with pauses between keystrokes.
+            </p>
+          </article>
+        </div>
+        <div class="integrations">
+          <h3>Local integrations</h3>
+          <p>
+            Check fan groups and active alerts from the
+            <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/CONTROL.md">command line or an MCP client</a>. MCP is read-only by default. If you enable changes, each one needs your approval in
+            Windows.
+          </p>
+          <p>
+            Open the optional
+            <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/INTEGRATIONS.md">local dashboard</a>
+            on a second display, collect Prometheus metrics or connect lighting software through the
+            OpenRGB bridge.
+          </p>
+        </div>
+      </section>
+      <section class="lookup" id="devices">
+        <div class="wrap two">
+          <div>
+            <div class="kicker mono">
+              <i></i>
+              Corsair USB lookup
+            </div>
+            <h2>
+              Check your
+              <em>hardware.</em>
+            </h2>
+            <p>
+              Search by model or paste a hardware ID. In Windows Device Manager, open the device’s
+              <strong>Properties → Details → Hardware Ids</strong>. Look for
+              <code>VID_1B1C</code>
+              and match the four characters after
+              <code>PID_</code>.
+            </p>
+            <p>
+              Two versions of the same model can have different controls. Check the ID of your
+              controller, LCD or receiver.
+            </p>
+            <p>
+              For
+              <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/COMPATIBILITY.md#cases">case lighting</a>, match the controller and wiring. For
+              <a
+                href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/COMPATIBILITY.md#power-supplies">power supplies</a>, check the USB or LINK connection.
+            </p>
+            <a class="link" href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/COMPATIBILITY.md">
+              Full compatibility guide
+              <svg
+                aria-hidden="true"
+                class="ico out"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M5 19 19 5M6 5h13v13" />
+              </svg>
+            </a>
+          </div>
+          <noscript><p>Search the <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/USB.md">USB product list</a> on GitHub, or enable JavaScript to search here.</p></noscript>
+          <div class="lookup-panel">
+            <label class="search">
+              <svg
+                aria-hidden="true"
+                class="ico search"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <circle cx="10" cy="10" r="7" />
+                <path d="m15 15 6 6" />
+              </svg>
+              <input
+                id="query"
+                type="search"
+                aria-label="Search by product name or USB ID"
+                placeholder="Try Commander Core or 0C32"
+                maxlength="96"
+              />
+            </label>
+            <div class="mono" id="count" role="status"></div>
+            <div id="matches"></div>
+            <button id="more" hidden>Show more</button>
+            <p class="footnote">
+              Results show what the driver can offer. Firmware and connections matter, and most models
+              have only been tested in simulation.
+              <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/BLOCKERS.md">See known limitations</a>.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section class="wrap two faq" id="help">
+        <div>
+          <div class="kicker mono">
+            <i></i>
+            Getting started
+          </div>
+          <h2>
+            Before you
+            <em>install.</em>
+          </h2>
+          <a
+            class="primary"
+            href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"
+          >
+            <svg
+              aria-hidden="true"
+              class="ico windows"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                fill="currentColor"
+                stroke="none"
+                d="M2 2h9.2v9.2H2zm10.8 0H22v9.2h-9.2zM2 12.8h9.2V22H2zm10.8 0H22V22h-9.2z"
+              />
+            </svg>
+            Download for Windows
+          </a>
+          <p class="small">v0.5.1 preview · Windows 10 or 11 x64</p>
+        </div>
+        <div class="answers">
+          <details open>
+            <summary>
+              What do I need?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              You need Windows 10 x64 (build 19041 or later) or Windows 11 x64, plus Direct3D 11.
+              <a href="#devices">Check your controller</a>
+              first. Setup needs administrator access to install the Windows service. The optional
+              PawnIO driver adds support for some CPU and memory sensors and memory lighting.
+            </p>
+          </details>
+          <details>
+            <summary>
+              Can I keep iCUE installed?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              Yes. Finish any firmware update, then quit iCUE from its tray menu. Close other tools that
+              control the same devices. noCUE pauses normal control while iCUE is running.
+            </p>
+          </details>
+          <details>
+            <summary>
+              Why might Windows show “Unknown publisher”?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              This installer has a separate noCUE signature but no Windows Authenticode certificate. To
+              check your download, follow the
+              <a
+                href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/RELEASING.md#update-signatures">verification guide</a>
+              and download the
+              <a
+                href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe.sig">signature</a>
+              and
+              <a href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/SHA256SUMS.txt">checksums</a>
+              from GitHub.
+            </p>
+          </details>
+          <details>
+            <summary>
+              What should I check after installation?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              On Home, check coolant temperature, pump speed and each connected fan. Commander Core
+              <code>0C32</code>
+              is the only cooling controller enabled by default. Other supported coolers ask for
+              permission. Choose
+              <strong>Not now</strong>
+              if you’re unsure.
+            </p>
+          </details>
+          <details>
+            <summary>
+              Does cooling continue when I close the app?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              Yes. The Windows service keeps controlling your fans and pump after you close the window
+              or sign out. Keep the tray app running for notifications, app-based scenes and button
+              assignments.
+            </p>
+          </details>
+          <details>
+            <summary>
+              Can I bring my iCUE settings over?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              Open
+              <strong>Settings → Coming from iCUE</strong>
+              to preview compatible fan curves and pictures. Choose what to import. Your originals stay
+              in place. Use
+              <strong>Backups and migration</strong>
+              to save noCUE settings, pictures and macros.
+            </p>
+          </details>
+          <details>
+            <summary>
+              How do I update noCUE?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              Open
+              <strong>Settings → Updates → Check for updates</strong>
+              and enable
+              <strong>Include previews</strong>
+              for preview releases. Checks are manual by default.
+              <strong>Notify</strong>
+              checks daily while the app runs.
+              <strong>Automatic</strong>
+              also downloads the update. Once it’s ready, Setup opens the next time you choose
+              <strong>Quit noCUE</strong>
+              from the tray. Cancel Setup if it cannot confirm the cooling handover.
+            </p>
+          </details>
+          <details>
+            <summary>
+              Can noCUE update device firmware?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              For
+              <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/FIRMWARE.md">eligible wired keyboards and mice</a>, choose
+              <strong>Check with Corsair</strong>
+              in Devices. noCUE pauses control of that device while Corsair’s browser tool handles the
+              update. Close the tab when finished and select
+              <strong>Resume control</strong>.
+            </p>
+          </details>
+          <details>
+            <summary>
+              Is noCUE free?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              Yes. The
+              <a href="https://github.com/soyjxck/nocue">source code</a>
+              is available under GPL-3.0-or-later. You can use noCUE offline without an account. If
+              you’d like to support development, visit
+              <a href="https://ko-fi.com/soyjack">Ko-fi</a>.
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">
+        <div>
+          <a href="#top" class="brand" aria-label="noCUE home">
+            <img src="assets/nocue.svg" alt="" width="35" height="35" />
+            noCUE
+          </a>
+          <p>noCUE is an independent project unaffiliated with Corsair.</p>
+        </div>
+        <div>
+          <a href="#help">Getting started</a>
+          <a href="https://github.com/soyjxck/nocue/releases/tag/v0.5.1">Release notes</a>
+          <a href="https://github.com/soyjxck/nocue/issues">Issues</a>
+          <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/LICENSE">License</a>
+          <a class="github-link" href="https://github.com/soyjxck/nocue" aria-label="GitHub repository">
+            <svg
+              aria-hidden="true"
+              class="ico github"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                stroke="none"
+                fill="currentColor"
+                d="M12 .8a11.5 11.5 0 0 0-3.63 22.41c.58.11.79-.25.79-.55l-.02-2.15c-3.2.7-3.88-1.35-3.88-1.35-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.09 1.77 1.2 1.77 1.2 1.03 1.76 2.69 1.25 3.35.95.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.25.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.91 10.91 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.12 3.05a4.44 4.44 0 0 1 1.18 3.09c0 4.42-2.7 5.4-5.26 5.69.42.36.78 1.06.78 2.14l-.01 3.15c0 .3.21.66.79.55A11.5 11.5 0 0 0 12 .8Z"
+              />
+            </svg>
+            <span>GitHub</span>
+          </a>
+          <a class="tip" href="https://ko-fi.com/soyjack" aria-label="Support noCUE on Ko-fi">
+            <svg
+              aria-hidden="true"
+              class="ico coffee"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M3 8h14v6a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6zM17 9h1a3.5 3.5 0 0 1 0 7h-1M6 3v1.5M10 3v1.5M14 3v1.5"
+              />
+            </svg>
+            <span>Ko-fi</span>
+          </a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

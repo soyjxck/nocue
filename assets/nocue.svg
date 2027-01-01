@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>noCUE</title>
+  <defs>
+    <linearGradient id="nslate" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#292b37"/><stop offset="1" stop-color="#08090f"/></linearGradient>
+    <linearGradient id="na0" x1="0" x2="1" y1="0.4" y2="0.3"><stop stop-color="#ffbf12"/><stop offset="1" stop-color="#fe3059"/></linearGradient>
+    <linearGradient id="na1" x1="0" x2="1" y1="0.4" y2="0.3"><stop stop-color="#fe3059"/><stop offset="1" stop-color="#bf2dff"/></linearGradient>
+    <linearGradient id="na2" x1="0" x2="1" y1="0.4" y2="0.3"><stop stop-color="#bf2dff"/><stop offset="1" stop-color="#2182ff"/></linearGradient>
+    <linearGradient id="na3" x1="0" x2="1" y1="0.4" y2="0.3"><stop stop-color="#2182ff"/><stop offset="1" stop-color="#01dfc6"/></linearGradient>
+    <linearGradient id="na4" x1="0" x2="1" y1="0.4" y2="0.3"><stop stop-color="#01dfc6"/><stop offset="1" stop-color="#aeef14"/></linearGradient>
+    <linearGradient id="na5" x1="0" x2="1" y1="0.4" y2="0.3"><stop stop-color="#aeef14"/><stop offset="1" stop-color="#ffbf12"/></linearGradient>
+    <linearGradient id="nv0" x1="0" x2="0.96" y1="0" y2="0.34"><stop stop-color="#fe3059"/><stop offset="1" stop-color="#bf2dff"/></linearGradient>
+    <linearGradient id="nv1" x1="0" x2="0.96" y1="0" y2="0.34"><stop stop-color="#bf2dff"/><stop offset="1" stop-color="#2182ff"/></linearGradient>
+    <linearGradient id="nv2" x1="0" x2="0.96" y1="0" y2="0.34"><stop stop-color="#2182ff"/><stop offset="1" stop-color="#01dfc6"/></linearGradient>
+    <linearGradient id="nv3" x1="0" x2="0.96" y1="0" y2="0.34"><stop stop-color="#01dfc6"/><stop offset="1" stop-color="#aeef14"/></linearGradient>
+    <linearGradient id="nv4" x1="0" x2="0.96" y1="0" y2="0.34"><stop stop-color="#aeef14"/><stop offset="1" stop-color="#ffbf12"/></linearGradient>
+    <linearGradient id="nv5" x1="0" x2="0.96" y1="0" y2="0.34"><stop stop-color="#ffbf12"/><stop offset="1" stop-color="#fe3059"/></linearGradient>
+    <clipPath id="nborder"><path d="M59 4 Q64 1 69 4 L114 30 Q119 33 119 39 V89 Q119 95 114 98 L69 124 Q64 127 59 124 L14 98 Q9 95 9 89 V39 Q9 33 14 30Z" fill="#fff" /></clipPath>
+  </defs>
+  <g clip-path="url(#nborder)"><path d="M59 4 Q64 1 69 4 L114 30 Q119 33 119 39 V89 Q119 95 114 98 L69 124 Q64 127 59 124 L14 98 Q9 95 9 89 V39 Q9 33 14 30Z" fill="url(#nslate)" /><g transform="rotate(0 64 64)"><path d="M64 -1 L123 30V57L89 33Q81 27 65 27L25 27Z" fill="url(#na0)" /></g>
+    <g transform="rotate(60 64 64)"><path d="M64 -1 L123 30V57L89 33Q81 27 65 27L25 27Z" fill="url(#na1)" /></g>
+    <g transform="rotate(120 64 64)"><path d="M64 -1 L123 30V57L89 33Q81 27 65 27L25 27Z" fill="url(#na2)" /></g>
+    <g transform="rotate(180 64 64)"><path d="M64 -1 L123 30V57L89 33Q81 27 65 27L25 27Z" fill="url(#na3)" /></g>
+    <g transform="rotate(240 64 64)"><path d="M64 -1 L123 30V57L89 33Q81 27 65 27L25 27Z" fill="url(#na4)" /></g>
+    <g transform="rotate(300 64 64)"><path d="M64 -1 L123 30V57L89 33Q81 27 65 27L25 27Z" fill="url(#na5)" /></g>
+  </g>
+    <g transform="rotate(45 64 64)"><path d="M49.8 50.9A20 20 0 1 0 78.2 50.9" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" fill="none" /><path d="M64 39V62" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" fill="none" /></g>
+</svg>
