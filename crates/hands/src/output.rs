@@ -6,6 +6,7 @@ use nocue_core::key::Press;
 use crate::scan::{Code, code};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "noCUE presses no keys on Linux, so it never asks who is there"))]
 pub(crate) enum Session {
     Away,
     Locked(u32),

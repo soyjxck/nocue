@@ -335,8 +335,8 @@ impl Ui {
     }
 
     /// Windows looks different now: other colours, another contrast, or another size of icons.
+    #[cfg(windows)]
     pub fn looks_changed(self: &Rc<Self>) {
-        #[cfg(windows)]
         if let Some(tray) = self.tray.borrow_mut().as_mut() {
             tray.shown = None;
         }

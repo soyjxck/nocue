@@ -398,6 +398,7 @@ impl Session {
         });
     }
 
+    #[cfg(windows)]
     pub fn whose(&self) -> &Whose {
         &self.whose
     }

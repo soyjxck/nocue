@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
-    ffi::OsString,
-    io::Write,
-    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -21,8 +18,16 @@ use nocue_core::{
 #[cfg(windows)]
 use crate::{monitor, platform::Token, runtime, scm};
 #[cfg(windows)]
+use std::{
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[cfg(windows)]
 const USAGE: &str = "Usage: nocue-service.exe [--console [--data folder] | install | uninstall [--anyway] | start | stop [--anyway] | purge | release | rescue]";
 
+#[cfg(windows)]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Command {
     Service,
@@ -36,6 +41,7 @@ pub(crate) enum Command {
     Rescue,
 }
 
+#[cfg(windows)]
 pub(crate) fn parse(args: &[OsString]) -> Option<Command> {
     Some(match args {
         [] => Command::Service,

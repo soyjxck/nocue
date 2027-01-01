@@ -7,6 +7,7 @@ use crate::desktop::WindowId;
 
 static APP: &[u8] = include_bytes!("../assets/noCUE.ico");
 /// For a light taskbar and for a dark one, each without a warning and with one. The files are named after the colour of the mark in them.
+#[cfg(any(windows, test))]
 static TRAY: [[&[u8]; 2]; 2] = [
     [include_bytes!("../assets/tray-dark.ico"), include_bytes!("../assets/tray-dark-alert.ico")],
     [include_bytes!("../assets/tray-light.ico"), include_bytes!("../assets/tray-light-alert.ico")],
@@ -25,6 +26,7 @@ pub fn apply(window: WindowId) {
 }
 
 /// Light on a dark taskbar and dark on a light one, with a mark when something is wrong.
+#[cfg(any(windows, test))]
 pub fn tray(on_dark: bool, is_alert: bool, size: u32) -> Image {
     read(TRAY[usize::from(on_dark)][usize::from(is_alert)], size)
 }

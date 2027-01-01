@@ -466,6 +466,7 @@ pub fn test() -> Message {
 
 /// What becomes of the notifications that Windows is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "only Windows can turn them off"))]
 pub enum Notifications {
     On,
     OffForApp,

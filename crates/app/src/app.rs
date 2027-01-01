@@ -74,6 +74,7 @@ impl Core {
         self.orders.push(Order::Show(advice::test()));
     }
 
+    #[cfg(windows)]
     pub fn announce_update(&mut self, version: &str, automatic: bool) {
         let text = if automatic {
             "Open Settings to install now. When the download is ready, choosing Quit will also open Setup."

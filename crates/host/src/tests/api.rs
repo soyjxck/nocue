@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+#[cfg(windows)]
 use crate::{
     Memory,
-    api::Api,
-    command::{Command, Effort, parse},
-    monitor, runtime,
+    command::{Command, parse},
+    monitor,
 };
+use crate::{api::Api, command::Effort, runtime};
 use nocue_core::ipc::*;
+#[cfg(windows)]
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},

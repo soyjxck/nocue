@@ -37,6 +37,7 @@ use crate::{
 pub enum Event {
     Mail,
     Refresh,
+    #[cfg(windows)]
     Show,
     Follow(String),
     Heat,
@@ -136,6 +137,7 @@ async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_o
                     let _ = handle.update(cx, |_, _, cx| cx.notify());
                 }
             }
+            #[cfg(windows)]
             Event::Show => {
                 // A failed attempt leaves the tray icon available to try again.
                 let _ = native.show(cx, &ui).await;
@@ -157,7 +159,8 @@ async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_o
             Event::Hide => native.hide(cx).await,
             #[cfg(target_os = "linux")]
             Event::Copy(text) => {
-                let _ = cx.try_read(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+                let item = gpui::ClipboardItem::new_string(text);
+                let _ = cx.try_read(|cx| cx.write_clipboard(gpui::ClipboardKind::Standard, item));
             }
             Event::Quit => break,
         }
@@ -173,7 +176,7 @@ struct Native {
 }
 
 impl Native {
-    fn options(&self, _cx: &gpui::App) -> WindowOptions {
+    fn options(&self, #[cfg(target_os = "linux")] cx: &gpui::App) -> WindowOptions {
         let previous = self.last.filter(|(bounds, scale, _)| {
             let bounds = bounds.get_bounds();
             let x = (f32::from(bounds.center().x) * scale) as i32;
@@ -181,7 +184,7 @@ impl Native {
             desktop::is_on_a_screen(x, y.saturating_add(16))
         });
         #[cfg(target_os = "linux")]
-        let bounds = Some(WindowBounds::centered(None, size(px(1000.), px(700.)), _cx));
+        let bounds = Some(WindowBounds::centered(None, size(px(1000.), px(700.)), cx));
         #[cfg(windows)]
         let bounds = previous.map(|(bounds, _, _)| bounds).or_else(|| {
             // GPUI sizes the entire frame, including the Windows title bar and borders.
@@ -235,6 +238,9 @@ impl Native {
         }
         let main = ui.make_window()?;
         let weak = Rc::downgrade(ui);
+        #[cfg(windows)]
+        let options = self.options();
+        #[cfg(target_os = "linux")]
         let options = cx.try_read(|cx| self.options(cx)).map_err(|e| e.to_string())?;
         let opening = cx.open_window(options, move |window, cx| {
             if let Ok(handle) = HasWindowHandle::window_handle(window)

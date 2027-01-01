@@ -22,6 +22,7 @@ pub fn watch() {
 }
 
 /// For what the user can't see but a bug report should mention. It must not name anybody. The same thing is noted only once.
+#[cfg(windows)]
 pub fn note(problem: String) {
     let is_known = RECENT.lock().unwrap_or_else(PoisonError::into_inner).contains(&problem);
     if !is_known {

@@ -4,6 +4,7 @@
 use std::{fmt, time::Duration};
 
 #[cfg(any(target_os = "linux", test))]
+#[allow(dead_code, reason = "only the standalone helper writes to a driver, never this library")]
 pub(crate) mod hwmon;
 
 // The driver caches the configured duty **before** sending it to the chip. It refreshes only after > 1 second.

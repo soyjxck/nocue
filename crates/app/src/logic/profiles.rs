@@ -22,6 +22,7 @@ pub fn shown(catalog: &dyn ProfileCatalog, session: &Session) -> Option<CoolingP
 }
 
 /// The one that the cooler follows now.
+#[cfg(any(windows, test))]
 pub fn now(catalog: &dyn ProfileCatalog, session: &Session) -> Option<CoolingProfile> {
     this_or_usual(catalog, session, session.scenes_on().find_map(|scene| scene.profile_id.as_deref()))
 }

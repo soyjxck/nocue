@@ -78,6 +78,7 @@ fn listen(hid: &dyn HidSystem, cooler: &HidInfo, time: Duration, enough: bool) -
 }
 
 /// Whether anybody talks to any cooler. iCUE and noCUE both ask it something every second. An error if one of them cannot be listened to.
+#[cfg(windows)]
 pub fn anybody(hid: &dyn HidSystem) -> Result<bool, DeviceError> {
     for cooler in coolers(hid)? {
         if !listen(hid, &cooler, Duration::from_millis(2500), true)?.replies.is_empty() {

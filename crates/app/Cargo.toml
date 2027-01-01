@@ -26,9 +26,7 @@ nocue-ipc.workspace = true
 nocue-screen.workspace = true
 nocue-user.workspace = true
 serde_json.workspace = true
-semver = "=1.0.28"
 gpui = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false }
-# The cross-platform facade embeds a second Windows manifest. Keep noCUE's DPI, UTF-8 and long-path settings.
 raw-window-handle = "0.6"
 unicode-segmentation = "1"
 svgtypes = "0.16"
@@ -42,6 +40,9 @@ gpui_platform_linux = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-h
 gpui_renderer_wgpu = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["test-support"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# For the updates.
+semver = "=1.0.28"
+# The cross-platform facade embeds a second Windows manifest. Keep noCUE's DPI, UTF-8 and long-path settings.
 gpui_platform_windows = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["d3d11"] }
 windows = { workspace = true, features = [
     "Data_Xml_Dom",

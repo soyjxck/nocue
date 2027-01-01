@@ -27,6 +27,7 @@ use nocue_core::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", allow(dead_code, reason = "every signal counts as a closed console"))]
 pub(crate) enum Reason {
     Stop,
     Shutdown,
@@ -475,6 +476,7 @@ impl Supervisor {
         }
     }
 
+    #[cfg(any(windows, test))]
     pub fn resume(&self) {
         {
             let mut state = lock(&self.state);

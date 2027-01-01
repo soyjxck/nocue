@@ -18,7 +18,7 @@ use crate::{
         hardware,
         names::{self, Names},
         profiles,
-        session::{Link, Pace, Session, Whose},
+        session::{Link, Pace, Session},
         speeds, units,
     },
     pages::{
@@ -184,9 +184,10 @@ impl App {
     }
 
     /// From the icon by the clock, where nobody can see which scene a page is changing.
+    #[cfg(windows)]
     pub fn choose_profile_now(&mut self, id: &str) {
         let whose = self.core.session.whose().clone();
-        self.core.session.set_whose(Whose::Now);
+        self.core.session.set_whose(crate::logic::session::Whose::Now);
         self.choose_profile(id);
         self.core.session.set_whose(whose);
     }

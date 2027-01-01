@@ -23,9 +23,8 @@ name = "apo_host"
 path = "src/native/driver_eq/apo/host.rs"
 required-features = ["apo-prototype"]
 
-[dependencies]
-nocue-headset.workspace = true
 [target.'cfg(windows)'.dependencies]
+nocue-headset.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",
