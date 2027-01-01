@@ -8,7 +8,7 @@
 
 Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
-<a href="https://github.com/soyjxck/nocue/releases/download/v0.5.0/noCUE-0.5.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.5.0 preview for Windows x64"></a>
+<a href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.5.1 preview for Windows x64"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
 
@@ -34,7 +34,7 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
 ### [Get started](#get-started) · [Supported hardware](docs/COMPATIBILITY.md) · [Cooling and recovery](#cooling-and-recovery)
 
-[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.5.0) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.5.0/SHA256SUMS.txt) · [Known limitations](docs/BLOCKERS.md) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
+[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.5.1) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.5.1/SHA256SUMS.txt) · [Known limitations](docs/BLOCKERS.md) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
 
 </div>
 
@@ -57,11 +57,11 @@ Give your radiator fans a curve based on coolant temperature, let your case fans
 | :---: | :---: | :---: |
 | [![Custom fan curve at 40 degrees](docs/images/cooling.png)](docs/images/cooling.png) | [![LED effect previews and colour controls](docs/images/lighting.png)](docs/images/lighting.png) | [![Coolant gauge and LCD face choices](docs/images/screen.png)](docs/images/screen.png) |
 
-## What’s new in 0.5.0
+## What’s new in 0.5.1
 
-The desktop app now runs on [our GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1) with Direct3D 11. The compact sidebar keeps the fan curve and point editor together, and the Lighting page fits all 29 effects at the smallest supported size. Use **Ctrl+1** through **Ctrl+8** to switch pages. Closing the window returns the app to the tray and releases the graphics session.
+If a hot cooler drops offline, a lower reading from another cooler can no longer clear its protection. The desktop app saves edits in order and discards stale replies after reconnecting.
 
-The [release notes](docs/releases/0.5.0.md) cover upgrading from 0.4.0 and the limits of the new tools.
+Run `nocuectl groups` to see which radiator and case fans are spinning, in the order you mounted them. The [release notes](docs/releases/0.5.1.md) cover upgrading from 0.5.0 and the two new read-only MCP tools. See [0.5.0](docs/releases/0.5.0.md) for the GPUI desktop changes.
 
 The [local tools guide](integrations/index.html) now includes a [pairing wizard](integrations/slipstream/README.md), [PSU curve simulator](integrations/psu/README.md), [K95 Platinum editor](integrations/platinum/README.md) and [legacy keyboard drafts](integrations/keyboard/README.md#offline-keyboard-drafts). The [Fan Control plugin](integrations/fan-control/README.md) can combine heat and fan requests for supplemental case airflow. The [Windows firmware checker](integrations/firmware/README.md#review-saved-windows-fwupdtool-reports) works from saved files. The [native audio effect](integrations/audio/README.md#native-windows-apo-prototype) runs in a synthetic test host.
 
@@ -73,7 +73,7 @@ Create a profile that runs radiator fans from coolant temperature and case fans 
 
 | Want to… | Start here |
 | --- | --- |
-| Ask an assistant why the fans sped up | [Connect noCUE over MCP](docs/CONTROL.md) or run `nocuectl diagnose`. There are fourteen read tools. Each optional MCP change requires confirmation on the desktop. |
+| Ask an assistant why the fans sped up | [Connect noCUE over MCP](docs/CONTROL.md) or run `nocuectl diagnose`. The 16 read-only tools include fan group diagnostics and firmware lookup. Each optional MCP change requires confirmation on the desktop. |
 | Match your lighting to a game, display or audio | Use the [lighting studio](docs/INTEGRATIONS.md#lighting-studio) to arrange strips, grids and rings on a canvas. Layer effects and choose a screen or tab to sample. |
 | See how each fan responds | Expand **Cooling → Fan calibration**. It learns RPM at steady duties during normal use, keeps 30 minutes of readings and leaves the curve in your hands. |
 | Change several settings together | Combine weekdays, windows of time, alerts and sensor thresholds with **any** or **all** conditions. Add supported device options to a scene. |
@@ -90,7 +90,7 @@ See the [device additions and remaining limits](docs/COMPATIBILITY.md#additions-
 
 1. **Check your hardware.** You need 64-bit Windows 10 build 19041 or newer, or Windows 11, on x64. For USB devices, look for `VID_1B1C` and the four digits after `PID_` in Device Manager → Properties → Details → Hardware Ids. Compare them with the [compatibility tables](docs/COMPATIBILITY.md).
 2. **Quit iCUE from its tray menu** and close other tools controlling the same channels. You can keep iCUE installed. While iCUE is running, noCUE suspends normal control.
-3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.5.0/noCUE-0.5.0-x64.exe).** It installs the desktop app and an automatic Windows service. The installer has a detached noCUE signature. Windows may show “Unknown publisher” because the preview has no Authenticode certificate. The service installation needs administrator approval.
+3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe).** It installs the desktop app and an automatic Windows service. The installer has a detached noCUE signature. Windows may show “Unknown publisher” because the preview has no Authenticode certificate. The service installation needs administrator approval.
 4. **Choose the optional components.** Setup can disable iCUE at sign-in. It also offers [PawnIO](https://pawnio.eu/), a separate driver for supported CPU temperature, package power, memory sensors and memory lighting. Installing it requires an internet connection. You can skip it for USB cooling, supported LCDs and USB lighting.
 5. **Open Home and Devices.** Check the coolant reading and the RPM of each connected motor. Commander Core `0C32` is enabled by default. Other supported cooler models ask for permission. Choose **Not now** if you're unsure. You can change this under **Devices → your controller → Who controls it**.
 6. **Keep warnings visible.** In **Settings**, enable **Start with Windows** and **Warnings**, then select **Show a test**. The service can run without the tray app, but the tray app delivers notifications.
@@ -98,16 +98,16 @@ See the [device additions and remaining limits](docs/COMPATIBILITY.md#additions-
 <details>
 <summary>Check the installer download in PowerShell</summary>
 
-For a manual signature check, download the [installer signature](https://github.com/soyjxck/nocue/releases/download/v0.5.0/noCUE-0.5.0-x64.exe.sig) beside the installer. From a trusted copy of the source, run the following in PowerShell using your download path.
+For a manual signature check, download the [installer signature](https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe.sig) beside the installer. From a trusted copy of the source, run the following in PowerShell using your download path.
 
 ```powershell
-.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.5.0-x64.exe"
+.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.5.1-x64.exe"
 ```
 
-Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.5.0/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
+Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.5.1/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
 
 ```powershell
-$file = 'noCUE-0.5.0-x64.exe'
+$file = 'noCUE-0.5.1-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
     throw 'The installer does not match this release.'

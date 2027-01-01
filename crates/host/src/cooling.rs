@@ -197,8 +197,8 @@ pub(crate) struct Cooling {
     alone: Handback,
     can_hold: bool,
     critical: Option<f64>,
-    /// The coolant of another one is critical, and when that was last seen.
-    elsewhere: Option<(f64, Duration)>,
+    /// Lowest tripped limit and last hot reading for each other cooler.
+    elsewhere: BTreeMap<String, (f64, Duration)>,
     /// When everything was last told to run at full speed for safety. From there it comes down by one point a second, whatever happens in between.
     /// Neither the user nor the coolant should get a shock.
     full_at: Option<Duration>,
@@ -255,7 +255,7 @@ impl Cooling {
             alone: Handback::Failed,
             can_hold: false,
             critical: None,
-            elsewhere: None,
+            elsewhere: BTreeMap::new(),
             full_at: None,
             misses: 0,
             silent: 0,
@@ -317,7 +317,7 @@ impl Cooling {
         settings.config.devices.get(&self.id).and_then(|device| device.control).or(self.is_tested.then_some(true))
     }
 
-    /// It is there, and noCUE does not touch it: nobody has asked its owner yet, or the answer was no.
+    /// The owner has not granted control. If necessary, finish a previous handback.
     fn stay_away(&mut self, stop: &Stop) {
         let pending = self.hub.consent.pending(&self.id);
         if self.device.is_some() {
@@ -334,12 +334,14 @@ impl Cooling {
         if pending && !self.is_over(stop) && matches!(self.alone, Handback::Done { .. }) {
             self.hub.consent.returned(&self.id);
         }
-        let needs_consent = self.consent().is_none();
+    }
+
+    fn unmanaged(&self, needs_consent: bool, problem: Option<String>) {
         let device = DeviceState {
             connected: true,
             is_tested: self.is_tested,
             parent: self.parent.clone(),
-            problem: None,
+            problem,
             needs_consent,
             ..self.hub.missing(DeviceKind::Cooler, &self.id, &self.name)
         };
@@ -347,8 +349,10 @@ impl Cooling {
     }
 
     fn step(&mut self, stop: &Stop, pass: &Limit) -> DeviceResult<()> {
-        if self.consent() != Some(true) {
+        let consent = self.consent();
+        if consent != Some(true) {
             self.stay_away(stop);
+            self.unmanaged(consent.is_none(), None);
             return Ok(());
         }
         self.follow_options(stop, pass);
@@ -367,6 +371,13 @@ impl Cooling {
             }
             dev
         } else {
+            if !self.hub.consent.recoverable(&self.id, self.is_tested) {
+                self.unmanaged(
+                    false,
+                    Some("Windows could not save the cooling recovery record. noCUE will retry before taking control.".into()),
+                );
+                return Ok(());
+            }
             let Some(dev) = self.connect(stop, pass)? else {
                 self.offline();
                 return Ok(());
@@ -537,14 +548,22 @@ impl Cooling {
     }
 
     /// The fans here may be all that cools the liquid of another cooler. Nobody knows what is mounted where.
-    fn watch_others(&mut self, hottest: Option<f64>, limit: f64, at: Duration) {
-        self.elsewhere = match (hottest, self.elsewhere) {
-            (Some(t), before) if t >= limit => Some((before.map_or(limit, |(trip, _)| trip.min(limit)), at)),
-            (Some(t), Some((trip, _))) if t > trip - DROP => Some((trip, at)),
-            // It may be back in a moment, and its liquid is still hot.
-            (None, Some((trip, seen))) if at.saturating_sub(seen) < ms(60_000) => Some((trip, seen)),
-            _ => None,
-        };
+    fn watch_others(&mut self, sample: &Sample, limit: f64) {
+        let at = sample.sensors.at;
+        // A reading from a different cooler cannot establish that a missing one has cooled down.
+        self.elsewhere.retain(|id, (trip, seen)| match sample.other_coolants.get(id) {
+            Some(&t) => {
+                *seen = at;
+                t > *trip - DROP
+            }
+            None => at.saturating_sub(*seen) < ms(60_000),
+        });
+        for (id, &t) in &sample.other_coolants {
+            if t >= limit {
+                let (trip, _) = self.elsewhere.entry(id.clone()).or_insert((limit, at));
+                *trip = trip.min(limit);
+            }
+        }
     }
 
     /// The duties of the profile, unless the way down from full speed is still higher.
@@ -632,7 +651,7 @@ impl Cooling {
         if temp.is_some_and(|t| t >= limit) {
             self.trip(limit);
         }
-        self.watch_others(sample.elsewhere, limit, sample.sensors.at);
+        self.watch_others(sample, limit);
         let full = |status, reason| CoolingDecision { duties: self.full.clone(), follows: BTreeMap::new(), status, reason };
         if let Some(trip) = self.critical {
             if missing || !temp.is_some_and(|t| t <= trip - DROP) {
@@ -640,7 +659,7 @@ impl Cooling {
             }
             self.critical = None;
         }
-        if self.elsewhere.is_some() {
+        if !self.elsewhere.is_empty() {
             return full(CoolingStatus::Critical, String::new());
         }
         if matches!(result.status, CoolingStatus::Critical | CoolingStatus::Failsafe) {
@@ -712,9 +731,7 @@ impl Cooling {
             Some(Alert::new("coolant-critical", AlertLevel::Critical, "Coolant is too hot. Check the pump and fans."))
         } else {
             let text = "The coolant of another cooler is too hot, so everything here runs at full speed as well.";
-            self.elsewhere
-                .or(self.critical.map(|trip| (trip, Duration::ZERO)))
-                .map(|_| Alert::new("coolant-elsewhere", AlertLevel::Warning, text))
+            (!self.elsewhere.is_empty() || self.critical.is_some()).then(|| Alert::new("coolant-elsewhere", AlertLevel::Warning, text))
         }
     }
 

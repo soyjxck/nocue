@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes noCUE 0.2.2. For desktop features, see the [preview limits](../README.md#scenes-and-preview-limits) and [hardware list](COMPATIBILITY.md). The current desktop app forwards service events directly to the per-user session for key assignments, recordings and scene triggers.
+For the current [desktop features](DEVELOPMENT.md), [hardware list](COMPATIBILITY.md) and [known limitations](BLOCKERS.md), see the companion guides. The desktop app forwards service events directly to the per-user session for key assignments, recordings and scene triggers.
 
 noCUE replaces iCUE: for every Corsair device that somebody has found out how to talk to. Goals, in order: never let the PC overheat, never damage hardware, then be small, quick and
 pleasant.
@@ -30,7 +30,7 @@ The app and service use Rust. The optional [dashboard](INTEGRATIONS.md) runs in 
 | `ctl` | The `nocuectl` CLI and stdio MCP server. Reads and changes go through the local service. | Windows confirmation dialog only, in `permission.rs` |
 | `fakes` | Simulated devices for tests | forbidden |
 
-Crates know each other only through the traits in `core`, so each one builds and is tested alone, against fakes. `service` and `app` put them together.
+`core` defines the shared service protocol, device traits and settings. `service` connects the hardware families to `host`. The desktop and CLI use `ipc` to talk to the service and share public data views in `engine`. Tests can substitute fake devices and service clients.
 JSON is camelCase, with enum names in camelCase and colours as `#RRGGBB`. How to write a driver is in [DRIVERS.md](DRIVERS.md).
 
 ### Desktop window
@@ -43,6 +43,10 @@ Each window owns its page data and callbacks in [state.rs](../crates/app/src/sta
 [The root view](../crates/app/src/view/mod.rs) handles page navigation, focus, file drops and modal dialogs.
 The controllers under `src/pages` still validate edits and prepare data for the views. The GPUI widgets call those controllers through
 [runtime.rs](../crates/app/src/runtime.rs). Offscreen tests use the same views with a simulated service and clock.
+
+The [desktop session](../crates/app/src/logic/session.rs) sends one settings change at a time. A scene must be saved before it can be selected.
+Quit from the window or tray gives pending changes up to 1.2 seconds to finish. A disconnect cancels held sliders and pending drafts.
+Readings age from their arrival at the service pipe, including time spent waiting for the window thread.
 
 ### Integrations
 
@@ -86,6 +90,8 @@ start, also if the settings are damaged, and `nocue-service rescue`, `release`, 
 looked after. A backup never says yes for its owner.
 
 The same registry value tracks coolers that may still need to be handed back, including a Commander Core 0C32 that the service can take by default.
+Before a new takeover, [the service](../crates/host/src/consent.rs) checks that a separate recovery process could identify the cooler.
+If Windows fails to save a new permission needed for recovery, noCUE waits and retries. A running cooling loop never waits for a registry write.
 Turning off control takes effect immediately. If the service dies before finishing the handback, the next process may still release that cooler.
 It cannot use the outstanding handback to take control. A missing controller keeps recovery open even if every other controller answers.
 For older records without that list, a new process checks again after 1.3 seconds in case a USB reset hid another cooler.
@@ -95,6 +101,8 @@ For older records without that list, a new process checks again after 1.3 second
    If the cooler gives no reply at all for 15 passes, hand it back and open it again.
 3. Coolant at the critical temperature (52 °C, or what the user chose from 45 to 55): everything to 100% until it has fallen 5 degrees. Everything means every cooler: the fans of one controller may
    be all that cools the liquid of another, and nobody knows what is mounted where. A controller without coolant of its own follows the hottest there is.
+   The service tracks each hot cooler separately. If its readings disappear, other controllers retain full cooling for up to 60 seconds.
+   Only a fresh reading from that cooler can clear its hold early.
 4. **Nobody relies on memory for whether a cooler is looked after. noCUE asks it.** On every way out (stop, shutdown, sleep, crash handler, taking a new version) every cooler
    has to confirm onboard mode, through a handle that is opened for that. One that is missing or does not confirm is asked again every second, also while the PC is about
    to sleep. A new process assumes that the last one left a cooler frozen, and looks before anything touches a disk. Only an answer to a question that was asked after

@@ -3,6 +3,8 @@
 // known meanings can cross the boundary into an exported report.
 "use strict";
 const Community = (() => {
+  const readJson = typeof module === "undefined" ? parseUniqueJson : require("../json.js");
+  const reportLimit = 65536, listLimit = 1048576;
   const tests = { detection: "Device appeared", telemetry: "Readings updated", lighting: "Lighting matched",
     keys: "Assigned keys worked", display: "Screen refreshed", reconnect: "Reconnected", audio: "Audio effect worked" };
   const connections = ["usb", "receiver", "bluetooth", "hub", "internal"];
@@ -89,15 +91,21 @@ const Community = (() => {
       if (seen.has(c.test)) fail();
       seen.add(c.test);
     }
-    if (JSON.stringify(r).length > 65536) fail();
+    if (JSON.stringify(r).length > reportLimit) fail();
     return r;
   }
   function parse(text, single = false) {
-    if (typeof text !== "string" || text.length > (single ? 65536 : 1048576)) fail();
+    const limit = single ? reportLimit : listLimit;
+    if (typeof text !== "string" || text.length > limit) fail();
+    const size = new TextEncoder().encode(text).length;
+    if (size > limit) fail();
     let v;
-    try { v = JSON.parse(text.replace(/^\uFEFF/, "")); }
+    try { v = readJson(text.replace(/^\uFEFF/, "")); }
     catch { throw new Error("Paste the complete JSON from Copy readings or load a noCUE report."); }
-    if (single || v?.format === "noCUE report 1") return report(v);
+    if (single || v?.format === "noCUE report 1") {
+      if (size > reportLimit) fail();
+      return report(v);
+    }
     fields(v,["format","appVersion","source","devices"]);
     one(v.format,["noCUE observations 1"]);
     header(v);
@@ -130,6 +138,6 @@ const Community = (() => {
     }
     return Array.from(groups.values()).sort((a,b) => a.group.join("/").localeCompare(b.group.join("/")));
   }
-  return {parse,select,matrix,tests};
+  return {parse,select,matrix,tests,reportLimit,listLimit};
 })();
 if (typeof module !== "undefined") module.exports = Community;

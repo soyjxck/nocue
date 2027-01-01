@@ -2,7 +2,14 @@
 
 Use matching builds of the app, service and command line. Add `--demo` before a command to try it against a fresh simulated PC. Use `--json` for single-line JSON.
 
-The [CLI and MCP guide](../../docs/CONTROL.md) covers setup. The stdio server starts with 14 read-only tools using `nocuectl mcp`. Starting it with `mcp --allow-control` adds 18 controls for 32 tools in total. Each change still needs separate approval on the Windows desktop. The command line applies changes directly.
+The [CLI and MCP guide](../../docs/CONTROL.md) covers setup. The 0.5.1 preview exposes 16 read-only tools with `nocuectl mcp`. Starting it with `mcp --allow-control` adds 18 controls for 34 tools in total. Each change still needs separate approval on the Windows desktop. The command line applies changes directly.
+
+## Check fan groups and firmware
+
+Version 0.5.1 adds two read-only tools.
+
+- Run `nocuectl --demo groups` or call `nocue_groups` with no arguments. Each group lists fans in mounting order, with its configured and spinning counts. A missing channel is different from a reported zero RPM. The pump is excluded.
+- Run `nocuectl firmware` or call `nocue_firmware` with no arguments to see the current firmware handoff status. Pass `{"pid":"1BAC","version":"1.6.26"}` to the MCP tool for the equivalent of `nocuectl firmware 1BAC 1.6.26`. This checks the offline record only. It cannot establish whether a newer version is available.
 
 ## Check wireless pairing
 

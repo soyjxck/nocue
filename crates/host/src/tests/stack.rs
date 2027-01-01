@@ -111,7 +111,9 @@ impl Stack {
     /// What the owner of the first cooler says.
     fn answer(&self, may: bool) {
         let device = DeviceConfig { control: Some(may), ..Default::default() };
-        Arc::make_mut(&mut lock(&self.hub.settings).config).devices.insert("commander-core:ABC123".into(), device);
+        let mut settings = lock(&self.hub.settings);
+        Arc::make_mut(&mut settings.config).devices.insert("commander-core:ABC123".into(), device);
+        self.hub.consent.learn(&settings.config, &*self.hub.log);
     }
     fn first(&self) -> Arc<fake::Controller> {
         self.wire.controller.clone()

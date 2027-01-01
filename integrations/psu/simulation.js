@@ -137,27 +137,14 @@ function caseCurve(points) {
   return best;
 }
 
+const fanProfile = typeof module === "undefined" ? FanProfile : require("../fan-control/profile.js");
+const fanDefaults = fanProfile.defaults;
+
 // Single-supply, steady targets before the plugin's slowdown timer.
-// The plugin reads a float, then rounds the interpolated rise upwards.
 function airflow(points, hot, emergency) {
   if (emergency || !inRange(hot, 1, 150)) return 100;
-  if (!points.length) return null;
-  const temperature = Math.fround(hot);
-  let left = points[0];
-  if (temperature <= left.c) return left.percent;
-  for (const right of points.slice(1)) {
-    if (temperature <= right.c) {
-      return left.percent + Math.ceil((temperature - left.c) * (right.percent - left.percent) / (right.c - left.c));
-    }
-    left = right;
-  }
-  return 100;
+  return points.length ? fanProfile.request(points, hot) : null;
 }
-
-const fanDefaults = {
-  version: 1, holdSeconds: 5, fanFloor: 35,
-  coolant: [{c: 28, percent: 35}, {c: 35, percent: 50}, {c: 40, percent: 75}, {c: 45, percent: 100}]
-};
 
 function setting(text) {
   parseCurve(text);
@@ -165,25 +152,14 @@ function setting(text) {
 }
 
 function openProfile(text) {
-  const data = JSON.parse(text);
-  // Both formats have ASCII keys and simple values. Reject duplicate keys,
-  // extra fields and ambiguous encodings before reusing any settings.
-  const compact = text.replace(/"[^"]*"|\s+/g, token => token.startsWith('"') ? token : "");
-  if (compact !== JSON.stringify(data)) throw new Error("Check the JSON fields.");
-  const keys = (value, names) => value && typeof value === "object" && !Array.isArray(value)
-    && Object.keys(value).length === names.length && names.every(key => Object.hasOwn(value, key));
+  const data = fanProfile.readJson(text);
   const option = data?.["psu.fanCurve"];
-  if (keys(data, ["psu.fanCurve"]) && keys(option, ["choice"])) {
+  if (fanProfile.keys(data, ["psu.fanCurve"]) && fanProfile.keys(option, ["choice"])) {
     parseCurve(option.choice);
     return {text: option.choice};
   }
-  const valid = (points, max) => Array.isArray(points) && points.length === 4 &&
-    points.every(p => keys(p, ["c", "percent"]) && Number.isInteger(p.c) && p.c <= max && Number.isInteger(p.percent))
-    && parseCurve(curveText(points)).length === 4;
-  if (!keys(data, ["version", "fanFloor", "holdSeconds", "coolant", "psu"]) || data.version !== 1 ||
-      !Number.isInteger(data.holdSeconds) || !inRange(data.holdSeconds, 1, 30) ||
-      !Number.isInteger(data.fanFloor) || !inRange(data.fanFloor, 30, 100) ||
-      !valid(data.coolant, 45) || !valid(data.psu, 70)) throw new Error("Check the profile.");
+  const problem = fanProfile.error(data);
+  if (problem) throw new Error(problem);
   return {text: curveText(data.psu), profile: data};
 }
 

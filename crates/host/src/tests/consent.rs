@@ -72,6 +72,41 @@ fn a_resetting_core_cannot_hide_behind_another_controller_after_a_crash() {
 }
 
 #[test]
+fn a_new_grant_waits_until_another_process_can_rescue_the_cooler() {
+    static REFUSE: AtomicBool = AtomicBool::new(true);
+    let write = |_: &CoolerMemory| if REFUSE.load(SeqCst) { Err("No room".into()) } else { Ok(()) };
+    for pid in [UNTRIED, 0x0c32] {
+        REFUSE.store(true, SeqCst);
+        let memory = Memory {
+            // The untested model needs an opt-in. The tested model has an earlier opt-out.
+            read: if pid == UNTRIED { || Ok(CoolerMemory::default()) } else { || Ok(answers(&[(ID, false)])) },
+            write,
+        };
+        let rig = fake::Rig::pid(pid);
+        let store = Store::default();
+        let hub = Arc::new(Hub::new(Clock::manual(), Arc::new(NoLog), Consent::recall(memory)));
+        store.update(&|config| config.devices.entry(ID.into()).or_default().control = Some(true)).unwrap();
+        hub.refresh(&store);
+        let connector = Arc::new(rig.connector.clone());
+        hub.consent.prepare(&*connector);
+        let mut fleet = stack::fleet(&hub, &Guard::new(Arc::new(|| {})), vec![connector]);
+        let mut loops = fleet.newcomers();
+        loops[0].tick(&Stop::new());
+        assert_eq!(rig.controller.mode(), 1);
+        assert!(rig.hid.opened().is_empty());
+        let state = hub.capture();
+        assert!(state.devices[0].connected && !state.devices[0].needs_consent);
+        assert!(state.devices[0].problem.as_deref().is_some_and(|p| p.contains("recovery")));
+
+        REFUSE.store(false, SeqCst);
+        hub.refresh(&store);
+        loops[0].tick(&Stop::new());
+        assert_eq!(rig.controller.mode(), 2);
+        assert!(hub.capture().devices[0].problem.is_none());
+    }
+}
+
+#[test]
 fn a_no_survives_a_crash_without_canceling_the_handback() {
     static SAVED: Mutex<Option<CoolerMemory>> = Mutex::new(None);
     let memory = Memory {

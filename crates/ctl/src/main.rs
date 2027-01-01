@@ -3,6 +3,7 @@
 mod commands;
 mod community;
 mod firmware;
+mod groups;
 mod mcp;
 mod monitor;
 mod pairing;
@@ -19,7 +20,7 @@ use std::{
 const HELP: &str = "noCUE command line
 
   nocuectl [--demo] [--json] status|diagnose|devices|channels|sensors|alerts|controls|scenes|history
-  nocuectl [--demo] [--json] profiles|settings|lcd|zones
+  nocuectl [--demo] [--json] profiles|groups|settings|lcd|zones
   nocuectl [--demo] [--json] firmware
   nocuectl [--demo] [--json] community       (redacted readings for the local reviewer)
   nocuectl [--json] replay FILE [status|channels|sensors|devices|zones]
@@ -96,11 +97,6 @@ fn run() -> Result<(), String> {
         && mode == "watch"
     {
         pairing::watch::run(&mut *backend, tail, &mut io::stderr())?
-    } else if args.first().is_some_and(|a| a == "firmware") {
-        match &args[1..] {
-            [] => firmware::status(&backend.snapshot()?.state),
-            lookup => firmware::offline(lookup)?,
-        }
     } else {
         let (key, fields) = commands::parse(&args)?;
         commands::run(&mut *backend, &Access::Console, &key, &fields)?

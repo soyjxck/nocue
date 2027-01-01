@@ -177,7 +177,7 @@ mod tests {
             panic!("An offline lookup must never contact the service")
         }
 
-        fn apply(&mut self, _: Request) -> Result<(), String> {
+        fn apply(&mut self, _: Request, _: u64) -> Result<(), String> {
             panic!("Pairing must never submit a change")
         }
     }

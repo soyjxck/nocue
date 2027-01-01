@@ -4,7 +4,11 @@
 //! Nothing here waits, calls or looks at a clock. Events and the time come in, and requests to send come out of `poll`.
 //! That keeps the window's thread free, and lets tests play through a whole afternoon in a moment.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 
 use nocue_core::{
     config::{CoolingConfig, DeviceConfig, FanGroup, GeneralConfig, LightingConfig, NoCueConfig, ScreenConfig},
@@ -53,6 +57,11 @@ pub enum Pace {
 pub enum Ticket {
     Info(u64),
     Config(u64),
+    Save(u64),
+}
+
+/// Which draft an individual save acknowledges. One edit can affect several devices.
+enum Edit {
     Cooling(u64),
     Lighting(u64),
     Screen(u64),
@@ -208,35 +217,38 @@ impl<T: Clone + PartialEq> Section<T> {
         }
     }
 
-    /// True when this was the newest edit, so that nothing else is waiting.
-    fn answered(&mut self, edit: u64, stored: Option<&T>, refused: bool, now: Duration) -> bool {
+    fn answered(&mut self, edit: u64, stored: Option<&T>, refused: bool, now: Duration) {
         if self.on_its_way != Some(edit) {
-            return false;
+            return;
         }
         self.is_refused |= refused;
         self.answers = self.answers.saturating_sub(1);
         if self.answers > 0 {
-            return false;
+            return;
         }
         let refused = self.is_refused;
         self.on_its_way = None;
         if self.edits != edit {
             self.waiting_since = now;
-            return false;
+            return;
         }
         self.draft = None;
         // A refused change is nothing to undo.
         if refused && self.undo.last().zip(stored).is_some_and(|(step, stored)| step == stored) {
             self.undo.pop();
+            self.is_drag = false;
         }
-        true
     }
 }
 
 pub struct Session {
     link: Link,
     transferring: bool,
-    choosing: usize,
+    /// All writes return full settings snapshots. Only one can be in flight, otherwise a
+    /// late answer can undo a newer one on screen or select a scene before it exists.
+    saving: Option<Edit>,
+    save_id: u64,
+    queued: VecDeque<(Edit, Request)>,
     info: Option<ServiceInfo>,
     config: Option<Arc<NoCueConfig>>,
     state: Option<Arc<SystemState>>,
@@ -295,7 +307,9 @@ impl Session {
         Self {
             link: Link::Connecting,
             transferring: false,
-            choosing: 0,
+            saving: None,
+            save_id: 0,
+            queued: VecDeque::new(),
             info: None,
             config: None,
             state: None,
@@ -587,17 +601,24 @@ impl Session {
         self.transferring = true;
     }
 
+    fn reset_edits(&mut self) {
+        self.cooling = Section::default();
+        self.lighting = Section::default();
+        self.screens = Section::default();
+        self.devices = Section::default();
+        self.general = Section::default();
+        self.groups = Section::default();
+        self.scenes = Section::default();
+        self.choices.clear();
+        self.queued.clear();
+        self.saving = None;
+    }
+
     /// Old undo entries and pending replies must not reintroduce settings from before a restore.
     pub fn end_transfer(&mut self, restored: bool, now: Duration) {
         self.transferring = false;
         if restored {
-            self.cooling = Section::default();
-            self.lighting = Section::default();
-            self.screens = Section::default();
-            self.devices = Section::default();
-            self.general = Section::default();
-            self.groups = Section::default();
-            self.scenes = Section::default();
+            self.reset_edits();
             self.whose = Whose::Now;
             if self.link == Link::Connected {
                 self.greeting += 1;
@@ -618,20 +639,26 @@ impl Session {
     }
 
     pub fn on_event(&mut self, event: ServiceEvent, now: Duration) {
+        if matches!(event, ServiceEvent::Connected | ServiceEvent::Disconnected | ServiceEvent::VersionMismatch) {
+            self.greeting += 1;
+            self.ask_info_at = None;
+            self.ask_config_at = None;
+            if !self.is_settled() {
+                // Never replay a draft against a replacement service or a different configuration.
+                self.reset_edits();
+                self.refusals.push("The service connection changed before saving finished. Check your settings after reconnecting.".into());
+            }
+        }
         match event {
             ServiceEvent::Connected => {
-                self.greeting += 1;
                 self.ask_info_at = Some(now);
                 self.ask_config_at = Some(now);
                 self.give_up_at = Some(now + PATIENCE);
-                if self.link == Link::WrongVersion {
+                if matches!(self.link, Link::Connected | Link::WrongVersion) {
                     self.link = Link::Reconnecting;
                 }
             }
             ServiceEvent::Disconnected => {
-                self.greeting += 1;
-                self.ask_info_at = None;
-                self.ask_config_at = None;
                 if matches!(self.link, Link::Connected | Link::WrongVersion) {
                     self.link = Link::Reconnecting;
                 }
@@ -684,14 +711,16 @@ impl Session {
 
     /// True when every change has been answered.
     pub fn is_settled(&self) -> bool {
-        let has_none = [self.cooling.draft.is_none(), self.lighting.draft.is_none(), self.screens.draft.is_none()];
-        has_none.into_iter().all(|it| it)
+        self.cooling.draft.is_none()
+            && self.lighting.draft.is_none()
+            && self.screens.draft.is_none()
             && self.devices.draft.is_none()
             && self.general.draft.is_none()
             && self.groups.draft.is_none()
             && self.scenes.draft.is_none()
             && self.choices.is_empty()
-            && self.choosing == 0
+            && self.queued.is_empty()
+            && self.saving.is_none()
     }
 
     /// True when every change to the cooling settings has been answered.
@@ -717,53 +746,73 @@ impl Session {
             self.ask_config_at = None;
             requests.push((Ticket::Config(self.greeting), Request::Config));
         }
-        // Mail runs each request on its own thread. An unknown group's curve would be discarded, so wait for
-        // the service to acknowledge membership before sending the rule, and never race a previous rule either.
-        if self.cooling.on_its_way.is_none() {
-            requests.extend(self.groups.take(now).map(|(edit, v)| (Ticket::Groups(edit), Request::SetGroups(v))));
+        if self.can_change() && self.saving.is_none() {
+            if self.queued.is_empty() {
+                self.queue_edits(now);
+            }
+            if let Some((edit, request)) = self.queued.pop_front() {
+                self.save_id += 1;
+                self.saving = Some(edit);
+                requests.push((Ticket::Save(self.save_id), request));
+            }
         }
+        requests
+    }
+
+    /// Build a batch from all due sections before accepting another batch of slider edits.
+    /// Removed groups would invalidate their rules, so acknowledge membership first.
+    fn queue_edits(&mut self, now: Duration) {
+        let requests = &mut self.queued;
+        requests.extend(self.groups.take(now).map(|(edit, v)| (Edit::Groups(edit), Request::SetGroups(v))));
         if self.groups.draft.is_none() {
-            requests.extend(self.cooling.take(now).map(|(edit, v)| (Ticket::Cooling(edit), Request::SetCooling(v))));
+            requests.extend(self.cooling.take(now).map(|(edit, v)| (Edit::Cooling(edit), Request::SetCooling(v))));
         }
-        requests.extend(self.lighting.take(now).map(|(edit, v)| (Ticket::Lighting(edit), Request::SetLighting(v))));
+        requests.extend(self.lighting.take(now).map(|(edit, v)| (Edit::Lighting(edit), Request::SetLighting(v))));
         if let (Some((edit, screens)), Some(config)) = (self.screens.take(now), &self.config) {
             let wanted = screens.requests(config);
             self.screens.expect(edit, wanted.len(), now);
-            requests.extend(wanted.into_iter().map(|request| (Ticket::Screen(edit), request)));
+            requests.extend(wanted.into_iter().map(|request| (Edit::Screen(edit), request)));
         }
         if let (Some((edit, devices)), Some(config)) = (self.devices.take(now), &self.config) {
             let wanted: Vec<_> = changed(&devices, &config.devices).collect();
             self.devices.expect(edit, wanted.len(), now);
-            requests
-                .extend(wanted.into_iter().map(|(device_id, config)| (Ticket::Devices(edit), Request::SetDevice { device_id, config })));
+            requests.extend(wanted.into_iter().map(|(device_id, config)| (Edit::Devices(edit), Request::SetDevice { device_id, config })));
         }
-        requests.extend(self.general.take(now).map(|(edit, v)| (Ticket::General(edit), Request::SetGeneral(v))));
-        requests.extend(self.scenes.take(now).map(|(edit, v)| (Ticket::Scenes(edit), Request::SetScenes(v))));
-        // After the scenes themselves, because it may be a new one.
-        self.choosing += self.choices.len();
-        requests.extend(self.choices.drain(..).map(|id| (Ticket::Chosen, Request::ChooseScene(id))));
-        requests
+        requests.extend(self.general.take(now).map(|(edit, v)| (Edit::General(edit), Request::SetGeneral(v))));
+        requests.extend(self.scenes.take(now).map(|(edit, v)| (Edit::Scenes(edit), Request::SetScenes(v))));
+        if self.scenes.draft.is_none() {
+            requests.extend(self.choices.drain(..).map(|id| (Edit::Chosen, Request::ChooseScene(id))));
+        }
     }
 
-    /// When `poll` has something to do next, if nothing else happens before.
-    pub fn next_wake(&self) -> Option<Duration> {
+    /// An outstanding answer wakes the app itself. Polling an overdue edit while we wait would spin.
+    fn next_save(&self) -> Option<Duration> {
+        if self.saving.is_some() || !self.can_change() {
+            return None;
+        }
+        if !self.queued.is_empty() || (!self.choices.is_empty() && self.scenes.draft.is_none()) {
+            return Some(Duration::ZERO);
+        }
         [
-            self.give_up_at,
-            self.state.as_ref().map(|_| self.readings.at + FRESH_FOR),
-            self.ask_info_at,
-            self.ask_config_at,
             self.cooling.due().filter(|_| self.groups.draft.is_none()),
             self.lighting.due(),
             self.screens.due(),
             self.devices.due(),
             self.general.due(),
-            self.groups.due().filter(|_| self.cooling.on_its_way.is_none()),
+            self.groups.due(),
             self.scenes.due(),
-            (!self.choices.is_empty()).then_some(Duration::ZERO),
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// When `poll` has something to do next, if nothing else happens before.
+    pub fn next_wake(&self) -> Option<Duration> {
+        [self.give_up_at, self.state.as_ref().map(|_| self.readings.at + FRESH_FOR), self.ask_info_at, self.ask_config_at, self.next_save()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn on_answer(&mut self, ticket: Ticket, answer: Result<Response, String>, now: Duration) {
@@ -780,54 +829,24 @@ impl Session {
                 }
                 _ => self.ask_config_at = Some(now + ASK_AGAIN),
             },
-            Ticket::Info(_) | Ticket::Config(_) => {}
-            Ticket::Cooling(edit) => {
+            Ticket::Save(id) if id == self.save_id => {
+                let Some(edit) = self.saving.take() else { return };
                 let refusal = self.store(answer);
-                let stored = self.config.as_ref().map(|c| &c.cooling);
-                self.cooling.answered(edit, stored, refusal.is_some(), now);
+                let refused = refusal.is_some();
                 self.refusals.extend(refusal);
+                let stored = self.config.as_deref();
+                match edit {
+                    Edit::Cooling(i) => self.cooling.answered(i, stored.map(|c| &c.cooling), refused, now),
+                    Edit::Lighting(i) => self.lighting.answered(i, stored.map(|c| &c.lighting), refused, now),
+                    Edit::Screen(i) => self.screens.answered(i, stored.map(Screens::of).as_ref(), refused, now),
+                    Edit::Devices(i) => self.devices.answered(i, stored.map(|c| &c.devices), refused, now),
+                    Edit::General(i) => self.general.answered(i, stored.map(|c| &c.general), refused, now),
+                    Edit::Groups(i) => self.groups.answered(i, stored.map(|c| &c.groups), refused, now),
+                    Edit::Scenes(i) => self.scenes.answered(i, stored.map(|c| &c.scenes), refused, now),
+                    Edit::Chosen => {}
+                }
             }
-            Ticket::Lighting(edit) => {
-                let refusal = self.store(answer);
-                let stored = self.config.as_ref().map(|c| &c.lighting);
-                self.lighting.answered(edit, stored, refusal.is_some(), now);
-                self.refusals.extend(refusal);
-            }
-            Ticket::Screen(edit) => {
-                let refusal = self.store(answer);
-                let stored = self.config.as_deref().map(Screens::of);
-                self.screens.answered(edit, stored.as_ref(), refusal.is_some(), now);
-                self.refusals.extend(refusal);
-            }
-            Ticket::Devices(edit) => {
-                let refusal = self.store(answer);
-                let stored = self.config.as_ref().map(|c| &c.devices);
-                self.devices.answered(edit, stored, refusal.is_some(), now);
-                self.refusals.extend(refusal);
-            }
-            Ticket::General(edit) => {
-                let refusal = self.store(answer);
-                let stored = self.config.as_ref().map(|c| &c.general);
-                self.general.answered(edit, stored, refusal.is_some(), now);
-                self.refusals.extend(refusal);
-            }
-            Ticket::Groups(edit) => {
-                let refusal = self.store(answer);
-                let stored = self.config.as_ref().map(|c| &c.groups);
-                self.groups.answered(edit, stored, refusal.is_some(), now);
-                self.refusals.extend(refusal);
-            }
-            Ticket::Scenes(edit) => {
-                let refusal = self.store(answer);
-                let stored = self.config.as_ref().map(|c| &c.scenes);
-                self.scenes.answered(edit, stored, refusal.is_some(), now);
-                self.refusals.extend(refusal);
-            }
-            Ticket::Chosen => {
-                self.choosing = self.choosing.saturating_sub(1);
-                let refusal = self.store(answer);
-                self.refusals.extend(refusal);
-            }
+            Ticket::Info(_) | Ticket::Config(_) | Ticket::Save(_) => {}
         }
     }
 
@@ -950,9 +969,15 @@ mod tests {
         fn pass(&mut self, millis: u64) {
             let end = self.now + ms(millis);
             loop {
-                for (ticket, request) in self.session.poll(self.now) {
+                let requests = self.session.poll(self.now);
+                let answered = !requests.is_empty() && !self.hold;
+                for (ticket, request) in requests {
                     self.sent.push(request.clone());
                     if self.hold { self.held.push((ticket, request)) } else { self.answer(ticket, request) }
+                }
+                // Each immediate reply wakes the real UI to send the next queued request.
+                if answered {
+                    continue;
                 }
                 if self.now >= end {
                     break;
@@ -1092,6 +1117,11 @@ mod tests {
         assert_eq!(b.brightness(), 100);
         assert_eq!(b.session.take_refusals(), ["That change wasn't saved. No room."]);
         assert!(b.session.take_refusals().is_empty() && !b.session.can_undo_lighting());
+        b.refusal = None;
+        b.drag_brightness(15);
+        b.pass(300);
+        b.session.undo_lighting(b.now);
+        assert_eq!(b.brightness(), 100, "a refused drag cannot swallow the next undo step");
     }
 
     #[test]
@@ -1301,6 +1331,66 @@ mod tests {
     }
 
     #[test]
+    fn an_unanswered_write_keeps_its_place_ahead_of_other_sections() {
+        let mut b = Bench::new();
+        b.hold = true;
+        b.session.change_lighting(Pace::Click, b.now, |l| l.enabled = false);
+        b.session.change_general(Pace::Click, b.now, |g| g.fahrenheit = true);
+        b.pass(100);
+        assert!(matches!(b.sent.as_slice(), [Request::SetLighting(_)]));
+        assert!(b.session.next_wake().is_none_or(|at| at > b.now));
+        b.release();
+        assert!(!b.session.is_settled() && b.session.fahrenheit());
+        b.pass(0);
+        assert!(b.session.is_settled() && b.stored.general.fahrenheit && !b.stored.lighting.enabled);
+    }
+
+    #[test]
+    fn an_old_save_cannot_replace_the_new_connection_or_acknowledge_another_edit() {
+        let mut b = Bench::new();
+        b.hold = true;
+        b.session.change_lighting(Pace::Click, b.now, |l| l.brightness = 12);
+        b.session.change_general(Pace::Click, b.now, |g| g.fahrenheit = true);
+        b.pass(0);
+        let (old, _) = b.held.pop().unwrap();
+        b.session.on_event(ServiceEvent::Disconnected, b.now);
+        b.pass(300);
+        assert!(b.session.is_settled() && b.sent.len() == 1);
+        assert_eq!(b.session.take_refusals().len(), 1);
+        b.release();
+        b.stored.lighting.brightness = 75;
+        b.session.on_event(ServiceEvent::Connected, b.now);
+        b.pass(0);
+        assert_eq!(b.brightness(), 75);
+        assert!(!b.session.fahrenheit());
+        b.hold = true;
+        b.session.change_lighting(Pace::Click, b.now, |l| l.brightness = 40);
+        b.pass(0);
+        b.session.on_answer(old, Ok(Response::Config(NoCueConfig::default())), b.now);
+        assert_eq!(b.session.stored().unwrap().lighting.brightness, 75);
+        assert!(!b.session.is_settled());
+        b.release();
+        assert!(b.session.is_settled() && b.brightness() == 40);
+    }
+
+    #[test]
+    fn an_old_greeting_or_retry_cannot_clear_a_version_mismatch() {
+        let mut b = Bench::silent();
+        b.session.on_event(ServiceEvent::Connected, b.now);
+        let greeting = b.session.poll(b.now);
+        b.session.on_event(ServiceEvent::VersionMismatch, b.now);
+        for (ticket, request) in greeting {
+            b.answer(ticket, request);
+        }
+        assert_eq!(b.session.link(), Link::WrongVersion);
+        assert!(b.session.info().is_none() && !b.session.can_change());
+        b.session.on_event(ServiceEvent::Connected, b.now);
+        b.session.on_event(ServiceEvent::VersionMismatch, b.now);
+        b.pass(10_000);
+        assert!(b.sent.is_empty() && b.session.next_wake().is_none());
+    }
+
+    #[test]
     fn an_idle_session_wakes_only_to_drop_old_readings() {
         let b = Bench::new();
         assert_eq!(b.session.next_wake(), Some(FRESH_FOR));
@@ -1376,6 +1466,11 @@ mod tests {
         bench.session.change_scenes(Pace::Click, bench.now, |all| all.push(Scene { id: "new".into(), ..Default::default() }));
         bench.session.choose_scene(Some("new"));
         assert!(!bench.session.is_settled());
+        bench.hold = true;
+        bench.pass(100);
+        assert!(matches!(bench.sent.as_slice(), [Request::SetScenes(_)]));
+        assert!(bench.session.next_wake().is_none_or(|at| at > bench.now));
+        bench.release();
         bench.pass(200);
         assert!(matches!(bench.sent.as_slice(), [Request::SetScenes(_), Request::ChooseScene(Some(_))]), "{:?}", bench.sent);
         assert_eq!(bench.session.chosen_scene().map(|s| s.id.as_str()), Some("new"));

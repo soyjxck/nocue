@@ -22,14 +22,12 @@ fn describe(pid: u16, observed: Option<&str>) -> Value {
     })
 }
 
-pub fn offline(args: &[String]) -> Result<Value, String> {
+pub fn offline(args: &Value) -> Result<Value, String> {
     const USAGE: &str = "Use firmware PID [version], for example firmware 1BAC 1.6.26.";
-    let (text, observed) = match args {
-        [pid] => (pid, None),
-        [pid, v] if version(v).is_some() => (pid, Some(v.as_str())),
-        _ => return Err(USAGE.into()),
-    };
-    if text.len() != 4 || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+    let fields = args.as_object().ok_or(USAGE)?;
+    let text = fields.get("pid").and_then(Value::as_str).ok_or(USAGE)?;
+    let observed = fields.get("version").map(|v| v.as_str().filter(|s| version(s).is_some()).ok_or(USAGE)).transpose()?;
+    if fields.len() != 1 + usize::from(observed.is_some()) || text.len() != 4 || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(USAGE.into());
     }
     let pid = u16::from_str_radix(text, 16).map_err(|_| USAGE)?;
@@ -99,21 +97,21 @@ mod tests {
     #[test]
     fn comparison_is_numeric_and_never_claims_a_current_version() {
         for (v, relation) in [("1.6.9", "older"), ("1.6.26", "equal"), ("1.6.256", "newer")] {
-            let out = offline(&["1bac".into(), v.into()]).unwrap();
+            let out = offline(&json!({"pid":"1bac","version":v})).unwrap();
             assert_eq!(out["historicalLvfsRecord"]["observedComparedToRecord"], relation);
             assert_eq!(out["updateAvailable"], Value::Null);
         }
-        assert_eq!(offline(&["2B0D".into()]).unwrap()["handoffModel"], "VANGUARD 96");
-        assert_eq!(offline(&["0C32".into()]).unwrap()["handoffModel"], Value::Null);
+        assert_eq!(offline(&json!({"pid":"2B0D"})).unwrap()["handoffModel"], "VANGUARD 96");
+        assert_eq!(offline(&json!({"pid":"0C32"})).unwrap()["handoffModel"], Value::Null);
         for pid in ["2B0C", "2B31"] {
-            let out = offline(&[pid.into()]).unwrap();
+            let out = offline(&json!({"pid":pid})).unwrap();
             assert!(out["handoffModel"].is_null());
             assert_eq!(out["guidance"]["url"], "https://www.corsair.com/web-hub/index.html");
         }
         for invalid in ["", "+123", "0x01", "2B0G", "1BAC/PRIVATE"] {
-            assert!(offline(&[invalid.into()]).is_err());
+            assert!(offline(&json!({"pid":invalid})).is_err());
         }
-        assert!(offline(&["1BAC".into(), "1.6.0026".into()]).is_err());
+        assert!(offline(&json!({"pid":"1BAC","version":"1.6.0026"})).is_err());
     }
 
     #[test]

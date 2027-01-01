@@ -33,7 +33,7 @@ $required = @(
     'LICENSE', 'README.md', 'THIRD-PARTY.md', 'installer/noCUE.iss', 'installer/licenses/taffy.txt',
     'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1', 'tools/usb-report.py',
     'tools/sign-update.ps1', 'tools/verify-update.ps1', 'crates/app/assets/update-key.bin',
-    'tools/firmware_report.py', 'tools/test_firmware_report.py', 'tools/test_control.py', 'tools/test_companions.py',
+    'tools/check_offline.py', 'tools/firmware_report.py', 'tools/test_firmware_report.py', 'tools/test_control.py', 'tools/test_companions.py',
     'tools/test_slipstream.py', 'tools/test_community.py', 'tools/fake-pc/tests/replay.json',
     'integrations/community/report.test.cjs', 'integrations/firmware/test_fwupdtool.py',
     'integrations/fan-control/tests/setup.test.ps1', 'integrations/slipstream/pairing.test.js',

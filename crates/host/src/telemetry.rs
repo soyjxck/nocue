@@ -36,11 +36,15 @@ pub(crate) const FRESH: Duration = ms(3000);
 pub(crate) struct Sample {
     pub sensors: SensorSnapshot,
     pub info: Vec<SensorInfo>,
-    /// The hottest coolant of all other coolers.
-    pub elsewhere: Option<f64>,
+    /// A cooler can only clear its own overtemperature alarm.
+    pub other_coolants: BTreeMap<String, f64>,
 }
 
 impl Sample {
+    pub fn hottest_elsewhere(&self) -> Option<f64> {
+        self.other_coolants.values().copied().reduce(f64::max)
+    }
+
     fn add(&mut self, id: String, name: &str, kind: SensorKind, value: Option<f64>) {
         if let Some(value) = value.filter(|v| v.is_finite()) {
             self.sensors.values.insert(id.clone(), value);
@@ -103,9 +107,9 @@ pub(crate) struct SharedLight {
     pub lost: AtomicBool,
 }
 
-#[derive(Default, Clone)]
 struct Report {
-    state: Arc<SystemState>,
+    id: String,
+    state: SystemState,
     readings: Readings,
 }
 
@@ -141,8 +145,9 @@ pub(crate) struct Hub {
     /// Somebody else changes the duties, so perhaps iCUE is there and nobody has noticed.
     pub is_suspicious: AtomicBool,
     refreshing: Mutex<Signals>,
-    /// In the order in which the coolers turned up.
-    coolers: Mutex<Vec<(String, Report)>>,
+    /// Share each immutable report, including its sensor list, across cooling, lighting
+    /// and state readers. Keep discovery order for the unqualified sensor names.
+    coolers: Mutex<Vec<Arc<Report>>>,
     /// Everything that is measured, put together once whenever something of it is new: lights ask for it with every frame.
     everything: Mutex<Arc<Sample>>,
     /// By what they are about, and the device if they are about one.
@@ -221,20 +226,27 @@ impl Hub {
     pub fn sample(&self, id: &str, has_coolant: bool, own: &Readings) -> Sample {
         let mut sample = self.others(own.at);
         let coolers = lock(&self.coolers).clone();
-        let is_fresh = |report: &Report| own.at.saturating_sub(report.readings.at) < FRESH;
-        let others = || coolers.iter().filter(|(other, report)| other != id && is_fresh(report));
+        // Our own read may have taken almost two seconds. Check other readings at decision time.
+        let now = self.clock.now();
         for (part, name, kind, value) in &own.list {
             sample.add(format!("cooler.{part}"), name, *kind, *value);
             sample.add(format!("{id}/{part}"), name, *kind, *value);
         }
-        for (other, report) in others() {
+        let mut has_other_coolant = false;
+        for report in coolers {
+            if report.id == id || now.saturating_sub(report.readings.at) >= FRESH {
+                continue;
+            }
             for (part, name, kind, value) in &report.readings.list {
-                sample.add(format!("{other}/{part}"), name, *kind, *value);
+                sample.add(format!("{}/{part}", report.id), name, *kind, *value);
+            }
+            has_other_coolant |= report.readings.has(ids::COOLANT);
+            if let Some(coolant) = report.readings.coolant() {
+                sample.other_coolants.insert(report.id.clone(), coolant);
             }
         }
-        sample.elsewhere = others().filter_map(|(_, report)| report.readings.coolant()).reduce(f64::max);
-        if !has_coolant && others().any(|(_, report)| report.readings.has(ids::COOLANT)) {
-            sample.add(ids::COOLANT.into(), "Coolant", SensorKind::Temperature, sample.elsewhere);
+        if !has_coolant && has_other_coolant {
+            sample.add(ids::COOLANT.into(), "Coolant", SensorKind::Temperature, sample.hottest_elsewhere());
         }
         sample
     }
@@ -262,8 +274,8 @@ impl Hub {
         let mut sample = self.others(now);
         let coolers = lock(&self.coolers).clone();
         // What everybody means by "the cooler".
-        let first = coolers.iter().position(|(_, report)| report.readings.has(ids::COOLANT)).unwrap_or_default();
-        for (at, (id, report)) in coolers.iter().enumerate() {
+        let first = coolers.iter().position(|report| report.readings.has(ids::COOLANT)).unwrap_or_default();
+        for (at, report) in coolers.iter().enumerate() {
             let is_fresh = now.saturating_sub(report.readings.at) < FRESH;
             for (part, name, kind, value) in &report.readings.list {
                 let value = value.filter(|_| is_fresh);
@@ -271,21 +283,21 @@ impl Hub {
                     sample.add(format!("cooler.{part}"), name, *kind, value);
                 }
                 // Also if there is only this one: whoever has chosen it by its id does not lose it when another one is unplugged.
-                sample.add(format!("{id}/{part}"), name, *kind, value);
+                sample.add(format!("{}/{part}", report.id), name, *kind, value);
             }
         }
         *lock(&self.everything) = Arc::new(sample);
     }
 
     pub fn publish(&self, id: &str, report: SystemState, readings: Readings) {
-        let next = Report { state: Arc::new(report), readings };
+        let next = Arc::new(Report { id: id.into(), state: report, readings });
         let (now, name) = (next.state.cooling, next.state.devices.first().map(|d| d.name.clone()));
         let before = {
             let mut coolers = lock(&self.coolers);
-            match coolers.iter_mut().find(|(known, _)| known == id) {
-                Some((_, report)) => std::mem::replace(report, next).state.cooling,
+            match coolers.iter_mut().find(|report| report.id == id) {
+                Some(report) => std::mem::replace(report, next).state.cooling,
                 None => {
-                    coolers.push((id.into(), next));
+                    coolers.push(next);
                     CoolingStatus::default()
                 }
             }
@@ -383,7 +395,7 @@ impl Hub {
         };
         [&self.lamps, &self.screens, &self.keys].into_iter().any(|job| lock(job).values().any(says))
             || lock(&self.meters).values().any(|(state, _)| says(state))
-            || lock(&self.coolers).iter().any(|(_, report)| report.state.devices.iter().any(says))
+            || lock(&self.coolers).iter().any(|report| report.state.devices.iter().any(says))
     }
 
     /// What a look at the coolers has shown. `others`: at those that noCUE does not control. `is_owed`: one may depend on noCUE.
@@ -442,7 +454,7 @@ impl Hub {
             let coolers = lock(&self.coolers).clone();
             report = SystemState::default();
             report.calibrating_fan = lock(&self.calibration).current(self.clock.now(), (self.session)());
-            for state in coolers.into_iter().map(|(_, report)| report.state) {
+            for state in coolers.iter().map(|report| &report.state) {
                 report.cooling = worst(report.cooling, state.cooling);
                 report.channels.extend(state.channels.iter().cloned());
                 report.devices.extend(state.devices.iter().cloned());

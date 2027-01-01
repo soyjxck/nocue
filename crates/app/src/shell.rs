@@ -95,8 +95,6 @@ pub struct Shell {
     notice: Option<Notice>,
     /// The light that flashes so that the user can see which one it is, and until when.
     pub flashing: Option<(String, Duration)>,
-    /// The user wants the whole app to end, tray icon included.
-    pub wants_to_quit: bool,
     profiles: Rows<TickRow>,
     pictures: Rows<TickRow>,
     notes: Rows<String>,
@@ -110,7 +108,6 @@ impl Default for Shell {
             asked: 0,
             notice: None,
             flashing: None,
-            wants_to_quit: false,
             profiles: Rows::default(),
             pictures: Rows::default(),
             notes: Rows::default(),

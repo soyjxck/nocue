@@ -22,6 +22,19 @@ test("single device only, all values preserved, no implicit verification", () =>
   assert.throws(() => generate({...input,devices:[{...d,serial:"private"}]}));
   assert.throws(() => parse(JSON.stringify({...r,verified:true}),true));
 });
+test("repeated fields cannot reclassify a simulation or hide a failed result", () => {
+  const text = JSON.stringify(generate());
+  assert.throws(() => parse(text.replace('"source":','"source":"simulation","source":'),true));
+  assert.throws(() => parse(text.replace('"result":','"re\\u0073ult":"fail","result":'),true));
+  const list = JSON.stringify(input);
+  assert.throws(() => parse(list.replace('"rpm":','"rpm":0,"rpm":')));
+});
+test("the report byte limit also applies when pasting into the selection list", () => {
+  const text = JSON.stringify(generate());
+  assert.deepEqual(parse(text.padEnd(65536)),generate());
+  assert.throws(() => parse(text.padEnd(65537)));
+  assert.throws(() => parse("\uFEFF" + text.padEnd(65534),true));
+});
 test("bad versions, injected fields and oversized or ambiguous layouts fail", () => {
   for (const firmware of ["3.8","3.08","3.29","2.0","255.255"]) {
     assert.equal(generate({...input,devices:[{...d,firmware}]}).device.firmware, firmware);
@@ -67,10 +80,13 @@ function page() {
   for (const [,id] of read("index.html").matchAll(/\bid="([^"]+)"/g)) fields.set(id,new Element());
   const get = id => { assert(fields.has(id),id); return fields.get(id); };
   const context = require("node:vm").createContext({
+    TextEncoder,
     document:{getElementById:get,createElement:()=>new Element()},
     Option:class { constructor(text,value) { this.value = value; this.text = text; } }
   });
-  for (const name of ["report.js","review.js"]) require("node:vm").runInContext(read(name),context);
+  for (const [, name] of read("index.html").matchAll(/<script defer src="([^"]+)"/g)) {
+    require("node:vm").runInContext(read(name),context);
+  }
   return get;
 }
 test("switching devices clears checks, invalid edits invalidate the preview, and samples retain their label", () => {

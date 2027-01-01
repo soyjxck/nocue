@@ -357,11 +357,12 @@ fn poll_with(app: &mut App, focused: bool, run: impl FnOnce(&mut App, Action, Du
         return;
     }
     let Some(left) = thermal.gate.remaining(now) else { return };
+    let quitting = app.quitting();
     let Some(open) = &mut app.open else {
         cancel(app);
         return;
     };
-    let visible = open.window.is_visible() && !open.window.is_minimized() && !open.shell.wants_to_quit;
+    let visible = open.window.is_visible() && !open.window.is_minimized() && !quitting;
     let Some(dialog) = open.shell.question().filter(|q| matches!(q.body, Body::Countdown) && visible) else {
         cancel(app);
         return;

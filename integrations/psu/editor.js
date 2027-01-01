@@ -10,6 +10,7 @@ const example = "30:40,45:70,60:100";
 let curve = [], fitted = [], rows = [];
 let base = fanDefaults;
 let active = false;
+let revision = 0;
 
 function plot(hot, target, request) {
   const svg = byId("plot");
@@ -112,6 +113,7 @@ function advance() {
 }
 
 function edit(text, redraw = true) {
+  revision++;
   clearSession();
   let error = "";
   try {
@@ -215,6 +217,7 @@ async function load(event) {
   const file = event.target.files[0];
   if (!file) return;
   event.target.value = "";
+  const current = ++revision;
   const onlyBase = event.target === byId("base-file");
   if (!onlyBase) {
     clearSession();
@@ -222,7 +225,9 @@ async function load(event) {
   }
   try {
     if (file.size > 4096) throw new Error();
-    const {text, profile} = openProfile(await file.text());
+    const raw = await file.text();
+    if (current !== revision) return;
+    const {text, profile} = openProfile(raw);
     if (onlyBase && !profile) throw new Error();
     if (profile) base = profile;
     if (onlyBase) {
@@ -233,6 +238,7 @@ async function load(event) {
     edit(text);
     show("file-status", profile ? "Opened the Fan Control profile." : "Opened the noCUE curve.");
   } catch {
+    if (current !== revision) return;
     if (onlyBase) show("export-status", "Could not read the profile. Choose a Fan Control JSON file up to 4 KB.");
     else show("file-status", "Could not open this file. Select a curve or Fan Control JSON profile up to 4 KB.");
   }

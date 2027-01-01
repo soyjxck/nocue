@@ -801,18 +801,58 @@ impl Hands for Hand {
     }
 }
 
-/// Two users are signed in, each with an app and keys of their own. And without anybody who could press something the keyboard keeps its keys.
-#[test]
-fn keys_go_to_the_app_of_whoever_sits_in_front_of_the_pc() {
-    static SEEN: AtomicU32 = AtomicU32::new(1);
-    let mut r = Rig::new();
+fn keyboard_worker(r: &Rig, session: fn() -> u32) -> Arc<Keyboard> {
     let key = |id: &str, usual| KeyInfo { id: id.into(), name: id.into(), usual, is_dial: false, place: None };
     let id = DeviceIdentity { id: "keyboard".into(), name: "Keyboard".into(), firmware: None, is_tested: false };
     let keys = vec![key("dial", Some(Press::VolumeUp)), key("g1", None)];
     let keyboard = Arc::new(Keyboard { id, keys, taken: Mutex::default(), events: Mutex::default(), waits: 0.into() });
     let families: Vec<Arc<dyn Family<dyn KeyDevice>>> = vec![Arc::new(KeyPlug(keyboard.clone()))];
-    let mut keys = Keys { hub: r.hub.clone(), families, threads: Default::default(), session: || SEEN.load(SeqCst) };
+    let mut keys = Keys { hub: r.hub.clone(), families, threads: Default::default(), session };
     assert!(r.host.worker("keys", move |run| keys.work(run)).is_ok());
+    keyboard
+}
+
+#[test]
+fn a_session_switch_during_a_key_read_discards_the_ambiguous_press() {
+    static SESSION: AtomicU32 = AtomicU32::new(1);
+    let mut r = Rig::new();
+    let keyboard = keyboard_worker(&r, || SESSION.swap(2, SeqCst));
+    let (one, two) = (Hand::of(1), Hand::of(2));
+    r.hub.desk.lend(one.clone(), KeyJobs::new());
+    r.hub.desk.lend(two.clone(), KeyJobs::new());
+    // The first poll spans the session change. The second is wholly in session two.
+    lock(&keyboard.events).extend([KeyEvent { key: 0, change: KeyChange::Clicked }; 2]);
+    r.start();
+    until(|| keyboard.waits.load(SeqCst) >= 3);
+    assert_eq!((one.pressed(), two.pressed()), (0, 1));
+    assert!(r.host.halt(Reason::Stop));
+}
+
+#[test]
+fn a_release_goes_to_the_app_that_received_the_press() {
+    let mut r = Rig::new();
+    let keyboard = keyboard_worker(&r, || 1);
+    let (old, new) = (Hand::of(1), Hand::of(1));
+    r.hub.desk.lend(old.clone(), KeyJobs::new());
+    lock(&keyboard.events).push(KeyEvent { key: 0, change: KeyChange::Down });
+    r.start();
+    until(|| old.pressed() == 1);
+    // A different set of assignments shows when the listener has noticed the replacement.
+    r.hub.desk.lend(new.clone(), KeyJobs::from([("keyboard".into(), ["g1".to_owned()].into())]));
+    until(|| lock(&keyboard.taken).last().is_some_and(|taken| taken.contains("g1")));
+    lock(&keyboard.events).push(KeyEvent { key: 0, change: KeyChange::Up });
+    until(|| old.pressed() == 2 || new.pressed() > 0);
+    assert_eq!(new.pressed(), 0);
+    assert_eq!(lock(&old.2)[1].change, KeyChange::Up);
+    assert!(r.host.halt(Reason::Stop));
+}
+
+/// Two users are signed in, each with an app and keys of their own. And without anybody who could press something the keyboard keeps its keys.
+#[test]
+fn keys_go_to_the_app_of_whoever_sits_in_front_of_the_pc() {
+    static SEEN: AtomicU32 = AtomicU32::new(1);
+    let mut r = Rig::new();
+    let keyboard = keyboard_worker(&r, || SEEN.load(SeqCst));
     r.start();
     until(|| r.state().devices.iter().any(|d| d.id == "keyboard" && d.keys.len() == 2));
     thread::sleep(ms(300));

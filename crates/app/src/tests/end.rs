@@ -12,7 +12,7 @@ use nocue_core::{
     ipc::{Reply, Request, ServiceClient, ServiceEvent},
     option::OptionValue,
 };
-use nocue_window::{DevicesData, LightingData, MainWindow, Page, ShellData};
+use nocue_window::{DevicesData, LightingData, MainWindow, Page, SettingsData, ShellData};
 
 use crate::{
     app::{App, Clock},
@@ -78,6 +78,38 @@ fn end(ui: &Rc<Ui>) -> Duration {
     let start = Instant::now();
     ui.end();
     start.elapsed()
+}
+
+#[test]
+fn settings_quit_flushes_held_controls_before_the_event_loop_stops() {
+    let (ui, window, service) = app(Duration::from_millis(60));
+    window.global::<DevicesData>().invoke_set_number("dpi1".into(), 900, true);
+    window.global::<LightingData>().invoke_set_brightness(33);
+    window.global::<SettingsData>().invoke_quit();
+    assert!(ui.with(|app| app.quitting() && !app.ready_to_quit()));
+    let start = Instant::now();
+    while !ui.with(|app| app.ready_to_quit()) {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(5));
+        ui.settle();
+    }
+    let config = service.config();
+    assert_eq!((config.lighting.brightness, &config.devices[MOUSE].options["dpi1"]), (33, &OptionValue::Number(900)));
+}
+
+#[test]
+fn tray_quit_without_a_window_has_a_deadline_even_if_the_service_is_silent() {
+    let (ui, window, _) = app(Duration::from_secs(6));
+    window.global::<LightingData>().invoke_set_brightness(33);
+    ui.close_window();
+    ui.with(|app| app.core.clock.now = || Duration::ZERO);
+    ui.act(App::request_quit);
+    ui.with(|app| {
+        assert!(app.open.is_none() && app.quitting() && !app.ready_to_quit());
+        assert_eq!(app.next_wake(), Some(crate::app::LAST_WORDS));
+        app.core.clock.now = || crate::app::LAST_WORDS;
+        assert!(app.is_saving() && app.ready_to_quit());
+    });
 }
 
 #[test]

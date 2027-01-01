@@ -256,8 +256,15 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
             if snapshot.config.is_none() && matches!(request.path, "/api/settings" | "/api/lcd" | "/api/zones") {
                 return send(stream, "503 Service Unavailable", JSON, b"{}");
             }
-            let doc = public_state(state, &snapshot);
-            let resource = request.path.strip_prefix("/api/").and_then(|path| doc.get(path)).unwrap_or(&doc);
+            let resource = if request.path == "/api/state" {
+                public_state(state, &snapshot)
+            } else {
+                let key = request.path.trim_start_matches("/api/");
+                let Some(value) = nocue_engine::public::resource(key, state, snapshot.config.as_deref()) else {
+                    return send(stream, "404 Not Found", JSON, b"{}");
+                };
+                value
+            };
             ok(stream, JSON, resource.to_string().as_bytes())
         }
         _ => send(stream, "404 Not Found", JSON, b"{}"),

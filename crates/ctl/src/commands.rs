@@ -8,14 +8,23 @@ use nocue_core::{
     state::CoolingStatus,
 };
 use nocue_engine::public::{
+    self,
     controls::{ZoneAction, profiles},
-    public_state, sensor_key,
+    sensor_key,
 };
 use serde_json::{Value, json};
 
 const READS: &[(&str, &str)] = &[
     ("status", "Current cooling status, active profile, coolant in Celsius, motor speeds, duty, targets and alerts."),
     ("devices", "Device names, roles, firmware versions, browser handoff status and lighting zone counts."),
+    (
+        "firmware",
+        "Read live firmware handoff status. Supply a USB product ID for an offline lookup instead. Cannot start or pause updates.",
+    ),
+    (
+        "groups",
+        "Inspect radiator and case fan groups in mounting order. Distinguishes missing fans, unavailable readings, zero RPM and spinning fans.",
+    ),
     ("pairing", "Read receiver links and slots. Supply peripheral cable PIDs for offline pairing steps only. No device changes."),
     ("channels", "Pump and fan RPM, target and current duty percentages, controlling sensor keys and fan groups."),
     ("sensors", "Live sensor values. Temperatures are in Celsius. A null value means unavailable."),
@@ -58,6 +67,13 @@ pub fn tools(allow: bool) -> Vec<Value> {
         .map(|&(key, label)| {
             let write = is_write(key);
             let (props, required) = match key {
+                "firmware" => (
+                    json!({
+                        "pid":{"type":"string","pattern":"^[0-9A-Fa-f]{4}$","description":"Four hex digits for a Corsair USB product."},
+                        "version":{"type":"string","pattern":"^[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,5}$","description":"Observed version, such as 1.6.26. Historical comparison only."}
+                    }),
+                    json!([]),
+                ),
                 "pairing" => (
                     json!({
                         "mode":{"type":"string","enum":["receiver","bluetooth"],"description":"Default receiver. Bluetooth takes one PID."},
@@ -88,6 +104,8 @@ pub fn tools(allow: bool) -> Vec<Value> {
             let mut schema = json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
             if key == "pairing" {
                 schema["dependentRequired"] = json!({"mode":["pids"]});
+            } else if key == "firmware" {
+                schema["dependentRequired"] = json!({"version":["pid"]});
             }
             json!({"name":format!("nocue_{key}"),"description":label,"inputSchema":schema,
             "annotations":{"readOnlyHint":!write,"openWorldHint":false,"destructiveHint":write}})
@@ -103,20 +121,28 @@ pub fn known(key: &str, allow: bool) -> bool {
 }
 
 pub(crate) fn read(key: &str, live: Snapshot) -> Result<Value, String> {
-    let Snapshot { state: s, config, history } = live;
-    let mut view = public_state(&s, Some(&config));
-    let channels = view.get_mut("channels").and_then(Value::as_array_mut).ok_or("Missing channels.")?;
-    for (value, ch) in channels.iter_mut().zip(&s.channels) {
-        let id = channel_key(&ch.device_id, &ch.key);
-        value["group"] = json!(config.groups.iter().find(|g| g.fans.contains(&id)).map(|g| &g.name));
-        value["follows"] = json!(ch.follows.as_deref().map(sensor_key));
-    }
+    let Snapshot { state: s, config, history, .. } = live;
+    let channels = || {
+        Value::Array(
+            s.channels
+                .iter()
+                .map(|ch| {
+                    let mut value = public::channel(ch);
+                    let id = channel_key(&ch.device_id, &ch.key);
+                    value["group"] = json!(config.groups.iter().find(|g| g.fans.contains(&id)).map(|g| &g.name));
+                    value["follows"] = json!(ch.follows.as_deref().map(sensor_key));
+                    value
+                })
+                .collect(),
+        )
+    };
     let mut result = json!({});
     match key {
         "status" | "diagnose" => {
-            for k in ["cooling", "profile", "channels", "alerts"] {
-                result[k] = view[k].take();
-            }
+            result["cooling"] = json!(s.cooling);
+            result["profile"] = json!(s.active_profile_id);
+            result["channels"] = channels();
+            result["alerts"] = public::alerts(&s);
             result["coolantC"] = json!(s.values.get(ids::COOLANT));
             result["criticalCoolantC"] = json!(config.cooling.critical_coolant);
             if key == "diagnose" {
@@ -131,16 +157,20 @@ pub(crate) fn read(key: &str, live: Snapshot) -> Result<Value, String> {
                     CoolingStatus::Disconnected => "No active cooler connection. Check USB connectivity and device consent.",
                 });
                 result["history"] = history;
-                result["scenes"] = view["scenes"].take();
+                result["scenes"] = public::scenes(&s, Some(&config));
             }
         }
         "history" => result["history"] = history,
+        "groups" => return Ok(crate::groups::report(&s, &config)),
+        "firmware" => return Ok(crate::firmware::status(&s)),
         "profiles" => result["profiles"] = profiles(&config),
-        "devices" => {
-            result["devices"] = view["devices"].take();
-            result["firmwareCheck"] = crate::firmware::status(&s);
+        "channels" => result[key] = channels(),
+        _ => {
+            result[key] = public::resource(key, &s, Some(&config)).ok_or("Unknown command.")?;
+            if key == "devices" {
+                result["firmwareCheck"] = crate::firmware::status(&s);
+            }
         }
-        _ => result[key] = view.get_mut(key).ok_or("Unknown command.")?.take(),
     }
     Ok(result)
 }
@@ -249,6 +279,9 @@ pub fn run(backend: &mut dyn Backend, access: &Access, key: &str, args: &Value) 
     if !known(key, access.writable()) {
         return Err("Unknown or disabled tool.".into());
     }
+    if key == "firmware" && !args.as_object().is_some_and(|args| args.is_empty()) {
+        return crate::firmware::offline(args);
+    }
     if key == "pairing" {
         let result = if args.as_object().is_some_and(|a| a.is_empty()) {
             crate::pairing::status(&backend.snapshot()?.state)
@@ -272,11 +305,14 @@ pub fn run(backend: &mut dyn Backend, access: &Access, key: &str, args: &Value) 
         }
         // A saved scene or curve might change while the user is considering the prompt.
         let now = backend.snapshot()?;
+        if live.connection != now.connection {
+            return Err("The service reconnected during confirmation. Review the current devices and try again.".into());
+        }
         if live.config != now.config || change(key, args, &now)? != (request.clone(), message) {
             return Err("Settings changed while awaiting confirmation. Review them before retrying.".into());
         }
     }
-    backend.apply(request)?;
+    backend.apply(request, live.connection)?;
     Ok(json!({"accepted":true,"action":key,"arguments":args}))
 }
 
@@ -284,6 +320,8 @@ pub fn parse(words: &[String]) -> Result<(String, Value), String> {
     let (key, args) = match words {
         [] => ("status", json!({})),
         [key] if known(key, false) => (key.as_str(), json!({})),
+        [key, pid] if key == "firmware" => ("firmware", json!({"pid":pid})),
+        [key, pid, version] if key == "firmware" => ("firmware", json!({"pid":pid,"version":version})),
         [key, mode, rest @ ..] if key == "pairing" && matches!(mode.as_str(), "receiver" | "bluetooth") => {
             ("pairing", json!({"mode":mode, "pids":rest}))
         }

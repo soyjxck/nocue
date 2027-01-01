@@ -382,7 +382,7 @@
         if (!file) return;
         try {
             if (file.size > 32768) throw new Error("Choose a file up to 32 KiB.");
-            const data = validate(JSON.parse(await file.text()));
+            const data = validate(parseUniqueJson(await file.text()));
             if (ticket !== pending) return;
             if (!copy) {
                 if (!source || $("reset").disabled || confirm("Discard these edits and open another file?")) open(data);

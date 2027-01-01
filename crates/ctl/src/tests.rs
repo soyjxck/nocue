@@ -50,7 +50,7 @@ fn no_access_until_initialized_and_no_implicit_permissions() {
     let (mut s, mut b) = initialized();
     let list = invoke(&mut s, &mut b, &Access::Read, "tools/list", json!({}));
     let items = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(items.len(), 14);
+    assert_eq!(items.len(), 16);
     for item in items {
         assert_eq!(item["annotations"]["readOnlyHint"], true);
         let response = invoke(&mut s, &mut b, &Access::Read, "tools/call", json!({"name":item["name"]}));
@@ -64,6 +64,32 @@ fn no_access_until_initialized_and_no_implicit_permissions() {
         assert_eq!(response["error"]["code"], -32602);
     }
     assert_eq!(b.0, initial);
+}
+
+#[test]
+fn offline_firmware_lookup_never_connects_or_accepts_actions() {
+    struct Offline;
+    impl Backend for Offline {
+        fn snapshot(&mut self) -> Result<monitor::Snapshot, String> {
+            panic!("offline lookup must not open the service")
+        }
+        fn apply(&mut self, _: Request, _: u64) -> Result<(), String> {
+            panic!("firmware tool only reports")
+        }
+    }
+    let (key, args) = commands::parse(&["firmware".into(), "1BAC".into(), "1.6.26".into()]).unwrap();
+    let data = commands::run(&mut Offline, &Access::Read, &key, &args).unwrap();
+    assert_eq!(data["historicalLvfsRecord"]["observedComparedToRecord"], "equal");
+    assert!(data["updateAvailable"].is_null());
+    for invalid in [
+        json!({"version":"1.6.26"}),
+        json!({"pid":1234}),
+        json!({"pid":"1BAC","version":null}),
+        json!({"pid":"1BAC","pause":true}),
+        json!({"pid":"1BAC","version":"1.6.26","flash":true}),
+    ] {
+        assert!(commands::run(&mut Offline, &Access::Console, "firmware", &invalid).is_err());
+    }
 }
 
 #[test]
@@ -100,7 +126,7 @@ fn writes_are_exact_and_denial_keeps_the_entire_configuration() {
     ];
     let allow = Access::Confirm(|_| true);
     let deny = Access::Confirm(|_| false);
-    assert_eq!(commands::tools(allow.writable()).len(), 32);
+    assert_eq!(commands::tools(allow.writable()).len(), 34);
     for (key, args) in valid {
         let msg = json!({"name":format!("nocue_{key}"),"arguments":args});
         let previous = b.0.clone();
@@ -140,13 +166,31 @@ fn changing_the_target_during_a_prompt_aborts_the_change() {
             self.0.0.lighting.brightness = if self.0.0.lighting.brightness == 10 { 20 } else { 10 };
             self.0.snapshot()
         }
-        fn apply(&mut self, _: Request) -> Result<(), String> {
+        fn apply(&mut self, _: Request, _: u64) -> Result<(), String> {
             panic!("The stale request must not be sent")
         }
     }
     let err =
         commands::run(&mut Changing(Demo::default()), &Access::Confirm(|_| true), "set_lights", &json!({"enabled":true})).unwrap_err();
     assert!(err.contains("Settings changed"));
+}
+
+#[test]
+fn approval_expires_when_the_service_reconnects_with_identical_settings() {
+    struct Reconnecting(u64);
+    impl Backend for Reconnecting {
+        fn snapshot(&mut self) -> Result<monitor::Snapshot, String> {
+            let mut snapshot = Demo::default().snapshot()?;
+            self.0 += 1;
+            snapshot.connection = self.0;
+            Ok(snapshot)
+        }
+        fn apply(&mut self, _: Request, _: u64) -> Result<(), String> {
+            panic!("must not apply a request approved for a different connection")
+        }
+    }
+    let err = commands::run(&mut Reconnecting(0), &Access::Confirm(|_| true), "set_lights", &json!({"enabled":true})).unwrap_err();
+    assert!(err.contains("reconnected"));
 }
 
 #[test]
@@ -271,7 +315,7 @@ fn disappearing_device_or_consent_change_cancels_an_approval() {
             self.1 = true;
             Ok(live)
         }
-        fn apply(&mut self, _: Request) -> Result<(), String> {
+        fn apply(&mut self, _: Request, _: u64) -> Result<(), String> {
             panic!("must not send a stale request")
         }
     }

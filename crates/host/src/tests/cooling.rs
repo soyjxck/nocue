@@ -1205,6 +1205,86 @@ fn a_coolant_that_is_too_hot_anywhere_brings_everything_to_full_speed() {
 }
 
 #[test]
+fn another_cooler_cannot_clear_the_trip_of_a_missing_one() {
+    for has_coolant in [true, false] {
+        let mut r = Rig::new();
+        r.board.has_coolant.store(has_coolant, SeqCst);
+        neighbour(&r, "first", Some(56.));
+        neighbour(&r, "second", Some(58.));
+        r.tick();
+        r.full();
+        neighbour(&r, "first", None);
+        for _ in 0..10 {
+            neighbour(&r, "second", Some(30.));
+            r.tick();
+            assert!(r.has_alert("coolant-elsewhere"));
+            r.full();
+        }
+        // The first is reporting again, but the hysteresis still applies to its own reading.
+        neighbour(&r, "first", Some(50.1));
+        r.tick();
+        r.full();
+        neighbour(&r, "first", Some(50.));
+        r.tick();
+        assert_eq!(r.state().cooling, CoolingStatus::Normal);
+        assert!(!r.has_alert("coolant-elsewhere"));
+    }
+}
+
+#[test]
+fn a_changed_limit_cannot_dismiss_another_coolers_trip() {
+    let mut r = Rig::new();
+    Arc::make_mut(&mut lock(&r.hub.settings).config).cooling.critical_coolant = 48.;
+    neighbour(&r, "hot", Some(49.));
+    r.tick();
+    r.full();
+    Arc::make_mut(&mut lock(&r.hub.settings).config).cooling.critical_coolant = 55.;
+    neighbour(&r, "hot", Some(46.));
+    r.tick();
+    assert!(r.has_alert("coolant-elsewhere"));
+    r.full();
+    neighbour(&r, "hot", Some(43.));
+    r.tick();
+    assert_eq!(r.state().cooling, CoolingStatus::Normal);
+}
+
+#[test]
+fn missing_hot_cooler_gets_a_minute_even_while_another_reports() {
+    let mut r = Rig::new();
+    neighbour(&r, "hot", Some(56.));
+    r.tick();
+    neighbour(&r, "hot", None);
+    r.clock.advance(58_000);
+    neighbour(&r, "other", Some(30.));
+    r.tick();
+    assert!(r.has_alert("coolant-elsewhere"));
+    r.full();
+    r.tick();
+    assert_eq!(r.state().cooling, CoolingStatus::Normal);
+    assert!(!r.has_alert("coolant-elsewhere"));
+}
+
+#[test]
+fn another_reading_that_expires_during_a_slow_poll_cannot_drive_a_curve() {
+    let mut r = Rig::new();
+    r.board.has_coolant.store(false, SeqCst);
+    neighbour(&r, "other", Some(32.));
+    r.clock.advance(2000);
+    let clock = r.clock.clone();
+    r.board.on(move |op, _| {
+        if op == "read" {
+            clock.advance(1000);
+        }
+        Ok(())
+    });
+    r.tick();
+    let seen = lock(&r.engine.seen);
+    let sample = seen.last().unwrap();
+    assert_eq!(sample.get(ids::COOLANT), None);
+    assert_eq!(sample.get("other/coolant"), None);
+}
+
+#[test]
 fn a_controller_without_coolant_follows_the_hottest_there_is() {
     let mut r = Rig::new();
     r.board.has_coolant.store(false, SeqCst);

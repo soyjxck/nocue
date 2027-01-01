@@ -39,7 +39,7 @@
       if (!get("connection").value) throw new Error("Choose a connection before saving.");
       const r = current();
       const text = JSON.stringify(r,null,2);
-      get("preview").textContent = text.length <= 65536 ? text : JSON.stringify(r);
+      get("preview").textContent = text.length <= Community.reportLimit ? text : JSON.stringify(r);
       get("status").textContent = r.source === "simulation" ? "Simulation only. Keep this file separate from hardware results." :
         "The product, firmware and port layout may identify an unusual setup. Check before sharing.";
       get("save").disabled = false;
@@ -105,7 +105,7 @@
     if (!file) return;
     get("file").value = "";
     try {
-      if (file.size > 1048576) throw new Error();
+      if (file.size > Community.listLimit) throw new Error();
       const text = await file.text();
       if (ticket === generation) load(text);
     } catch {
@@ -143,7 +143,7 @@
     get("summary").textContent = "";
     if (!files.length) return;
     try {
-      if (files.length > 100 || files.some(f => f.size > 65536)) throw new Error("Choose up to 100 single-device reports of 64 KiB each.");
+      if (files.length > 100 || files.some(f => f.size > Community.reportLimit)) throw new Error("Choose up to 100 single-device reports of 64 KiB each.");
       const reports = await Promise.all(files.map(async f => Community.parse(await f.text(),true)));
       if (ticket !== batch) return;
       const rows = Community.matrix(reports);

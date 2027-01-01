@@ -95,6 +95,13 @@ impl DevicesPage {
         self.open.as_deref()
     }
 
+    /// The next service may report different options. In particular, releasing a
+    /// slider after reconnecting must never commit an old value to device memory.
+    pub fn disconnected(&mut self) {
+        self.held = None;
+        self.seen.clear();
+    }
+
     // What the user does
 
     pub fn open(&mut self, cx: &mut Cx<'_>, id: &str) {

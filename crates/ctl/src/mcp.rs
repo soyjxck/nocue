@@ -146,11 +146,11 @@ impl Backend for Pending<'_> {
         }
         self.inner.snapshot()
     }
-    fn apply(&mut self, request: Request) -> Result<(), String> {
+    fn apply(&mut self, request: Request, connection: u64) -> Result<(), String> {
         if self.cancelled.load(Ordering::Acquire) || !self.connected.load(Ordering::Acquire) {
             return Err("Cancelled".into());
         }
-        self.inner.apply(request)
+        self.inner.apply(request, connection)
     }
 }
 
@@ -270,7 +270,7 @@ mod tests {
             let request = Request::Adjust(nocue_core::ipc::Adjustment::Lights(!before.config.lighting.enabled));
             cancelled.store(cancel, Ordering::Release);
             connected.store(!disconnect, Ordering::Release);
-            assert!(pending.apply(request).is_err());
+            assert!(pending.apply(request, before.connection).is_err());
             assert_eq!(demo.0, initial);
         }
     }

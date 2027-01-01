@@ -1031,7 +1031,7 @@ fn demo_settings_do_not_contact_github_start_servers_or_record() {
 fn quitting_is_only_a_wish_until_the_app_ends() {
     let s = on(Case::Normal, Page::Settings);
     s.data::<SettingsData>().invoke_quit();
-    assert!(s.ui.with(|app| app.open.as_ref().is_some_and(|open| open.shell.wants_to_quit)));
+    assert!(s.ui.with(|app| app.ready_to_quit()));
     assert!(s.service.take_asked().iter().all(|r| !matches!(r, Request::SetCooling(_))), "the service isn't told anything");
 }
 

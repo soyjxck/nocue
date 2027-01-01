@@ -722,6 +722,23 @@ fn a_value_that_the_device_keeps_is_sent_once() {
 }
 
 #[test]
+fn releasing_a_slider_after_reconnecting_cannot_write_to_device_memory() {
+    let s = on(Case::Normal, Page::Devices);
+    open(&s, MOUSE);
+    let before = s.service.config();
+    let data = s.data::<DevicesData>();
+    data.invoke_set_number("dpi1".into(), 900, true);
+    assert_eq!(option(&s, "dpi1").number.value, 900);
+    s.service.connect(false);
+    s.service.connect(true);
+    s.ui.settle();
+    data.invoke_let_go();
+    s.wait(700);
+    assert_eq!(s.service.config(), before);
+    assert_eq!(option(&s, "dpi1").number.value, 800);
+}
+
+#[test]
 fn an_option_that_restarts_the_device_waits_for_the_last_word_too() {
     let s = on(Case::Normal, Page::Devices);
     let data = s.data::<DevicesData>();

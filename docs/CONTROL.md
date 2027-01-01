@@ -1,6 +1,6 @@
 # Command line and MCP
 
-The 0.5.0 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.5.0 uses pipe protocol 4. Update the app, CLI, service and Fan Control plugin together. See the [extended control reference](../crates/ctl/README.md) for examples.
+The 0.5.1 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.5.1 uses pipe protocol 4. Update the app, CLI, service and Fan Control plugin together. See the [extended control reference](../crates/ctl/README.md) for examples.
 
 ## Share or replay one device
 
@@ -22,6 +22,8 @@ Remove `--demo` for the installed service. Run `--help` to list commands. Output
 | `status` | Cooling mode, active profile, coolant, critical threshold, motor readings and alerts |
 | `diagnose` | An explanation of the service’s cooling mode together with the measurements and active scenes |
 | `channels` | Fan and pump RPM, duty, target, assigned group and controlling sensor |
+| `groups` | Radiator and case fans in mounting order, configured and spinning counts, plus the number of ungrouped fan addresses |
+| `firmware` | Live firmware handoff status or an offline model lookup. |
 | `sensors` | Sensor key, name, kind and value. Temperatures use °C. A missing reading is null. |
 | `devices` | Names, device kinds, reported versions, lighting zone counts and read-only firmware handoff status |
 | `pairing` | Receiver connections, paired slots and wireless links where the service can read them |
@@ -35,6 +37,18 @@ Remove `--demo` for the installed service. Run `--help` to list commands. Output
 | `history` | Minimum, maximum, mean and sample count for coolant, CPU and GPU during this process |
 
 A single CLI run normally captures one sample. A persistent MCP process keeps up to five minutes and 300 samples per temperature in memory from its first read. The history resets on disconnect. Samples over five seconds old cannot satisfy a current reading. For a longer record, use **Settings → Sensor history → Record to CSV** in the app.
+
+## Fan groups
+
+Run `nocuectl --demo groups` to see a radiator and a case group with three simulated fans each. The MCP equivalent is `nocue_groups` with no arguments. The report uses the saved order and counts only fan channels. Positions start at 1 within each group.
+
+| Reading | Meaning |
+| --- | --- |
+| `spinning` | The channel reports positive RPM. |
+| `stopped` | The channel reports zero RPM. This can be intentional. Check the target and active alerts. |
+| `unknown` | The channel exists but has no RPM reading. |
+| `missing` | No live channel matches the saved fan. Check the controller connection and group assignment. |
+| `ambiguous` | Multiple channels claim one saved fan. The report leaves its measurements empty. |
 
 ## Wireless pairing
 
@@ -60,9 +74,9 @@ For a broken link between the original IRONCLAW RGB WIRELESS `1B4C` and receiver
 
 ## Firmware checks
 
-Run `nocuectl firmware` for the same `firmwareCheck` object returned by `devices` and `nocue_devices`. It shows matching USB candidates, a pending pause and the version from before the pause. If a pause needs attention, open **Devices** in the Windows app. The object omits serial numbers, USB paths and detailed service errors.
+Run `nocuectl firmware` or call `nocue_firmware` with no arguments for the same `firmwareCheck` object returned by `devices` and `nocue_devices`. It shows matching USB candidates, a pending pause and the version from before the pause. If a pause needs attention, open **Devices** in the Windows app. The object omits serial numbers, USB paths and detailed service errors.
 
-Use `nocuectl firmware 2B0D` or `nocuectl firmware 1BAC 1.6.26` to look up a four-digit Corsair product ID offline without contacting the service. The optional version must use three decimal fields. The [historical records](FIRMWARE.md) cover three mice. A match cannot determine current update availability, so `updateAvailable` stays null. Neither the CLI nor MCP can start an update or change a firmware pause.
+Use `nocuectl firmware 2B0D` or `nocuectl firmware 1BAC 1.6.26` to look up a four-digit Corsair product ID offline without contacting the service. The same offline lookup works in `nocue_firmware` with `{"pid":"1BAC","version":"1.6.26"}`. The optional version must use three decimal fields. The [historical records](FIRMWARE.md) cover three mice. A match cannot determine current update availability, so `updateAvailable` stays null. Neither the CLI nor MCP can start an update or change a firmware pause.
 
 ## Connect an MCP client
 

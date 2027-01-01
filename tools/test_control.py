@@ -177,13 +177,16 @@ def exercise(pc, mcp):
     assert init["result"]["protocolVersion"] == version
     send(mcp, json.dumps(dict(jsonrpc="2.0", method="notifications/initialized")))
     tools = call("tools/list")["result"]["tools"]
-    assert len(tools) == 14 and all(t["annotations"]["readOnlyHint"] for t in tools)
+    assert len(tools) == 16 and all(t["annotations"]["readOnlyHint"] for t in tools)
     assert call("tools/call", name="nocue_set_brightness", arguments={"percent": 25})["error"]["code"] == -32602
     assert call("tools/call", name="nocue_set_lcd", arguments={"enabled": False})["error"]["code"] == -32602
     assert call("tools/call", name="nocue_pair")["error"]["code"] == -32602
     for invalid in [{"mode": "receiver"}, {"pids": []}, {"pids": ["2B02"], "apply": True}, {"pids": ["+123"]}]:
         assert call("tools/call", name="nocue_pairing", arguments=invalid)["result"]["isError"]
-    print("Read-only session, fourteen tools, changes refused")
+    print("Read-only session, sixteen tools, changes refused")
+    groups = read("groups")
+    assert isinstance(groups["groups"], list) and "deviceId" not in json.dumps(groups)
+    assert all(g["spinning"] <= g["configured"] == len(g["fans"]) for g in groups["groups"])
     status = read("status")
     assert status["coolantC"] and any(c["rpm"] for c in status["channels"]), status
     assert read("sensors")["sensors"]
@@ -191,6 +194,11 @@ def exercise(pc, mcp):
     assert "deviceId" not in json.dumps(devices)
     firmware = json.loads(sp.check_output([*ARGS, "firmware"], env=ENV, timeout=15))
     assert devices["firmwareCheck"] == firmware
+    assert read("firmware") == firmware
+    lookup = json.loads(sp.check_output([*ARGS, "firmware", "1BAC", "1.6.26"], env=ENV, timeout=15))
+    assert read("firmware", pid="1BAC", version="1.6.26") == lookup
+    assert lookup["updateAvailable"] is None
+    assert call("tools/call", name="nocue_firmware", arguments={"pid": "1BAC", "pause": True})["result"]["isError"]
     assert firmware["paused"] is False and firmware["beforePause"] is None
     assert call("tools/call", name="nocue_flash_firmware")["error"]["code"] == -32602
     pairing = json.loads(sp.check_output([*ARGS, "pairing"], env=ENV, timeout=15))

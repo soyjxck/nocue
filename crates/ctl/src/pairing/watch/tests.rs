@@ -171,7 +171,7 @@ fn bad_requests_and_demo_cannot_start_a_watch_and_overflow_aborts_it() {
         fn snapshot(&mut self) -> Result<Snapshot, String> {
             panic!("never poll the cache")
         }
-        fn apply(&mut self, _: Request) -> Result<(), String> {
+        fn apply(&mut self, _: Request, _: u64) -> Result<(), String> {
             panic!("no device commands")
         }
         fn subscribe(&mut self, send: Box<dyn Fn(ServiceEvent) + Send + Sync>) -> Result<(), String> {

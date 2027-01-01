@@ -90,6 +90,18 @@ test("built-in samples use the offline identity and let you review a keyboard or
     assert.match($("status").textContent, /cannot be saved/);
 });
 
+test("repeated slot fields cannot silently replace a loaded backup", async () => {
+    const {$} = keyboard();
+    $("mouseSample").click();
+    const original = $("target").textContent;
+    const text = JSON.stringify(slot()).replace('"pid":', '"p\\u0069d":"1B2E","pid":');
+    $("open").click();
+    $("file").files = [new Blob([text])];
+    await $("file").onchange();
+    assert.match($("status").textContent, /Repeated/);
+    assert.equal($("target").textContent, original);
+});
+
 test("sample selection respects unsaved edits and cancels a late read", async () => {
     const {$, key, load} = keyboard(() => false);
     const late = load(slot());

@@ -147,7 +147,12 @@ pub struct App {
     pub open: Option<Open>,
     /// Whether the window is in front of all others with somebody there to see it.
     pub is_watched: bool,
+    /// Explicit Quit can come from the tray even when no window exists.
+    quit_by: Option<Duration>,
 }
+
+/// Setup and Windows sign-out allow only a short time to finish saving.
+pub(crate) const LAST_WORDS: Duration = Duration::from_millis(1200);
 
 /// Lets a step reach one page, if the window is still open.
 macro_rules! page {
@@ -185,6 +190,7 @@ impl App {
             },
             open: None,
             is_watched: false,
+            quit_by: None,
         }
     }
 
@@ -203,14 +209,19 @@ impl App {
 
     pub fn on_event_at(&mut self, event: ServiceEvent, received: Duration) {
         self.core.firmware.hear(&event);
-        self.core.integrations.update(&event);
         let now = self.core.now();
-        self.core.calibration.hear(&event, now);
+        // A picker or a busy window can delay delivery. The reading ages from when it
+        // reached the pipe, including the time it spent waiting for the UI thread.
+        self.core.integrations.update(&event, now.saturating_sub(received));
+        self.core.calibration.hear(&event, received);
         if let Some(open) = &mut self.open {
             open.devices.pairing.hear(&event, received, now);
+            if matches!(event, ServiceEvent::Disconnected | ServiceEvent::VersionMismatch) {
+                open.devices.disconnected();
+            }
         }
         let is_new_connection = matches!(event, ServiceEvent::Connected);
-        self.core.session.on_event(event, now);
+        self.core.session.on_event(event, received);
         if is_new_connection {
             // The library may have changed while nobody was listening.
             self.screen(|page, _| page.forget_library());
@@ -420,6 +431,26 @@ impl App {
         crate::thermal_actions::poll(self);
     }
 
+    /// Both Quit commands flush the same pending edits as Windows sign-out. Keep the
+    /// event loop running until the service replies or the deadline expires.
+    pub fn request_quit(&mut self) {
+        if self.core.backups.writing() {
+            self.complain("Wait for the backup to finish before quitting.");
+        } else if self.quit_by.is_none() {
+            self.quit_by = Some(self.core.now() + LAST_WORDS);
+            self.core.updates.explicit_quit();
+            self.finish();
+        }
+    }
+
+    pub fn ready_to_quit(&self) -> bool {
+        self.quit_by.is_some_and(|end| self.core.now() >= end || !self.is_saving())
+    }
+
+    pub fn quitting(&self) -> bool {
+        self.quit_by.is_some()
+    }
+
     /// The program is about to end, so nothing is held back any longer.
     pub fn finish(&mut self) {
         crate::thermal_actions::cancel(self);
@@ -488,10 +519,19 @@ impl App {
         let shell = self.open.as_mut().and_then(|open| open.shell.next_wake(now));
         let held = self.open.as_ref().and_then(|open| open.devices.next_wake());
         let watch = self.open.as_ref().and_then(|open| open.devices.pairing.next_wake(now));
-        [self.core.session.next_wake(), self.core.alarms.next_wake(), shell, held, watch, self.core.updates.due, self.core.thermal.wake()]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.core.session.next_wake(),
+            self.core.alarms.next_wake(),
+            shell,
+            held,
+            watch,
+            self.core.updates.due,
+            self.core.thermal.wake(),
+            self.quit_by,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Update the visible page before GPUI draws its next frame.

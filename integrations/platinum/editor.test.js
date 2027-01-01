@@ -85,7 +85,9 @@ function setup() {
         confirm: () => accept, TextDecoder, TextEncoder, Blob, setTimeout() {},
         URL: {createObjectURL(data) { download = data; }}
     });
-    for (const name of ["model.js", "editor.js"]) vm.runInContext(source(name), context);
+    for (const [, name] of source("index.html").matchAll(/<script defer src="([^"]+)"/g)) {
+        vm.runInContext(source(name), context);
+    }
     return {
         $, allow(value) { accept = value; },
         async download(id = "save") {

@@ -5,7 +5,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
-const fan = require("../fan-control/curves.js");
+const fan = require("../fan-control/profile.js");
 const {
   models, eligible, parseCurve, curveText, duty, hotter, simulate, caseCurve, airflow, fanDefaults, setting, openProfile
 } = require("./simulation.js");

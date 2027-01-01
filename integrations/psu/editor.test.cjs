@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {runInNewContext} = require("node:vm");
-const fan = require("../fan-control/curves.js");
+const fan = require("../fan-control/profile.js");
 const {openProfile} = require("./simulation.js");
 
 const source = file => readFileSync(join(__dirname, file), "utf8");
@@ -152,6 +152,30 @@ test("One click starts read-only. Polls retain increases, stop on faults and nev
   input("model", "AXi");
   assert.equal(get("mode").disabled, true);
   assert.equal(get("start").disabled, true);
+});
+
+test("Late file reads cannot replace a newer profile, edits or import status", async () => {
+  const {get, load} = editor();
+  const previous = JSON.stringify({...fan.defaults, holdSeconds: 10});
+  let complete;
+  const slowRead = () => load({size: previous.length, text: () => new Promise(resolve => { complete = resolve; })});
+  const pending = slowRead();
+  get("text").input("13:45,42:100");
+  complete(previous);
+  await pending;
+  assert.equal(get("text").value, "13:45,42:100");
+  assert.match(get("base").textContent, /Built-in/);
+  const superseded = slowRead();
+  await load(new Blob([JSON.stringify({...fan.defaults, holdSeconds: 19})]), "base-file");
+  complete(previous);
+  await superseded;
+  assert.match(get("base").textContent, /19 s/);
+  assert.equal(get("text").value, "13:45,42:100");
+  const failed = slowRead();
+  await load(new Blob([previous]));
+  complete("invalid");
+  await failed;
+  assert.match(get("file-status").textContent, /Opened/);
 });
 
 test("Imported profiles, edits, invalid files and second checks do not restore boost permission", async () => {

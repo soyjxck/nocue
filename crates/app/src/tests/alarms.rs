@@ -36,6 +36,19 @@ fn told(desk: &DemoDesk) -> Vec<Order> {
 }
 
 #[test]
+fn a_report_delayed_by_the_window_is_not_a_fresh_reading() {
+    let (s, _) = listen(Case::Normal);
+    let state = s.service.state();
+    s.act(move |app| {
+        let received = app.core.now().saturating_sub(Duration::from_secs(5));
+        app.on_event_at(nocue_core::ipc::ServiceEvent::State(state), received);
+    });
+    assert!(s.ui.with(|app| app.core.session.state().is_none()));
+    s.pass(1);
+    assert!(s.ui.with(|app| app.core.session.state().is_some()));
+}
+
+#[test]
 fn windows_says_the_same_as_the_window() {
     let (s, desk) = listen(Case::Normal);
     s.pass(10);

@@ -22,6 +22,7 @@ const METRICS: [&str; 3] = [ids::COOLANT, ids::CPU_TEMPERATURE, ids::GPU_TEMPERA
 
 #[derive(Default)]
 struct Buffer {
+    connection: u64,
     live: Option<(Instant, Arc<SystemState>)>,
     mismatch: bool,
     temperatures: VecDeque<(Instant, [Option<f64>; 3])>,
@@ -44,7 +45,11 @@ impl Buffer {
                 self.temperatures.push_back((now, METRICS.map(|key| s.values.get(key).copied().filter(|x| x.is_finite()))));
             }
             ServiceEvent::Connected | ServiceEvent::Disconnected | ServiceEvent::VersionMismatch => {
-                *self = Self { mismatch: matches!(event, ServiceEvent::VersionMismatch), ..Default::default() };
+                *self = Self {
+                    connection: self.connection.wrapping_add(1),
+                    mismatch: matches!(event, ServiceEvent::VersionMismatch),
+                    ..Default::default()
+                };
             }
             ServiceEvent::Key(_) | ServiceEvent::Config(_) => (),
         }
@@ -52,6 +57,13 @@ impl Buffer {
 
     fn current(&self, now: Instant) -> Option<&Arc<SystemState>> {
         self.live.as_ref().filter(|(t, _)| now.saturating_duration_since(*t) < AGE).map(|(_, s)| s)
+    }
+
+    fn same_connection(&self, connection: u64, now: Instant) -> Result<&Arc<SystemState>, String> {
+        if self.connection != connection {
+            return Err("The service reconnected. Read the current devices and try again.".into());
+        }
+        self.current(now).ok_or_else(|| BUSY.into())
     }
 
     fn summary(&self, now: Instant) -> Value {
@@ -78,6 +90,8 @@ impl Buffer {
 }
 
 pub struct Snapshot {
+    /// A fresh state after a reconnect can have exactly the same settings as the old one.
+    pub connection: u64,
     pub state: Arc<SystemState>,
     pub config: NoCueConfig,
     pub history: Value,
@@ -85,7 +99,7 @@ pub struct Snapshot {
 
 pub trait Backend {
     fn snapshot(&mut self) -> Result<Snapshot, String>;
-    fn apply(&mut self, request: Request) -> Result<(), String>;
+    fn apply(&mut self, request: Request, connection: u64) -> Result<(), String>;
     /// The pairing guide needs successive service events, never repeated reads of the cached state.
     fn subscribe(&mut self, _: Box<dyn Fn(ServiceEvent) + Send + Sync>) -> Result<(), String> {
         Err("Pairing watch requires a live service. Try --demo pairing for an example snapshot.".into())
@@ -146,18 +160,17 @@ impl Backend for Live {
             return Err("The noCUE service and command line need matching versions.".into());
         }
         guard.current(Instant::now()).ok_or(BUSY)?;
+        let connection = guard.connection;
         drop(guard);
         let (Response::Config(config), _) = self.client.as_ref().ok_or(BUSY)?.call(Request::Config, None)? else {
             return Err(BUSY.into());
         };
         let b = lock.lock().map_err(|_| BUSY)?;
         let now = Instant::now();
-        Ok(Snapshot { state: b.current(now).ok_or(BUSY)?.clone(), config, history: b.summary(now) })
+        Ok(Snapshot { connection, state: b.same_connection(connection, now)?.clone(), config, history: b.summary(now) })
     }
-    fn apply(&mut self, request: Request) -> Result<(), String> {
-        if self.cache.0.lock().map_err(|_| BUSY)?.current(Instant::now()).is_none() {
-            return Err(BUSY.into());
-        }
+    fn apply(&mut self, request: Request, connection: u64) -> Result<(), String> {
+        self.cache.0.lock().map_err(|_| BUSY)?.same_connection(connection, Instant::now())?;
         match self.client.as_ref().ok_or(BUSY)?.call(request, None)? {
             (Response::Config(_) | Response::Done, _) => Ok(()),
             _ => Err("The service did not confirm this change.".into()),
@@ -270,9 +283,9 @@ impl Backend for Demo {
         let now = Instant::now();
         let mut buffer = Buffer::default();
         buffer.accept(ServiceEvent::State(state.clone()), now);
-        Ok(Snapshot { state, config: self.0.clone(), history: buffer.summary(now) })
+        Ok(Snapshot { connection: 0, state, config: self.0.clone(), history: buffer.summary(now) })
     }
-    fn apply(&mut self, request: Request) -> Result<(), String> {
+    fn apply(&mut self, request: Request, _: u64) -> Result<(), String> {
         match request {
             Request::Adjust(a) => a.apply(&mut self.0),
             Request::ChooseScene(id) => self.0.scene.id = id,
@@ -286,6 +299,24 @@ impl Backend for Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconnect_rejects_an_in_flight_read_even_when_the_new_state_is_identical() {
+        let mut b = Buffer::default();
+        let t = Instant::now();
+        let s = Demo::default().snapshot().unwrap().state;
+        b.accept(ServiceEvent::Connected, t);
+        b.accept(ServiceEvent::State(s.clone()), t);
+        let old = b.connection;
+        b.accept(ServiceEvent::State(s.clone()), t);
+        assert!(b.same_connection(old, t).is_ok());
+        b.accept(ServiceEvent::Disconnected, t);
+        b.accept(ServiceEvent::Connected, t);
+        b.accept(ServiceEvent::State(s), t);
+        assert!(b.same_connection(old, t).is_err());
+        assert!(b.same_connection(b.connection, t).is_ok());
+        assert!(b.same_connection(b.connection, t + AGE).is_err());
+    }
+
     #[test]
     fn samples_expire_and_are_discarded_on_reconnect() {
         let mut b = Buffer::default();

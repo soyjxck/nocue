@@ -41,7 +41,7 @@ try {
     $entries = @(Get-ChildItem -LiteralPath $unpacked -Recurse -File)
     Assert-Result (@($entries | Where-Object Extension -eq '.dll').Count -eq 1) 'Unexpected additional DLL.'
     Assert-Result (!($entries | Where-Object Extension -in '.pdb', '.json', '.exe')) 'Unexpected user files or binaries.'
-    foreach ($item in 'LICENSE.txt','index.html','hub.css','build.ps1','src/Feed.cs','FanControl.NoCue.csproj') {
+    foreach ($item in 'LICENSE.txt','index.html','hub.css','curves.css','profile.js','curves.js','build.ps1','src/Feed.cs','FanControl.NoCue.csproj') {
         Assert-Result (Test-Path -LiteralPath "$unpacked\$item" -PathType Leaf) "Missing package file $item"
     }
     $editor = [IO.File]::ReadAllText("$unpacked\index.html")

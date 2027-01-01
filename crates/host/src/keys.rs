@@ -170,12 +170,23 @@ impl Listener {
             let event = device.next_key(&Limit::new(TURN, &run.stop))?;
             retry.reset();
             let Some((event, key)) = event.and_then(|event| Some((event, keys.get(event.key)?))) else { continue };
-            match event.change {
-                KeyChange::Down => _ = self.down.insert(key.id.clone(), hands.clone()),
-                KeyChange::Up => _ = self.down.remove(&key.id),
-                KeyChange::Clicked => {}
+            // The user may have changed while the driver waited for the key. A key from
+            // that interval belongs to neither session with certainty.
+            if run.stop.is_requested() || hands.session() != (self.session)() {
+                self.let_go();
+                continue;
             }
-            hands.tell(&KeyNews { device_id: id.clone(), key: key.id.clone(), change: event.change, usual: key.usual });
+            // Even within one session the app can reconnect. Only the recipient of Down
+            // can release that press, including when the device repeats Down.
+            let recipient = match event.change {
+                KeyChange::Down => self.down.entry(key.id.clone()).or_insert(hands).clone(),
+                KeyChange::Up => {
+                    let Some(owner) = self.down.remove(&key.id) else { continue };
+                    owner
+                }
+                KeyChange::Clicked => hands,
+            };
+            recipient.tell(&KeyNews { device_id: id.clone(), key: key.id.clone(), change: event.change, usual: key.usual });
         }
         Ok(true)
     }

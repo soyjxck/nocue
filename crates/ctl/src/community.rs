@@ -38,7 +38,7 @@ fn project(bytes: &[u8], view: &str) -> Result<Value, String> {
             state.devices.iter().flat_map(|d| &d.zones).map(|z| json!({"name":z.name, "leds":z.count, "shape":z.shape})).collect();
         return Ok(json!({"replay":context, "view":{"zones":zones}}));
     }
-    let snapshot = Snapshot { state: state.into(), config: Default::default(), history: json!({}) };
+    let snapshot = Snapshot { connection: 0, state: state.into(), config: Default::default(), history: json!({}) };
     let mut result = crate::commands::read(view, snapshot)?;
     // A synthetic profile, target threshold or firmware-offer list would
     // suggest that we know the owner's settings or can control their device.

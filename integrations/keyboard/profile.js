@@ -5,6 +5,7 @@
 "use strict";
 
 const KeyboardProfiles = (() => {
+    const readJson = typeof module === "undefined" ? parseUniqueJson : require("../json.js");
     const maxBytes = 1024 * 1024;
     const format = "noCUE.keyboard/1";
     const models = ["Other", "K100 RGB", "K70 MAX", "K70 CORE", "K70 PRO TKL", "VANGUARD 96", "VANGUARD PRO 96"];
@@ -241,34 +242,15 @@ const KeyboardProfiles = (() => {
         return result;
     }
 
-    // JSON.parse keeps only the last occurrence of a field. A repeated "keys"
-    // could silently drop an entire part of a map on the next DSC replacement.
-    function uniqueFields(text) {
-        const stack = [];
-        for (const [token] of text.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
-            if (token === "{") {
-                check(stack.length < 8, "The profile contains too many nested objects.");
-                stack.push(new Set());
-            } else if (token === "}") {
-                stack.pop();
-            } else if (token.endsWith(":")) {
-                const name = JSON.parse(token.slice(0, -1));
-                const seen = stack.at(-1);
-                check(!seen.has(name), "Repeated JSON field. Check the file before importing.");
-                seen.add(name);
-            }
-        }
-    }
-
     function read(text) {
         check(new TextEncoder().encode(text).length <= maxBytes, "Choose a JSON file up to 1 MiB.");
         let doc;
         try {
-            doc = JSON.parse(text.replace(/^\uFEFF/, ""));
-        } catch {
-            throw new Error("Could not read the file. Choose UTF-8 JSON.");
+            doc = readJson(text.replace(/^\uFEFF/, ""));
+        } catch (error) {
+            if (error instanceof SyntaxError) throw new Error("Could not read the file. Choose UTF-8 JSON.");
+            throw error;
         }
-        uniqueFields(text);
         if (doc?.format === format) {
             fields(doc, ["format", "profiles"]);
             return library(doc.profiles).profiles;

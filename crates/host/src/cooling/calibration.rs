@@ -126,7 +126,7 @@ impl Cooling {
         let coolant = sample.sensors.get(ids::COOLANT);
         let safe = nocue_core::config::CRITICAL_COOLANT.contains(&critical)
             && coolant.map_or(!self.has_coolant && cpu.is_some() && gpu.is_some(), cool)
-            && sample.elsewhere.is_none_or(cool)
+            && sample.hottest_elsewhere().is_none_or(cool)
             && [cpu, gpu].into_iter().flatten().all(|t| t > 0. && t < 90.)
             && self.pumps.iter().all(|(&i, p)| actual(i).and_then(|c| c.rpm).is_some_and(|rpm| p.turns(rpm)))
             && self.hub.allows_calibration();

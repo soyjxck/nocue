@@ -23,7 +23,7 @@ use nocue_window::{
 };
 
 use crate::{
-    app::App,
+    app::{App, LAST_WORDS},
     backdrop::{self, Light},
     desktop::{self, WindowId, notification_icon::Tray},
     icons,
@@ -43,8 +43,6 @@ type Step = Box<dyn FnOnce(&mut App)>;
 
 /// Whoever hasn't touched the PC for longer may have left it, even with the window in front.
 const STILL_THERE: Duration = Duration::from_secs(60);
-/// How long the end of the program may wait for the service. Setup and a sign-out both give up after a few seconds.
-const LAST_WORDS: Duration = Duration::from_millis(1200);
 /// More failures than this within `RECENTLY` close the window instead of failing on and on.
 const MOST_FAILURES: usize = 5;
 const RECENTLY: Duration = Duration::from_secs(10);
@@ -156,12 +154,12 @@ impl Ui {
             app.is_watched = is_watched;
         }
         self.careful(&mut app, App::speak_up);
+        if app.ready_to_quit() {
+            quit();
+            return;
+        }
         let now = app.core.now();
         let next = app.next_wake();
-        let wants_to_quit = app.open.as_ref().is_some_and(|open| open.shell.wants_to_quit);
-        if wants_to_quit {
-            app.core.updates.explicit_quit();
-        }
         drop(app);
 
         // A distant update check or profile deadline can stay unchanged over thousands of reports.
@@ -181,9 +179,6 @@ impl Ui {
             }
         }
         self.draw_frame();
-        if wants_to_quit {
-            quit();
-        }
     }
 
     /// A mistake in the app must never take the tray icon with it. One that keeps coming back closes the window.
@@ -291,16 +286,7 @@ impl Ui {
             let link = link.clone();
             move |id| link.act(move |app| app.core.session.choose_scene(Some(id.as_str()).filter(|id| !id.is_empty())))
         });
-        icon.on_quit(move || {
-            link.act(|app| {
-                if app.core.backups.writing() {
-                    app.complain("Wait for the backup to finish before quitting.");
-                    return;
-                }
-                app.core.updates.explicit_quit();
-                quit();
-            })
-        });
+        icon.on_quit(move || link.act(App::request_quit));
         let tray = TrayIcon { icon, profiles: Rows::default(), scenes: Rows::default(), shown: None };
         tray.icon.show()?;
         self.tray.replace(Some(tray));
@@ -660,6 +646,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
 
     let settings = window.global::<SettingsData>();
     on_app!(settings,
+        on_quit() => |app| app.request_quit();
         on_choose_thermal_source(id) => |app| app.core.thermal.choose(id.as_str());
         on_set_thermal_limit(value) => |app| app.core.thermal.limit(value, app.core.session.fahrenheit());
         on_arm_thermal(shutdown) => |app| { let window = owner(app); crate::thermal_actions::arm(app, window, shutdown) };
@@ -671,9 +658,6 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_choose_update_mode(id) => |app| crate::updates::Updates::change(&mut app.core,Some(id.as_str()),None);
         on_set_update_previews(on) => |app| crate::updates::Updates::change(&mut app.core,None,Some(on));
     );
-    on_app!(settings, on_quit() => |app| if app.core.backups.writing() {
-        app.complain("Wait for the backup to finish before quitting.");
-    } else if let Some(open) = &mut app.open { open.shell.wants_to_quit = true };);
     wire!(settings, settings:
         on_set_recording(on) => |page, cx| page.record(cx,on);
         on_set_web_enabled(on) => |page, cx| page.connect(cx, crate::integrations::Kind::Web, on);

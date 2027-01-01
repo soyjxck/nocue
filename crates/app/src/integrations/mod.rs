@@ -98,13 +98,13 @@ impl Connection {
 }
 
 impl Integrations {
-    pub fn update(&self, event: &ServiceEvent) {
+    pub fn update(&self, event: &ServiceEvent, age: Duration) {
         if !self.available {
             return;
         }
         let Ok(mut data) = self.data.lock() else { return };
         match event {
-            ServiceEvent::State(s) => data.state = Some((Instant::now(), s.clone())),
+            ServiceEvent::State(s) => data.state = Instant::now().checked_sub(age).map(|seen| (seen, s.clone())),
             ServiceEvent::Config(c) => data.config = Some(c.clone()),
             ServiceEvent::Key(_) => (),
             _ => *data = Snapshot::default(),
@@ -493,12 +493,14 @@ mod tests {
         let mut connections = Integrations::default();
         assert!(!connections.on(Kind::Web) && !connections.on(Kind::Rgb));
         let event = ServiceEvent::State(Arc::default());
-        connections.update(&event);
+        connections.update(&event, Duration::ZERO);
         assert!(connections.data.lock().unwrap().current().is_none());
         connections.available = true;
-        connections.update(&event);
+        connections.update(&event, Duration::from_secs(5));
+        assert!(connections.data.lock().unwrap().current().is_none(), "already stale on arrival");
+        connections.update(&event, Duration::ZERO);
         assert!(connections.data.lock().unwrap().current().is_some());
-        connections.update(&ServiceEvent::Disconnected);
+        connections.update(&ServiceEvent::Disconnected, Duration::ZERO);
         assert!(connections.data.lock().unwrap().current().is_none());
     }
 }

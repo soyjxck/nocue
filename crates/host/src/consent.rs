@@ -24,6 +24,8 @@ pub struct Memory {
 struct State {
     /// None until the registry or the settings have answered.
     record: Option<CoolerMemory>,
+    /// What a separate rescue process can read, even if the last write failed.
+    kept: Option<CoolerMemory>,
     /// The loops that can take a cooler in this process, and whether its model is tested.
     found: BTreeMap<String, bool>,
 }
@@ -32,14 +34,14 @@ pub(crate) struct Consent {
     memory: Memory,
     state: Mutex<State>,
     /// Only discovery and settings writers wait for the registry. A cooling loop never does.
-    kept: Mutex<Option<CoolerMemory>>,
+    writing: Mutex<()>,
 }
 
 impl Consent {
     pub fn recall(memory: Memory) -> Self {
         let answers = within(SECOND, "allowed coolers", memory.read).and_then(Result::ok);
-        let state = State { record: answers.clone(), found: BTreeMap::new() };
-        Self { memory, state: Mutex::new(state), kept: Mutex::new(answers) }
+        let state = State { record: answers.clone(), kept: answers, found: BTreeMap::new() };
+        Self { memory, state: Mutex::new(state), writing: Mutex::new(()) }
     }
 
     pub fn known(&self) -> Option<Answers> {
@@ -62,6 +64,14 @@ impl Consent {
 
     pub fn pending(&self, id: &str) -> bool {
         lock(&self.state).record.as_ref().is_some_and(|r| r.pending.contains(id))
+    }
+
+    /// Only checked after the current settings have granted control. A fresh rescue
+    /// process must also be able to hand this cooler back if the service crashes.
+    pub fn recoverable(&self, id: &str, tested: bool) -> bool {
+        let state = lock(&self.state);
+        let Some(kept) = &state.kept else { return tested };
+        kept.pending.contains(id) || kept.allowed.get(id).copied().unwrap_or(tested)
     }
 
     /// A loop has finished a handback after a revocation. The settings worker flushes this on its next pass.
@@ -95,24 +105,23 @@ impl Consent {
     }
 
     fn save(&self, log: &dyn Log) {
-        let mut kept = lock(&self.kept);
+        let _writing = lock(&self.writing);
         let next = {
             let mut state = lock(&self.state);
-            let State { record: Some(record), found } = &mut *state else { return };
+            let State { record: Some(record), kept, found } = &mut *state else { return };
             for (id, tested) in found {
                 if record.allowed.get(id).copied().unwrap_or(*tested) {
                     record.pending.insert(id.clone());
                 }
             }
+            if kept.as_ref() == Some(record) {
+                return;
+            }
             record.clone()
         };
-        if kept.as_ref() != Some(&next) {
-            match (self.memory.write)(&next) {
-                Ok(()) => *kept = Some(next),
-                Err(e) => {
-                    log.problem(&format!("Windows does not keep which coolers noCUE may control, so a crash could leave one alone. {e}"))
-                }
-            }
+        match (self.memory.write)(&next) {
+            Ok(()) => lock(&self.state).kept = Some(next),
+            Err(e) => log.problem(&format!("Windows does not keep which coolers noCUE may control, so a crash could leave one alone. {e}")),
         }
     }
 }

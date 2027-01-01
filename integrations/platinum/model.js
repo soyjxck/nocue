@@ -2,6 +2,7 @@
 "use strict";
 
 const Platinum = (() => {
+    const readJson = typeof module === "undefined" ? parseUniqueJson : require("../json.js");
     const limit = 2 * 1024 * 1024;
     const custom = ["Static", "Solid", "Gradient", "Ripple", "Wave"];
     const effects = [...custom, "Shift", "Pulse", "Spiral rainbow", "Rainbow wave", "Colour wave",
@@ -68,21 +69,7 @@ const Platinum = (() => {
         return raw;
     }
     function read(raw) {
-        const doc = JSON.parse(bounded(raw));
-        // JSON.parse discards earlier values on repeated fields, including escaped names.
-        const stack = [];
-        for (const [token] of raw.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
-            if (token === "{") {
-                check(stack.length < 4, "Unexpected nesting.");
-                stack.push(new Set());
-            } else if (token === "}") stack.pop();
-            else if (token.endsWith(":")) {
-                const name = JSON.parse(token.slice(0, -1));
-                check(!stack.at(-1).has(name), "Repeated draft field.");
-                stack.at(-1).add(name);
-            }
-        }
-        return validate(doc);
+        return validate(readJson(bounded(raw), 4));
     }
     function write(doc) {
         return bounded(JSON.stringify(validate(doc), null, 2) + "\n");

@@ -4,7 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$FanControlApi,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidatePattern('^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$')][string]$Version = '0.5.0'
+    [ValidatePattern('^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$')][string]$Version = '0.5.1'
 )
 $ErrorActionPreference = 'Stop'
 $api = (Get-Item -LiteralPath $FanControlApi).FullName
@@ -39,7 +39,7 @@ $style = @("$PSScriptRoot\hub.css", "$PSScriptRoot\..\hub.css") |
 if (!$license -or !$style) { throw 'Use the complete source tree or the full plugin package with its licence and editor styles.' }
 
 $files = [ordered]@{'FanControl.NoCue.dll' = $binary; 'LICENSE.txt' = $license; 'hub.css' = $style}
-foreach ($name in 'README.md', 'setup.ps1', 'build.ps1', 'curves.css', 'curves.js', 'FanControl.NoCue.csproj',
+foreach ($name in 'README.md', 'setup.ps1', 'build.ps1', 'curves.css', 'profile.js', 'curves.js', 'FanControl.NoCue.csproj',
          'src/Airflow.cs', 'src/Feed.cs', 'src/NoCuePlugin.cs', 'src/ServicePipe.cs', 'src/Temperatures.cs', 'src/Wire.cs') {
     $files[$name] = Join-Path $PSScriptRoot $name
 }

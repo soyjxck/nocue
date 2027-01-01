@@ -48,6 +48,7 @@ Source: "..\integrations\fan-control\FanControl.NoCue.csproj"; DestDir: "{app}\i
 Source: "..\integrations\fan-control\index.html"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
 Source: "..\integrations\fan-control\curves.css"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
 Source: "..\integrations\fan-control\curves.js"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
+Source: "..\integrations\fan-control\profile.js"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
 Source: "..\integrations\fan-control\README.md"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
 Source: "..\integrations\fan-control\src\Airflow.cs"; DestDir: "{app}\integrations\fan-control\src"; Flags: ignoreversion
 Source: "..\integrations\fan-control\src\Feed.cs"; DestDir: "{app}\integrations\fan-control\src"; Flags: ignoreversion
@@ -93,6 +94,7 @@ Source: "..\integrations\home-assistant\package_nocue.py"; DestDir: "{app}\integ
 Source: "..\integrations\home-assistant\README.md"; DestDir: "{app}\integrations\home-assistant"; Flags: ignoreversion
 Source: "..\integrations\hub.css"; DestDir: "{app}\integrations"; Flags: ignoreversion
 Source: "..\integrations\hub.js"; DestDir: "{app}\integrations"; Flags: ignoreversion
+Source: "..\integrations\json.js"; DestDir: "{app}\integrations"; Flags: ignoreversion
 Source: "..\integrations\index.html"; DestDir: "{app}\integrations"; Flags: ignoreversion
 Source: "..\integrations\keyboard\editor.js"; DestDir: "{app}\integrations\keyboard"; Flags: ignoreversion
 Source: "..\integrations\keyboard\fixtures\library.json"; DestDir: "{app}\integrations\keyboard\fixtures"; Flags: ignoreversion
