@@ -194,6 +194,9 @@ impl Native {
             window_bounds: bounds,
             display_id: previous.and_then(|(_, _, display)| display),
             window_min_size: Some(size(px(704.), px(481.))),
+            // By this a Linux desktop knows whose window it is.
+            #[cfg(target_os = "linux")]
+            app_id: Some("nocue".into()),
             ..Default::default()
         }
     }
@@ -310,4 +313,17 @@ fn sync_window(main: &MainWindow, window: &Window) {
     }
     // The controller rechecks idle time and resumes or stops previews outside this callback.
     mail_ready();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{demo::service::Case, tests::scene};
+
+    #[test]
+    fn a_desktop_can_tell_whose_window_it_is() {
+        let options = scene(Case::Normal).screen.with(|cx| cx.update(|_, cx| Native::default().options(cx)));
+        assert_eq!(options.app_id.as_deref(), Some("nocue"));
+        assert_eq!(options.window_bounds.map(|bounds| bounds.get_bounds().size), Some(size(px(1000.), px(700.))));
+    }
 }

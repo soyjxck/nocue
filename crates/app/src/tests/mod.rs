@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// Every test has a thread of its own, and so its own time and its own windows.
-fn scene(case: Case) -> Scene {
+pub(crate) fn scene(case: Case) -> Scene {
     scene_with(case, Arc::default())
 }
 
