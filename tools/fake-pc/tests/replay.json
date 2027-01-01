@@ -1,0 +1,28 @@
+{
+  "format": "noCUE report 1",
+  "appVersion": "0.4.0",
+  "source": "simulation",
+  "pid": "0C32",
+  "connection": "internal",
+  "device": {
+    "kind": "cooler",
+    "observedPid": null,
+    "firmware": "2.0.19",
+    "child": false,
+    "problem": false,
+    "cooling": "normal",
+    "coolantC": 33.25,
+    "maxPsuC": null,
+    "keys": 0,
+    "options": 0,
+    "channels": [
+      { "index": 0, "kind": "pump", "rpm": 2350, "duty": null, "target": null },
+      { "index": 1, "kind": "fan", "rpm": 860, "duty": 45, "target": 45 }
+    ],
+    "zones": [{ "shape": "ring", "count": 12 }]
+  },
+  "checks": [
+    { "test": "detection", "result": "pass" },
+    { "test": "telemetry", "result": "partial" }
+  ]
+}

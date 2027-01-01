@@ -8,7 +8,7 @@
 use std::{f32::consts::TAU, sync::LazyLock};
 
 use nocue_core::{color::Rgb, device::Place as Key};
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use nocue_window::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use super::{Face, Kind};
 
@@ -260,7 +260,7 @@ fn mix_in(to: &mut Light, light: Light, part: f32) {
     }
 }
 
-/// Premultiplied, as Slint wants it.
+/// Premultiplied for blending the layers before upload to GPUI.
 fn to_pixel(light: Light, cover: Option<f32>) -> Rgba8Pixel {
     let [r, g, b] = light.map(|v| TO_SCREEN[((v.max(0.0) * 4096.0) as usize).min(STEPS - 1)]);
     match cover {

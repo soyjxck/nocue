@@ -14,8 +14,8 @@ use nocue_core::{
     sensor::{SensorKind, SensorSnapshot},
     state::{ChannelState, CoolingStatus, SystemState},
 };
+use nocue_window::Image;
 use nocue_window::{Choice, Effect, LightingData, MainWindow, StageData, Swatch};
-use slint::{ComponentHandle, Image, SharedString};
 
 use crate::{
     app::{Core, Cx},
@@ -97,7 +97,7 @@ impl LightingPage {
     // What the user does
 
     /// A device from the list, a part from the stage, or one of the targets above the effects.
-    pub fn choose_part(&mut self, key: SharedString) {
+    pub fn choose_part(&mut self, key: String) {
         let target = Target::from_key(&key);
         // Clicking the chosen part again goes back to where it came from.
         self.target = match target {
@@ -201,8 +201,8 @@ impl LightingPage {
         });
     }
 
-    pub fn choose_sensor(&mut self, cx: &mut Cx<'_>, id: SharedString) {
-        self.change(cx, Pace::Click, |effect| effect.sensor_id = id.into());
+    pub fn choose_sensor(&mut self, cx: &mut Cx<'_>, id: String) {
+        self.change(cx, Pace::Click, |effect| effect.sensor_id = id);
     }
 
     pub fn set_cold(&mut self, cx: &mut Cx<'_>, degrees: i32) {
@@ -278,16 +278,13 @@ impl LightingPage {
         data.set_targets(self.targets.choices(way.iter().map(|t| choice(t.key(), t.name(hardware, names), "")), &chosen));
         let (origin, effect) = self.target.effect(config, hardware);
         let note = self.target.note(config, hardware, names);
-        data.set_note(
-            match () {
-                () if !note.is_empty() => note,
-                () if self.is_many() => "Choose a device to give it an effect of its own.".into(),
-                () => "Click a part in the picture to give it an effect of its own.".into(),
-            }
-            .into(),
-        );
+        data.set_note(match () {
+            () if !note.is_empty() => note,
+            () if self.is_many() => "Choose a device to give it an effect of its own.".into(),
+            () => "Click a part in the picture to give it an effect of its own.".into(),
+        });
         data.set_can_follow(self.target.can_follow(config));
-        data.set_follow_label(self.target.follow_label(config, names).into());
+        data.set_follow_label(self.target.follow_label(config, names));
         let is_flashing = cx.shell.flashing.is_some();
         data.set_has_light(self.target.light(hardware).is_some());
         data.set_can_identify(!is_flashing && session.can_change());
@@ -313,7 +310,7 @@ impl LightingPage {
         data.set_color(index(self.color));
         data.set_can_add_color(used.len() < most);
         let is_full = most >= MAX_COLORS && used.len() >= most;
-        data.set_colors_note(if is_full { format!("{MAX_COLORS} colours are the most an effect can have.") } else { String::new() }.into());
+        data.set_colors_note(if is_full { format!("{MAX_COLORS} colours are the most an effect can have.") } else { String::new() });
         data.set_can_remove_color(used.len() > fewest);
         if let Some(color) = self.color.and_then(|i| used.get(i)) {
             self.picked = self.picked.moved_to(*color);
@@ -423,7 +420,7 @@ impl LightingPage {
         }
         let room = if self.shows_devices() { Room::Grid } else { Room::Stage };
         self.scenery.is_live = true;
-        self.scenery.set(shapes, room, window.window().scale_factor());
+        self.scenery.set(shapes, room, window.scale_factor());
         self.scenery.show(&window.global::<StageData>(), groups, words);
     }
 
@@ -473,7 +470,7 @@ impl LightingPage {
     fn draw_samples(&mut self, core: &Core, window: &MainWindow) -> Option<Duration> {
         let effect = self.effect(&core.session)?;
         let (engine, readings) = (&*core.parts.lighting, core.session.readings());
-        let scale = window.window().scale_factor();
+        let scale = window.scale_factor();
         if self.sample_scale != scale {
             (self.samples, self.sample_scale) = (Vec::new(), scale);
         }

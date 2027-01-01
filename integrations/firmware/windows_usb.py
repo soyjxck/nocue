@@ -35,6 +35,15 @@ def serial(pid="1B7A"):
     return read(cm, pid)
 
 
+def serial_value(ident):
+    """Apply the same Windows serial rules to a PnP identity or a saved inventory."""
+    if (not isinstance(ident, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{6,64}", ident)
+            or len(set(ident.lower())) < 2
+            or ident.lower() in ("unknown", "default", "123456", "12345678", "1234567890")):
+        raise ValueError("no usable serial")
+    return ident.upper()
+
+
 def read(cm, pid="1B7A"):
     if pid not in payload.RECORDS:
         raise ValueError("unsupported USB product")
@@ -55,10 +64,7 @@ def read(cm, pid="1B7A"):
     if len(matches) != 1:
         raise ValueError("expected one matching USB device")
     instance, = matches
-    ident = instance[len(prefix):]
-    if (not re.fullmatch(r"[a-zA-Z0-9_-]{6,64}", ident) or len(set(ident.lower())) < 2
-            or ident.lower() in ("unknown", "default", "123456", "12345678", "1234567890")):
-        raise ValueError("no usable serial")
+    ident = serial_value(instance[len(prefix):])
     node, status, problem = DWORD(), DWORD(), DWORD()
     if (cm.CM_Locate_DevNodeW(ct.byref(node), instance, 0)
             or cm.CM_Get_DevNode_Status(ct.byref(status), ct.byref(problem), node.value, 0)
@@ -69,4 +75,4 @@ def read(cm, pid="1B7A"):
                                               ct.byref(value), ct.byref(size), 0)
             or size.value != ct.sizeof(DWORD) or kind.value != REG_DWORD or not value.value & UNIQUE_ID):
         raise ValueError("the USB device has no unique hardware ID")
-    return ident.upper()
+    return ident

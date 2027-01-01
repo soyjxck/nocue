@@ -2,9 +2,13 @@
 //! The app without hardware: a pretend service with believable, changing numbers. For trying things out, for pictures and for tests.
 //! Not part of the program people install.
 
+// The interactive debug demo uses only a subset of the capture and test fixtures.
+#![cfg_attr(not(any(test, feature = "demo")), allow(dead_code))]
+
 pub mod builds;
 pub mod data;
 pub mod full;
+#[cfg(any(test, feature = "demo"))]
 pub mod render;
 pub mod service;
 

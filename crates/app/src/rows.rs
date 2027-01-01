@@ -1,34 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::rc::Rc;
-
-use nocue_window::{Choice, Choices};
-use slint::{Model, ModelRc, VecModel};
+use nocue_window::{Choice, Choices, ModelRc};
 
 /// A list on show. Only rows that differ are touched, so that the focus and the mouse stay where they are, and nothing is drawn again
 /// that looks the same.
-pub struct Rows<T: Clone + PartialEq + 'static>(Rc<VecModel<T>>);
+pub struct Rows<T: Clone + PartialEq + 'static>(ModelRc<T>);
 
 impl<T: Clone + PartialEq + 'static> Default for Rows<T> {
     fn default() -> Self {
-        Self(Rc::default())
+        Self(ModelRc::default())
     }
 }
 
 impl<T: Clone + PartialEq + 'static> Rows<T> {
     pub fn show(&self, rows: impl IntoIterator<Item = T>) -> ModelRc<T> {
-        let mut count = 0;
-        for row in rows {
-            match self.0.row_data(count) {
-                Some(old) if old == row => {}
-                Some(_) => self.0.set_row_data(count, row),
-                None => self.0.push(row),
-            }
-            count += 1;
-        }
-        while self.0.row_count() > count {
-            self.0.remove(self.0.row_count() - 1);
-        }
-        self.0.clone().into()
+        self.0.update(rows);
+        self.0.clone()
     }
 }
 
@@ -45,11 +31,11 @@ impl Rows<Choice> {
     }
 }
 
-pub fn choice(id: impl Into<slint::SharedString>, name: impl Into<slint::SharedString>, detail: impl Into<slint::SharedString>) -> Choice {
+pub fn choice(id: impl Into<String>, name: impl Into<String>, detail: impl Into<String>) -> Choice {
     Choice { id: id.into(), name: name.into(), detail: detail.into() }
 }
 
-/// A place in a list the way Slint wants it: -1 for none.
+/// List positions use -1 for no selection.
 pub fn index(place: Option<usize>) -> i32 {
     place.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1)
 }

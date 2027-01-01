@@ -79,6 +79,8 @@ test("Editor loads offline, previews loss, blocks bad forms, saves and reopens",
   document.createElement = name => name === "a" ? (link = element()) : element();
   find("curve").content = {firstElementChild: {cloneNode: element}};
   find("fan").value = 50;
+  find("baseline").value = 55;
+  for (const key of ["coolant", "psu", "fan"]) find("include-" + key).checked = true;
   runInNewContext(readFileSync(join(__dirname, "curves.js"), "utf8"), {
     document, Blob, URL: {createObjectURL(data) { blob = data; return "blob:fake"; }}, setTimeout() {}
   });
@@ -86,10 +88,24 @@ test("Editor loads offline, previews loss, blocks bad forms, saves and reopens",
   assert.equal(coolant.querySelector(".result").textContent, "48%");
   assert.equal(psu.querySelector(".result").textContent, "64%");
   assert.equal(find("fan-result").textContent, "50%");
+  assert.equal(find("auto-result").textContent, "64%");
+  assert.equal(find("mix-result").textContent, "64%");
+  assert.match(find("auto-detail").textContent, /Power supply/);
+  find("include-psu").checked = false;
+  document.handlers.input();
+  assert.equal(find("auto-result").textContent, "50%");
+  assert.equal(find("mix-result").textContent, "55%");
+  find("include-coolant").checked = find("include-fan").checked = false;
+  document.handlers.input();
+  assert.equal(find("auto-result").textContent, "100%");
+  assert.match(find("auto-detail").textContent, /No sources/);
+  find("include-coolant").checked = true;
   find("fault").checked = true;
   document.handlers.input();
   assert.equal(coolant.querySelector(".result").textContent, "100%");
   assert.equal(find("fan-result").textContent, "100%");
+  assert.equal(find("mix-result").textContent, "100%");
+  assert.match(find("auto-detail").textContent, /Connection lost/);
   const first = coolant.querySelector(".temps").children[0];
   first.value = "";
   document.handlers.input();

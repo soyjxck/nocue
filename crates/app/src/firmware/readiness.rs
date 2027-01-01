@@ -59,6 +59,9 @@ fn guidance(device: &DeviceState) -> Option<&'static str> {
         (DeviceKind::Screen, "Elite LCD screen" | "ELITE LCD pump cap") => {
             "The pump cap and Commander CORE have separate firmware. For an error icon, keep cooling active and contact Corsair."
         }
+        (DeviceKind::Keyboard, "GALLEON 100 SD" | "CLIPPER PRO MINI 60") => {
+            "Use Corsair Web Hub on a PC without noCUE or other device tools. noCUE can’t verify this keyboard after an update."
+        }
         (DeviceKind::Mouse, "HARPOON V2 WIRELESS") => {
             "Corsair Web Hub checks the mouse by USB data cable. Use a PC without noCUE or other device tools."
         }
@@ -188,6 +191,8 @@ mod tests {
             (DeviceKind::Mouse, "SABRE V2 PRO MG", "receiver"),
             (DeviceKind::Mouse, "SABRE V2 PRO", "Device Settings"),
             (DeviceKind::Keyboard, "VANGUARD 96 WIRELESS", "Web Hub"),
+            (DeviceKind::Keyboard, "GALLEON 100 SD", "Web Hub"),
+            (DeviceKind::Keyboard, "CLIPPER PRO MINI 60", "Web Hub"),
             (DeviceKind::Accessory, "SABRE V3 PRO receiver", "separately"),
             (DeviceKind::Cooler, "H150i ELITE LCD XT", "separate firmware"),
             (DeviceKind::Screen, "Elite LCD screen", "Commander CORE"),

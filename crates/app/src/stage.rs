@@ -11,7 +11,7 @@ use nocue_core::{
     color::Rgb,
     device::{ChannelKind, LedShape, LedZone, Place as Key},
 };
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use nocue_window::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use art::Art;
 pub use art::ring;

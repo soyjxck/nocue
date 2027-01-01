@@ -191,12 +191,7 @@ impl Calibration {
             if many {
                 name.push_str(&format!(" · {}", names.device(&channel.device_id)));
             }
-            let mut row = FanResponse {
-                name: name.into(),
-                id: id.clone().into(),
-                can_measure: !paused && reading(channel).is_some(),
-                ..Default::default()
-            };
+            let mut row = FanResponse { name, id: id.clone(), can_measure: !paused && reading(channel).is_some(), ..Default::default() };
             let points = self.fans.get(&id).map(Fan::curve).unwrap_or_default();
             row.measured = if paused {
                 "Paused".into()
@@ -213,16 +208,16 @@ impl Calibration {
                 if let Some(percent) = selected {
                     below |= percent < first.duty;
                     row.estimate = match estimate(&points, percent) {
-                        Some(rpm) => format!("{percent}% ≈ {}", units::speed(rpm)).into(),
-                        None => format!("{percent}% · no estimate").into(),
+                        Some(rpm) => format!("{percent}% ≈ {}", units::speed(rpm)),
+                        None => format!("{percent}% · no estimate"),
                     };
                 }
                 if first == last {
-                    first.label().into()
+                    first.label()
                 } else {
                     qualified += 1;
                     flat |= last.duty - first.duty >= 15 && last.rpm <= first.rpm.saturating_add(first.rpm / 20);
-                    format!("{}  →  {}", first.label(), last.label()).into()
+                    format!("{}  →  {}", first.label(), last.label())
                 }
             } else {
                 "Learning from steady speeds".into()

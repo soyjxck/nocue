@@ -26,12 +26,25 @@ The app and service use Rust. The optional [dashboard](INTEGRATIONS.md) runs in 
 | `known` | The names of all Corsair devices, also of those that noCUE cannot control yet | forbidden |
 | `hands` | Presses what extra keys, buttons and dials are told to, in the session of the user | Windows calls only |
 | `user` | Windows scene triggers, key assignments through `hands`, backups and recordings | Windows calls only |
-| `app` | Window (Slint) and tray icon. Never touches hardware: talks to the service through `ServiceClient` | Windows calls only |
+| `app` | GPUI window and native Windows tray icon. Device commands go through `ServiceClient` | Windows calls only |
 | `ctl` | The `nocuectl` CLI and stdio MCP server. Reads and changes go through the local service. | Windows confirmation dialog only, in `permission.rs` |
 | `fakes` | Simulated devices for tests | forbidden |
 
 Crates know each other only through the traits in `core`, so each one builds and is tested alone, against fakes. `service` and `app` put them together.
 JSON is camelCase, with enum names in camelCase and colours as `#RRGGBB`. How to write a driver is in [DRIVERS.md](DRIVERS.md).
+
+### Desktop window
+
+The desktop app uses [the noCUE GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1).
+It links the Windows backend directly so the executable carries one manifest with noCUE's DPI, UTF-8 and long-path settings.
+The native tray owns its menu and notifications independently of the window. Closing the window releases the graphics session.
+
+Each window owns its page data and callbacks in [state.rs](../crates/app/src/state.rs) and [model.rs](../crates/app/src/model.rs).
+[The root view](../crates/app/src/view/mod.rs) handles page navigation, focus, file drops and modal dialogs.
+The controllers under `src/pages` still validate edits and prepare data for the views. The GPUI widgets call those controllers through
+[runtime.rs](../crates/app/src/runtime.rs). Offscreen tests use the same views with a simulated service and clock.
+
+### Integrations
 
 **Local integrations.** The app can open two independent loopback listeners for the current session. Dashboard controls use narrowly scoped pipe requests. Studio and OpenRGB frames expire in the service after three seconds and never replace the saved lighting configuration. Neither listener is active by default. The [CLI and MCP server](CONTROL.md) use the local pipe without an HTTP listener. The CLI and dashboard share the public view in `engine/src/public.rs`.
 

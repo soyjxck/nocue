@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The light that falls on the hardware from above. So soft a light has too few shades on a screen and would show rings, so every pixel is
-//! rounded up or down by chance. Slint's own gradients can't do that.
+//! rounded up or down using a repeatable noise pattern.
 
-use slint::{Color, Image, Rgb8Pixel, SharedPixelBuffer};
+use nocue_window::{Color, Image, Rgb8Pixel, SharedPixelBuffer};
 
 /// How far the light reaches from its middle, by the size of the window, and at least how far down.
 const REACH: f32 = 0.8;

@@ -9,7 +9,6 @@ use nocue_core::{
     state::{ChannelState, CoolingStatus, SystemState},
 };
 use nocue_window::{Density, FanTick, MainWindow, RadiatorData};
-use slint::ComponentHandle;
 
 use crate::{
     app::{Core, Cx},
@@ -27,7 +26,7 @@ use crate::{
 
 /// The chosen fans flash one after the other: the service only knows one light at a time.
 const EACH: Duration = Duration::from_secs(3);
-/// How large the fans are, in the smallest window and in any other. As in `radiator.slint`.
+/// How large the fans are, in the smallest window and in any other.
 const PICTURE: (f32, f32) = (62.0, 92.0);
 
 #[derive(Default)]
@@ -124,7 +123,7 @@ impl RadiatorQuestion {
             self.layout = Some(layout);
         }
         let is = if room == 1 { "is" } else { "are" };
-        data.set_title(format!("Which {} of these {is} on the radiator?", in_words(room)).into());
+        data.set_title(format!("Which {} of these {is} on the radiator?", in_words(room)));
         let has_lights = fans.iter().any(|fan| light(hardware, fan).is_some());
         let text = if has_lights {
             "We've guessed the first ports. Select the radiator fans and leave the case fans unchecked. The lights flash in turn. \
@@ -139,23 +138,23 @@ impl RadiatorQuestion {
             _ if chosen == count => "All on radiator".into(),
             _ => format!("Confirm {}", in_words(chosen)),
         };
-        data.set_accept(accept.into());
+        data.set_accept(accept);
         data.set_can_accept(chosen > 0);
 
         let size = if window.global::<Density>().get_compact() { PICTURE.0 } else { PICTURE.1 };
-        let pictures = self.portraits.draw(core, stills, hardware, &fans, size, window.window().scale_factor());
+        let pictures = self.portraits.draw(core, stills, hardware, &fans, size, window.scale_factor());
         let names = session.names();
         let flashing = self.flashing.as_ref().map(|(fan, _)| fan.as_str());
-        let tick = |(fan, picture): (&&ChannelState, slint::Image)| {
+        let tick = |(fan, picture): (&&ChannelState, nocue_window::Image)| {
             let (key, name) = (key(fan), names.channel(&fan.device_id, &fan.key));
             let is_on = self.chosen.contains(&key);
             FanTick {
                 is_on,
                 is_flashing: flashing == Some(key.as_str()),
-                speed: fan.rpm.map(units::speed).unwrap_or_default().into(),
-                spoken: format!("{name}, {}", if is_on { "on the radiator" } else { "in the case" }).into(),
-                name: name.into(),
-                key: key.into(),
+                speed: fan.rpm.map(units::speed).unwrap_or_default(),
+                spoken: format!("{name}, {}", if is_on { "on the radiator" } else { "in the case" }),
+                name,
+                key,
                 picture,
             }
         };

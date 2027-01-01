@@ -34,6 +34,19 @@ pub fn offline(args: &[String]) -> Result<Value, String> {
     }
     let pid = u16::from_str_radix(text, 16).map_err(|_| USAGE)?;
     let mut info = describe(pid, observed);
+    // These keyboards need a login. Never add them to the automatic handoff
+    // list based on a vendor guide alone. Resume must work without a login.
+    if let Some(model) = match pid {
+        0x2B0C => Some("GALLEON 100 SD"),
+        0x2B31 => Some("CLIPPER PRO MINI 60"),
+        _ => None,
+    } {
+        info["guidance"] = json!({
+            "model": model,
+            "instructions": "Use Corsair Web Hub on a PC without noCUE or other device tools. Automatic handoff is unavailable.",
+            "url": "https://www.corsair.com/web-hub/index.html"
+        });
+    }
     info["source"] = json!("Offline lookup. The desktop app checks the attached device. Only Corsair confirms available updates.");
     Ok(info)
 }
@@ -92,6 +105,11 @@ mod tests {
         }
         assert_eq!(offline(&["2B0D".into()]).unwrap()["handoffModel"], "VANGUARD 96");
         assert_eq!(offline(&["0C32".into()]).unwrap()["handoffModel"], Value::Null);
+        for pid in ["2B0C", "2B31"] {
+            let out = offline(&[pid.into()]).unwrap();
+            assert!(out["handoffModel"].is_null());
+            assert_eq!(out["guidance"]["url"], "https://www.corsair.com/web-hub/index.html");
+        }
         for invalid in ["", "+123", "0x01", "2B0G", "1BAC/PRIVATE"] {
             assert!(offline(&[invalid.into()]).is_err());
         }

@@ -3,7 +3,6 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use nocue_core::sensor::SensorInfo;
 use nocue_window::QuestionData;
-use slint::ComponentHandle;
 
 use super::*;
 use crate::{

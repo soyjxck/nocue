@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn places_name_nobody() {
-        assert_eq!(short(r"C:\Users\somebody\.cargo\registry\src\index\slint-1.19.1\src\api.rs"), "slint-1.19.1/src/api.rs");
+        assert_eq!(short(r"C:\Users\somebody\.cargo\registry\src\index\example-1.2.3\src\api.rs"), "example-1.2.3/src/api.rs");
         assert_eq!(short("main.rs"), "main.rs");
     }
 }

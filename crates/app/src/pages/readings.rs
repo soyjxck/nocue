@@ -6,7 +6,6 @@ use nocue_core::{
     state::SystemState,
 };
 use nocue_window::{Density, MainWindow, SensorGroup, SensorRow, SensorsData};
-use slint::ComponentHandle;
 
 use crate::{
     logic::{devices, hardware, session::Session, units},
@@ -38,7 +37,7 @@ impl ReadingsPage {
         for ((name, rows), model) in groups.into_iter().zip(&self.rows) {
             let column = usize::from(is_wide && high[1] < high[0]);
             high[column] += rows.len() + 2;
-            columns[column].push(SensorGroup { name: name.into(), rows: model.show(rows) });
+            columns[column].push(SensorGroup { name, rows: model.show(rows) });
         }
         let data = window.global::<SensorsData>();
         data.set_nothing(if columns[0].is_empty() { "Waiting for readings from the noCUE service." } else { "" }.into());
@@ -93,13 +92,5 @@ fn row(session: &Session, sensor: &SensorInfo, name: String) -> SensorRow {
     let drawn = if has_line { draw_line(&line, scale) } else { Line::default() };
     let spoken =
         if has_line { format!("{name}: {value}. Lowest {lowest_text}, highest {highest_text}") } else { format!("{name}: {value}") };
-    SensorRow {
-        name: name.into(),
-        value: value.into(),
-        lowest: lowest_text.into(),
-        highest: highest_text.into(),
-        line: drawn.line.into(),
-        dot: drawn.dot.unwrap_or(-1.0),
-        spoken: spoken.into(),
-    }
+    SensorRow { name, value, lowest: lowest_text, highest: highest_text, line: drawn.line, dot: drawn.dot.unwrap_or(-1.0), spoken }
 }

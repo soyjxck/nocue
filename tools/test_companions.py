@@ -70,6 +70,10 @@ class Companions(unittest.TestCase):
     def test_guide_links_and_editor_assets(self):
         hub = self.folder / "integrations"
         self.assertTrue((hub / "index.html").is_file())
+        guide = Links()
+        guide.feed((hub / "index.html").read_text(encoding="utf-8"))
+        for name in ("community", "platinum", "psu", "slipstream"):
+            self.assertIn(name + "/index.html", guide.paths)
         for page in hub.rglob("*.html"):
             with self.subTest(page=page.relative_to(hub)):
                 doc = Links()
@@ -84,6 +88,11 @@ class Companions(unittest.TestCase):
                         linked.feed(target.read_text(encoding="utf-8"))
                         self.assertIn(fragment, linked.ids, path)
 
+    def test_offline_slot_converter_and_plugin_sources_are_complete(self):
+        self.assertIn("--slot", self.invoke("integrations/platinum/inspect_slot.py", "--help"))
+        for name in ("setup.ps1", "build.ps1", "src/NoCuePlugin.cs"):
+            self.assertTrue((self.folder / "integrations/fan-control" / name).is_file())
+
     def test_installed_migration_can_load_cooling_and_preview_an_export(self):
         tool = "integrations/migration/migrate.py"
         self.assertIn("--curves", self.invoke(tool, "--help"))
@@ -93,12 +102,14 @@ class Companions(unittest.TestCase):
         self.assertEqual(preview["items"]["K1"]["playback"], ["down F13", "wait 45 ms", "up F13"])
 
     def test_offline_firmware_lookup(self):
+        self.assertIn("--inventory", self.invoke("-m", "integrations.firmware.fwupdtool", "--help"))
         help_text = self.invoke("-m", "integrations.firmware.update", "--help")
         self.assertTrue((self.folder / "integrations/firmware/windows_usb.py").is_file())
         self.assertTrue((self.folder / "integrations/firmware/payload.py").is_file())
         for flag in ("--check", "--nocue", "--install", "--prepare", "--prepared", "--verify", "--audit"):
             self.assertIn(flag, help_text)
         for pid, route in (("1BAC", "nocue-handoff"), ("2B0D", "nocue-handoff"), ("2B0E", "nocue-handoff"),
+                           ("2B0C", "web-hub-guide"), ("2B31", "web-hub-guide"),
                            ("2B0F", "web-hub-guide"), ("1BC6", "vendor-list"), ("0C32", "read-only")):
             data = self.invoke("-m", "integrations.firmware.check", "--pid", pid, "--json")
             result = json.loads(data)

@@ -17,7 +17,7 @@ use nocue_core::{
     screen::{Framing, MediaLoader, SCREEN_SIZE, ScreenInput, ScreenMedia, ScreenRenderer},
     sensor::SensorSnapshot,
 };
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use nocue_window::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::{app::Core, stage::Face};
 

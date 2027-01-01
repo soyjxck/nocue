@@ -62,6 +62,7 @@ struct Fake {
         {SUSI_ID_HWM_FAN_OEM6, {1800, "SYSFAN3", "SYSFAN3"}},
     };
     int fan_queries = 0, labels = 0;
+    uint32_t system_recheck = 0;
     int calls = 0, fail_at = 0, closes = 0, configs = 0, temperature_calls = 0, caps = 0;
     SusiFanControl config;
     bool change = false, ignored_change = false;
@@ -131,7 +132,8 @@ inline uint32_t SusiBoardGetValue(uint32_t id, uint32_t* result) {
         ++board.fan_queries;
         const auto it = board.fans.find(id);
         if (it == board.fans.end()) return SUSI_STATUS_UNSUPPORTED;
-        *result = it->second.rpm;
+        *result = id == SUSI_ID_HWM_FAN_SYSTEM && board.fan_queries > 10 && board.system_recheck
+                      ? board.system_recheck : it->second.rpm;
     }
     return status;
 }

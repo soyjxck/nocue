@@ -46,6 +46,7 @@
     <nav aria-label="Tool groups">
       <a href="#local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="3"/><path d="M8 21h8m-4-4v4M6 11h3l2-4 3 7 2-3h2"/></svg>Dashboard &amp; lights</a>
       <a href="#editors"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v4m0 5v9m7-18v10m0 5v3m7-18v6m0 5v7"/><circle cx="5" cy="9.5" r="2.5"/><circle cx="12" cy="15.5" r="2.5"/><circle cx="19" cy="11.5" r="2.5"/></svg>Offline editors</a>
+      <a href="#hardware"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 12l2 2 4-4"/></svg>Hardware checks</a>
       <a href="#commands"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>CLI &amp; MCP</a>
       <a href="#connect"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 6 2.5-2.5a5 5 0 0 1 7 7L18 13M6 11l-2.5 2.5a5 5 0 0 0 7 7L13 18m-5-2 8-8"/></svg>Companion apps</a>
       <a href="#files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4q0-2 2-2h7l5 5v13q0 2-2 2H7q-2 0-2-2Zm9-2v6h5M9 13h6m-6 4h4"/></svg>File tools</a>
@@ -93,14 +94,15 @@
 
     <section id="editors" aria-labelledby="edit-title">
       <h2 id="edit-title">Offline editors</h2>
-      <p>Both editors work in this browser. Save your work before closing the tab. You decide when to apply each export.</p>
+      <p>These tools work in this browser. Save your work before closing the tab. You decide when to apply each export.</p>
       <div class="pair">
         <article>
           <h3>Keyboard and mouse profiles</h3>
           <p>Record software macros or prepare a PowerToys map. Try an offline sample, or edit onboard names and colours on 13 keyboard IDs and seven mouse IDs. Four red-only keyboard IDs allow per-key brightness. The mice also support X/Y sensitivity, default DPI, lift distance and angle snapping.</p>
           <div class="actions">
             <a class="launch" href="keyboard/index.html">Open keyboard editor</a>
-            <a href="keyboard/onboard.html">Edit onboard profiles</a>
+            <a href="keyboard/onboard.html">Onboard and legacy drafts</a>
+            <a href="platinum/index.html">K95 Platinum slots</a>
             <a href="keyboard/README.md" aria-label="Keyboard setup guide">Setup guide</a>
           </div>
         </article>
@@ -111,6 +113,28 @@
             <a class="launch" href="audio/index.html">Open EQ editor</a>
             <a href="audio/README.md" aria-label="Headset EQ setup guide">Setup guide</a>
           </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="hardware" aria-labelledby="hardware-title">
+      <h2 id="hardware-title">Hardware checks</h2>
+      <p>Use saved readings or try a simulation. These pages work offline and leave your devices unchanged.</p>
+      <div class="rows">
+        <article>
+          <h3>Community tests</h3>
+          <p>Paste readings from Settings, choose a single device and mark what worked. Compare results across firmware versions.</p>
+          <a href="community/index.html">Review hardware</a>
+        </article>
+        <article>
+          <h3>Wireless pairing</h3>
+          <p>Match a cable ID to the receiver and follow the instructions for that combination. Rehearse connection problems before trying the hardware.</p>
+          <a href="slipstream/index.html">Check pairing</a>
+        </article>
+        <article>
+          <h3>Power supply</h3>
+          <p>Try a curve against both temperature probes, simulate a missing reading and export a case fan response for Fan Control.</p>
+          <a href="psu/index.html">Simulate a curve</a>
         </article>
       </div>
     </section>
@@ -208,7 +232,7 @@
           <h3>Firmware and pairing</h3>
           <p>Check an offline USB ID with <code>nocuectl firmware 2B0D</code>. For a saved report, use the Python 3.11 checker. For a supported connected device, use <strong>Devices → Check with Corsair</strong>.</p>
           <p>Open <strong>Devices → Pairing guide</strong> to pair a Bluetooth device through Windows. Three SLIPSTREAM keyboards also offer <strong>Start watch</strong>. Use the keyboard shortcut when prompted and wait for the receiver to confirm the new connection.</p>
-          <p>Windows can audit three historical mouse firmware packages. For one wired SABRE PRO CS upgrade, it can prepare a package and verify the returning mouse. The independent installer requires Linux with fwupd.</p>
+          <p>Review saved Windows fwupdtool inventories for three wired mice. For one SABRE PRO CS upgrade, rehearse the return checks or prepare a package. The independent installer requires Linux with fwupd.</p>
           <a href="firmware/README.md">Read the firmware and pairing guide</a>
           <p><a href="slipstream/README.md">Check an existing IRONCLAW link</a>. Experimental repair supports only the original mouse and receiver. An interruption can require vendor recovery.</p>
         </article>

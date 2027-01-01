@@ -16,8 +16,8 @@ use nocue_core::{
     sensor::{SensorInfo, SensorKind},
     state::CoolingStatus,
 };
+use nocue_window::Image;
 use nocue_window::{Choice, MainWindow, Page, Picture, ScreenData, Swatch};
-use slint::{ComponentHandle, Image, SharedString};
 
 use crate::{
     app::{Core, Cx},
@@ -44,7 +44,7 @@ const ALL: &str = "*all";
 const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 /// How wide a picture in the library is shown, in logical pixels.
 const THUMBNAIL: f32 = 78.0;
-/// How large the samples of the faces are, in logical pixels. As in `screen.slint`.
+/// How large the samples of the faces are, in logical pixels.
 const FACE: f32 = 64.0;
 const FRAME: Duration = Duration::from_millis(33);
 const COLORS: [&str; 3] = ["Highlight", "Text", "Background"];
@@ -159,7 +159,7 @@ impl ScreenPage {
 
     // What the user does
 
-    pub fn choose_target(&mut self, id: SharedString) {
+    pub fn choose_target(&mut self, id: String) {
         self.target = Some(id.to_string()).filter(|id| id != ALL);
         self.color = None;
     }
@@ -209,12 +209,12 @@ impl ScreenPage {
         });
     }
 
-    pub fn choose_first(&mut self, cx: &mut Cx<'_>, id: SharedString) {
-        self.change(cx, Pace::Click, |c| c.primary_sensor_id = id.into());
+    pub fn choose_first(&mut self, cx: &mut Cx<'_>, id: String) {
+        self.change(cx, Pace::Click, |c| c.primary_sensor_id = id);
     }
 
-    pub fn choose_second(&mut self, cx: &mut Cx<'_>, id: SharedString) {
-        self.change(cx, Pace::Click, |c| c.secondary_sensor_id = id.into());
+    pub fn choose_second(&mut self, cx: &mut Cx<'_>, id: String) {
+        self.change(cx, Pace::Click, |c| c.secondary_sensor_id = id);
     }
 
     pub fn choose_clock(&mut self, cx: &mut Cx<'_>, id: &str) {
@@ -225,10 +225,10 @@ impl ScreenPage {
         self.change(cx, Pace::Click, |c| c.rotation = id.parse().unwrap_or(0));
     }
 
-    pub fn choose_picture(&mut self, cx: &mut Cx<'_>, id: SharedString) {
+    pub fn choose_picture(&mut self, cx: &mut Cx<'_>, id: String) {
         self.change(cx, Pace::Click, |c| {
             c.face = ScreenFace::Image;
-            let id = Some(id.into());
+            let id = Some(id);
             if c.media_id != id {
                 // How the one before lay on the screen says nothing about this one.
                 c.framing = Framing::default();
@@ -415,18 +415,15 @@ impl ScreenPage {
         let is_meant = |id: &str| target.as_deref().is_none_or(|target| target == id);
         let is_connected = |s| hardware::screens(s).any(|d| d.connected && is_meant(&d.id));
         data.set_has_screen(!config.enabled || state.is_none_or(is_connected));
-        data.set_no_screen(
-            match &target {
-                _ if state.is_some_and(|s| s.cooling == CoolingStatus::Blocked) => {
-                    "Another program is controlling the screen. The home page shows what to do.".into()
-                }
-                Some(id) if data.get_is_many() => {
-                    format!("{} isn't connected. Its settings wait for it here.", session.names().device(id))
-                }
-                _ => "No pump screen found. If your cooler has one, check its USB cable.".into(),
+        data.set_no_screen(match &target {
+            _ if state.is_some_and(|s| s.cooling == CoolingStatus::Blocked) => {
+                "Another program is controlling the screen. The home page shows what to do.".into()
             }
-            .into(),
-        );
+            Some(id) if data.get_is_many() => {
+                format!("{} isn't connected. Its settings wait for it here.", session.names().device(id))
+            }
+            _ => "No pump screen found. If your cooler has one, check its USB cable.".into(),
+        });
         data.set_is_on(config.enabled);
         data.set_brightness(config.brightness.into());
         data.set_can_undo(session.can_undo_screen());
@@ -490,26 +487,23 @@ impl ScreenPage {
         data.set_rotations(self.rotations.choices(turned, &config.rotation.to_string()));
 
         // For screen readers
-        data.set_preview_text(
-            match (config.enabled, config.face) {
-                (false, _) => "The screen is off".into(),
-                (_, ScreenFace::Gauge) => format!("The screen shows {top}"),
-                (_, ScreenFace::Dual) => format!("The screen shows {top} and {bottom}"),
-                (_, ScreenFace::Clock) => "The screen shows a clock".into(),
-                (_, ScreenFace::Image) => match shown.and_then(|i| self.tiles.get(i)) {
-                    Some(tile) => format!("The screen shows the picture {}", short_name(&tile.item.name)),
-                    None if config.media_id.is_none() => "The screen says that there is no picture yet".into(),
-                    None => "The screen shows its plain background".into(),
-                },
-                (_, ScreenFace::Design) if config.design.name.is_empty() => "The screen shows a design of its own".into(),
-                (_, ScreenFace::Design) => format!("The screen shows the design {}", config.design.name),
-                (_, ScreenFace::Slides) => format!("The screen shows {}, one after the other", names::count(config.slides.len(), "face")),
-            }
-            .into(),
-        );
+        data.set_preview_text(match (config.enabled, config.face) {
+            (false, _) => "The screen is off".into(),
+            (_, ScreenFace::Gauge) => format!("The screen shows {top}"),
+            (_, ScreenFace::Dual) => format!("The screen shows {top} and {bottom}"),
+            (_, ScreenFace::Clock) => "The screen shows a clock".into(),
+            (_, ScreenFace::Image) => match shown.and_then(|i| self.tiles.get(i)) {
+                Some(tile) => format!("The screen shows the picture {}", short_name(&tile.item.name)),
+                None if config.media_id.is_none() => "The screen says that there is no picture yet".into(),
+                None => "The screen shows its plain background".into(),
+            },
+            (_, ScreenFace::Design) if config.design.name.is_empty() => "The screen shows a design of its own".into(),
+            (_, ScreenFace::Design) => format!("The screen shows the design {}", config.design.name),
+            (_, ScreenFace::Slides) => format!("The screen shows {}, one after the other", names::count(config.slides.len(), "face")),
+        });
     }
 
-    fn show_targets(&self, session: &Session, data: &ScreenData<'_>, target: Option<&str>) {
+    fn show_targets(&self, session: &Session, data: &ScreenData, target: Option<&str>) {
         let (screens, names) = (screens(session), session.names());
         data.set_is_many(screens.len() > 1);
         let has_own = |id: &str| session.own_screens().any(|own| own == id);
@@ -520,16 +514,13 @@ impl ScreenPage {
         data.set_targets(self.targets.choices(std::iter::once(choice(ALL, all, "")).chain(single), target.unwrap_or(ALL)));
         let is_own = target.is_some_and(has_own);
         data.set_can_follow(is_own);
-        data.set_note(
-            match target.map(|id| names.device(id)) {
-                None if own.is_empty() => "They all show this.".into(),
-                None if own.len() == screens.len() => "Every screen has settings of its own, so nothing shows this now.".into(),
-                None => format!("With settings of their own: {}.", names::list(&own)),
-                Some(name) if is_own => format!("{name} has settings of its own."),
-                Some(name) => format!("{name} shows the same as the others. Change something, and only this one changes."),
-            }
-            .into(),
-        );
+        data.set_note(match target.map(|id| names.device(id)) {
+            None if own.is_empty() => "They all show this.".into(),
+            None if own.len() == screens.len() => "Every screen has settings of its own, so nothing shows this now.".into(),
+            None => format!("With settings of their own: {}.", names::list(&own)),
+            Some(name) if is_own => format!("{name} has settings of its own."),
+            Some(name) => format!("{name} shows the same as the others. Change something, and only this one changes."),
+        });
     }
 
     pub fn resize(&mut self, size: f32) {
@@ -561,7 +552,7 @@ impl ScreenPage {
     /// The samples of the faces. At most one at a time, so that choosing a colour stays smooth.
     fn draw_faces(&mut self, core: &Core, window: &MainWindow) -> Option<Duration> {
         let config = core.session.screen_of(self.target(&core.session).as_deref())?;
-        let size = (FACE * window.window().scale_factor()).round() as u32;
+        let size = (FACE * window.scale_factor()).round() as u32;
         let faces: Vec<ScreenFace> = FACES.iter().map(|f| f.0).filter(|face| is_there(*face, config)).collect();
         self.samples.resize_with(faces.len(), || None);
         // What has no influence on the picture must not make it be drawn again.
@@ -595,7 +586,7 @@ impl ScreenPage {
         if self.size < 1.0 {
             return None;
         }
-        let scale = window.window().scale_factor();
+        let scale = window.scale_factor();
         let (kind, ring) = (Kind::Pump, self.ring(cx.core, target.as_deref()));
         if self.pump_of != (self.size, scale, ring.len()) {
             let place = Place { x: 0.0, y: 0.0, width: self.size, height: self.size };

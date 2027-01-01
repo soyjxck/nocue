@@ -4,7 +4,7 @@ Open [index.html](index.html) directly in a current desktop browser. Keep the tw
 
 The page works offline. It never installs a hook, sends input, opens hardware, changes Windows settings or edits a live configuration. The manual links open external pages when selected. The optional recorder runs only inside its focused pad, after you choose **Start recording**.
 
-For profile names, static colours and mouse settings stored on selected devices, see [Onboard profiles](#onboard-lighting). That editor works with separate slot backups.
+For profile names, static colours and mouse settings stored on selected devices, see [Onboard profiles](#onboard-lighting). That editor also has [offline keyboard drafts](#offline-keyboard-drafts) for red K70s and early 512-colour lighting.
 
 ## Remap typing keys in noCUE
 
@@ -110,7 +110,7 @@ Use US letter positions, digits, named punctuation such as Comma or Equals, F1�
 
 **Experimental.** Tested with simulated devices only. A failed or interrupted write can leave names, colours or mouse settings partly changed. Start with the offline sample. Avoid repeated saves, keep recovery files and use a direct USB connection with stable power.
 
-The utility recognises 13 keyboard and seven mouse product IDs. Only the original K95 RGB offers three slots. Every other listed model has one.
+The command-line utility recognises 13 keyboard and seven mouse product IDs. Only the original K95 RGB offers three slots. Every other listed model has one.
 
 | Corsair product ID | Keyboard | Stored lighting | Accepted 3.x version |
 | --- | --- | --- | --- |
@@ -134,6 +134,31 @@ The utility recognises 13 keyboard and seven mouse product IDs. Only the origina
 
 Check **Device Manager → Properties → Details → Hardware Ids** for `VID_1B1C` and the exact `PID`. Model suffixes matter. In addition to the specific 3.x releases above, the tool accepts firmware 1.20–2.xx. The wired K63, both K68 models and STRAFE red `1B44` can also use the same storage format from 1.00. The tool requires a stable USB serial number and a single matching vendor collection on interface 1 with 65-byte input and output reports. The mouse identification reply must match the known layout byte 1. It will stop if the device is busy or returns unexpected data. Leave cooling services running. If necessary use another computer free of lighting controllers.
 
+### Offline keyboard drafts
+
+Open [onboard.html](onboard.html) with `legacy.js`, `onboard.js`, `onboard.css` and `style.css` in the same folder. Choose an **Offline keyboard**, choose **ANSI** or **ISO**, then select **Start offline draft**. No device, Python installation or backup is needed.
+
+| Keyboard | Product ID | Draft contents |
+| --- | --- | --- |
+| K70 LUX red / K70 RAPIDFIRE red | `1B36` / `1B3A` | Firmware 3.08, slot 1 only. Profile name, slot name and red brightness from 0 to 255 per key. |
+| K65 RGB / K70 RGB / original K95 RGB | `1B17` / `1B13` / `1B11` | A 512-colour lighting frame with eight levels per channel. |
+| First STRAFE red | `1B15` | The same packed frame with eight levels of red. Green and blue stay dark. |
+
+- Drag **Red brightness** or choose a **Brush** colour. Paint individual keys, **Paint WASD** or **Paint all**. Shift + click samples a key. **Undo** reverses one action and **Reset** returns to the opened draft. Each K70 name accepts up to 15 printable UTF-16 units.
+- To preview an existing keyboard layout at reduced colour depth, start a draft first and choose **Copy colours from backup or draft**. Only matching keys change. Red drafts take the brightest RGB channel. When a colour falls between levels, the brush shows the requested value and its preview. The preview estimates brightness on screen.
+- **Download draft** saves `nocue-<product ID>-draft.json`. Choose **Open backup or draft** to continue editing it later. You can download a file unchanged to check a round trip. The page has no autosave.
+
+**Drafts are offline only.** A draft has no device identity, commands or recovery information. The editor blocks copying drafts into device backups. The Python utility rejects drafts for review, save and restore. Normal slot backups for the same RGB and STRAFE product IDs keep their original precision and export rules.
+
+#### Draft file format
+
+`nocue/legacy-lighting/1` is a noCUE JSON format for local editing. All drafts carry `format`, `pid` and `layout` (`ANSI` or `ISO`). Key positions come from the editor. Entries outside the visible layout survive editing.
+
+- Red K70 drafts add `firmware` (`"0308"`), `slot` (`1`), `names` (`profile` and `slot`) and `brightness` (144 integers from 0 to 255). These are logical key addresses. The draft leaves out transport padding and hidden colour channels.
+- Packed drafts add only `packed`, an array of 216 bytes. The red, green and blue planes each take 72 bytes. A channel value uses its top three bits as the level. The stored code is seven minus that level. Each byte holds the even address in its low nibble and the following odd address in its high nibble. Both codes must be 0–7. STRAFE red requires `0x77` for every green and blue byte. Decoding maps the levels evenly from 0 to 255 so encoding the result reproduces every original byte.
+
+The [model list](../../crates/legacy/src/model.rs), [key layout](../../crates/legacy/src/layout.rs) and [lighting format](../../crates/legacy/src/lights.rs) provide the protocol facts. A packed frame previews static lighting only. Older onboard storage still needs a separate, verified transfer method.
+
 ### Try a sample
 
 In the installed 0.4.0 preview, choose **Settings → Audio and onboard profiles → Edit profiles**. You can also open [onboard.html](onboard.html) directly. Choose **Try a K95 RGB** for a keyboard slot or **Try an M65 PRO RGB** for mouse settings. These samples need no Python or connected device. Exported sample edits are for offline review only.
@@ -146,7 +171,7 @@ python -B onboard.py demo 1B2E 1 mouse.json
 python -B onboard.py demo 1B40 1 red.json
 ```
 
-Open [onboard.html](onboard.html), choose **Open slot backup**, and select `sample.json`, `mouse.json` or `red.json`.
+Open [onboard.html](onboard.html), choose **Open backup or draft**, and select `sample.json`, `mouse.json` or `red.json`.
 
 - **Profile name** is shared by all slots. **Slot name** belongs only to the selected slot. Each accepts up to 15 printable UTF-16 units. A shared rename requires the additional word `PROFILE` in the confirmation phrase.
 - **Paint** a key or zone with the brush. Shift + click samples a colour. **Copy colours from another backup** matches physical key positions or mouse zone and stage numbers. The keyboard labels follow US positions, with extra ISO keys where present. A numbered zone can be in a different place on another mouse. Check the preview.
@@ -196,4 +221,4 @@ The supported hardware profiles follow ckb-next’s [keyboard list](https://gith
 
 The [peripheral driver](../../crates/peripheral/src/keys.rs) selects who handles a key in software mode. Its [Bragi button file](../../crates/bragi/src/file.rs) is temporary. There is no verified way here to read, back up or replace onboard macro tables safely. This editor leaves those operations to the keyboard or its vendor tools.
 
-Run `node --test integrations/keyboard/*.test.js` from the repository root with Node 24. Tests use a simulated page and synthetic events. Run `python -B -m unittest discover -s integrations/keyboard` for simulated USB replies, recovery, readback, device swaps and failed transfers. The Rust tests for `nocue-hands` use a fake desktop and service. The profile format was checked against Microsoft’s reference. Native remaps, browser recording, playback and DSC application have not been tested on live devices.
+Run `node --test integrations/keyboard/*.test.js` from the repository root with Node 24. Tests use a simulated page and synthetic events. They check both red K70s, all 512 packed colours, the red STRAFE channels, malformed drafts and isolation from device edits. Run `python -B -m unittest discover -s integrations/keyboard` for simulated USB replies, recovery, readback, device swaps and failed transfers. The Rust tests for `nocue-hands` use a fake desktop and service. The profile format was checked against Microsoft’s reference. Native remaps, browser recording, playback and DSC application have not been tested on live devices.

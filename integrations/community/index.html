@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Community tests · noCUE</title>
+  <link rel="stylesheet" href="../hub.css">
+  <link rel="stylesheet" href="review.css">
+  <script defer src="report.js"></script>
+  <script defer src="review.js"></script>
+</head>
+<body>
+  <aside>
+    <a class="brand" href="../index.html">‹ &nbsp; noCUE</a>
+    <nav aria-label="Community tests">
+      <a href="#review">Review readings</a>
+      <a href="#compare">Compare reports</a>
+      <a href="README.md">Format and replay</a>
+    </nav>
+  </aside>
+  <main>
+    <header>
+      <div class="local">● &nbsp; Local only</div>
+      <h1>Community hardware tests</h1>
+      <p>Share how one device behaved. Everything stays in this tab until you save a file. You choose whether to post it.</p>
+    </header>
+    <section id="review">
+      <h2>Review readings</h2>
+      <p>In noCUE, go to <strong>Settings → Copy readings</strong> and paste below. You can also open a saved report or the JSON from <code>nocuectl --json community</code>.</p>
+      <div class="panel">
+        <label for="input">Readings or report</label>
+        <textarea id="input" rows="3" maxlength="1048576" autocomplete="off" spellcheck="false" placeholder="Paste noCUE JSON here"></textarea>
+        <div class="actions">
+          <button class="launch" id="load">Review</button>
+          <button id="example">Try a simulation</button>
+          <button id="clear">Clear</button>
+        </div>
+        <label class="file">Open a local JSON file <input type="file" id="file" accept=".json"></label>
+        <p role="alert" id="error"></p>
+      </div>
+      <div id="editor" hidden>
+        <div class="pair">
+          <article>
+            <h3>Which device?</h3>
+            <p id="source"></p>
+            <label for="device">Device in this snapshot</label>
+            <select id="device"></select>
+            <div id="readout"></div>
+            <label for="pid">Corsair product ID</label>
+            <input id="pid" type="text" maxlength="4" spellcheck="false" autocomplete="off" placeholder="0C32" aria-describedby="id-help">
+            <p id="id-help">Match the four digits after PID_ on the VID_1B1C hardware ID. Check the exact model. If you cannot identify it, skip the report.</p>
+            <label for="connection">Connection</label>
+            <select id="connection">
+              <option value="">Choose the connection</option>
+              <option value="usb">Direct USB</option>
+              <option value="receiver">Wireless receiver</option>
+              <option value="bluetooth">Bluetooth</option>
+              <option value="hub">Connected through a hub</option>
+              <option value="internal">Internal controller</option>
+            </select>
+          </article>
+          <article>
+            <h3>What worked?</h3>
+            <p>Only include checks you already made. Keep cooling and firmware settings unchanged.</p>
+            <div id="checks"></div>
+          </article>
+        </div>
+        <div class="panel">
+          <h3>Exact file contents</h3>
+          <p id="status" role="status"></p>
+          <pre id="preview" tabindex="0" aria-label="Report JSON"></pre>
+          <button id="save" class="launch" disabled>Save one report</button>
+          <p>Review the file before sharing it. Upload only the saved report if you choose to contribute to a noCUE issue. Never attach a raw device dump.</p>
+        </div>
+      </div>
+    </section>
+    <section id="compare">
+      <h2>Compare reports</h2>
+      <p>Open up to 100 saved reports. Each row covers one check on the same product, firmware, connection and noCUE version. Simulations are separate. Counts describe reports, not unique owners.</p>
+      <div class="panel">
+        <label for="files">Report files</label>
+        <input id="files" type="file" multiple accept=".json">
+        <p role="status" id="summary"></p>
+        <div class="wide">
+          <table id="table" hidden>
+            <thead><tr><th>PID</th><th>Firmware</th><th>Link</th><th>noCUE</th><th>Evidence</th><th>Check</th><th>Pass</th><th>Partial</th><th>Fail</th></tr></thead>
+            <tbody id="results"></tbody>
+          </table>
+        </div>
+      </div>
+      <p><strong>Verified on one PC</strong> · The project checked coolant, pump speed and six fan readings on a Commander CORE 0C32 with an H150i ELITE LCD XT. Imported reports cannot grant verified status or enable device controls.</p>
+    </section>
+  </main>
+</body>
+</html>

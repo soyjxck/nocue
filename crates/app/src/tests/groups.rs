@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nocue_core::{config::channel_key, ipc::Request};
 use nocue_window::{CoolingData, DevicesData, FanGroupsData, HomeData, Page, QuestionData, RadiatorData, StageData};
-use slint::Model;
 
 use super::scene;
 use crate::demo::service::{COOLER, Case};
@@ -136,9 +135,9 @@ fn a_skipped_layout_can_be_finished_in_devices() {
     name.invoke_accepted();
     page.invoke_mount(COOLER.into());
     for port in [1, 5, 3] {
-        page.invoke_assign(fan(port).into(), true);
+        page.invoke_assign(fan(port), true);
     }
-    page.invoke_move_fan(fan(3).into(), -1);
+    page.invoke_move_fan(fan(3), -1);
     let config = s.service.config();
     let [case, radiator] = config.groups.as_slice() else { panic!("two groups") };
     assert_eq!(case.name, "Case fans");
@@ -162,15 +161,15 @@ fn membership_is_by_port_and_rejects_pumps_and_missing_devices() {
     s.data::<DevicesData>().invoke_edit_groups();
     let groups = s.data::<FanGroupsData>();
     let before = s.service.config();
-    groups.invoke_assign(fan(0).into(), true);
-    groups.invoke_assign(fan(77).into(), true);
+    groups.invoke_assign(fan(0), true);
+    groups.invoke_assign(fan(77), true);
     groups.invoke_mount("missing".into());
-    groups.invoke_assign(fan(2).into(), true);
+    groups.invoke_assign(fan(2), true);
     assert_eq!(s.service.config(), before);
     s.service.take_asked();
-    groups.invoke_flash(fan(4).into());
+    groups.invoke_flash(fan(4));
     assert_eq!(s.service.take_asked(), [Request::Identify { zone: format!("{COOLER}/fan4") }]);
-    groups.invoke_assign(fan(4).into(), true);
+    groups.invoke_assign(fan(4), true);
     assert_eq!(s.service.config().groups[0].fans, [1, 2, 3, 4].map(fan));
     assert_eq!(s.service.config().groups[1].fans, [5, 6].map(fan));
     assert_eq!(s.service.config().cooling, before.cooling);

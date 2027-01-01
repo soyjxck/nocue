@@ -1,8 +1,12 @@
 # Device firmware without iCUE
 
-**Windows preview 0.4.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
+**Windows preview 0.5.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
 
 **Test status** · The Windows handoff has simulated tests only. A spare wired KATAR PRO XT with another input device available is the first hardware test candidate. There is no native flasher. Commander CORE, ELITE LCD, wireless devices and receivers remain read-only for firmware.
+
+## Development tools
+
+The [Windows fwupdtool review](../integrations/firmware/README.md#review-saved-windows-fwupdtool-reports) reads saved inventories and local evidence. It never launches an updater. Run `nocuectl firmware 2B0C` or `nocuectl firmware 2B31` for [GALLEON 100 SD and CLIPPER PRO MINI 60 instructions](../integrations/firmware/README.md#wired-web-hub-keyboards). These models require a login, so noCUE cannot use its automatic post-update check.
 
 ## Comparing versions in 0.4.0
 

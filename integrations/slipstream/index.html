@@ -1,0 +1,131 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Wireless pairing · noCUE</title>
+  <link rel="stylesheet" href="pairing.css">
+  <script defer src="pairing.js"></script>
+  <script defer src="wizard.js"></script>
+</head>
+<body>
+  <header>
+    <a href="../index.html"><strong>noCUE</strong> <span>‹ Tools &amp; integrations</span></a>
+    <span class="tag">Offline guide</span>
+  </header>
+  <main>
+    <div class="intro">
+      <div>
+        <h1>Wireless pairing</h1>
+        <p>Find the right steps for your keyboard, mouse or headset. This page cannot scan, pair or change a device.</p>
+      </div>
+      <a href="#practice">Try a simulation ↓</a>
+    </div>
+    <noscript>Enable JavaScript to use the wizard, or read the <a href="../firmware/README.md">pairing instructions</a>.</noscript>
+    <div class="layout">
+      <section aria-labelledby="identify">
+        <div class="row">
+          <h2 id="identify"><span>1</span> Identify devices</h2>
+          <button id="reset">Start over</button>
+        </div>
+        <label for="mode">Connection</label>
+        <select id="mode">
+          <option value="receiver">Original USB receiver</option>
+          <option value="bluetooth">Bluetooth in Windows</option>
+          <option value="multipoint">SLIPSTREAM Multipoint</option>
+        </select>
+        <details>
+          <summary>Where are my USB IDs?</summary>
+          <p>In Windows Device Manager, open Properties → Details → Hardware Ids for each USB device.
+            Check for <code>VID_1B1C</code>. Use the four characters after <code>PID_</code>, or paste a hardware ID such as
+            <code>USB\VID_1B1C&amp;PID_2B02</code>. Skip instance paths and serial numbers.</p>
+          <p>Check the peripheral on a data cable and the receiver separately. One model name can cover several USB IDs. A receiver ID cannot identify its paired devices.</p>
+        </details>
+        <datalist id="models"></datalist>
+        <datalist id="adapters"></datalist>
+        <label for="first">Device on cable</label>
+        <input id="first" list="models" placeholder="Search model or enter cable ID" aria-describedby="firstHint" maxlength="64" autocomplete="off" spellcheck="false">
+        <small id="firstHint"></small>
+        <div id="others" hidden>
+          <label for="second">Second device on cable</label>
+          <input id="second" list="models" placeholder="Model or cable ID" aria-describedby="secondHint" maxlength="64" autocomplete="off" spellcheck="false">
+          <small id="secondHint"></small>
+          <label for="third">Third device on cable <span>· optional</span></label>
+          <input id="third" list="models" placeholder="Model or cable ID" aria-describedby="thirdHint" maxlength="64" autocomplete="off" spellcheck="false">
+          <small id="thirdHint"></small>
+        </div>
+        <div id="radio">
+          <label for="receiver">USB receiver</label>
+          <input id="receiver" list="adapters" placeholder="Receiver name or ID" aria-describedby="receiverHint candidates" maxlength="64" autocomplete="off" spellcheck="false">
+          <small id="receiverHint"></small>
+          <small id="candidates"></small>
+          <label class="check"><input id="original" type="checkbox"><span id="confirmText">I have the original receiver for this device.</span></label>
+        </div>
+        <div class="import">
+          <input id="file" type="file" accept=".json,application/json" hidden>
+          <div class="row">
+            <button id="open">Open saved report</button>
+            <button id="clear" hidden>Clear report</button>
+          </div>
+          <small>Optional · Sanitized noCUE pairing, community or USB lookup JSON, up to 256 KiB. Stays in this tab.</small>
+          <div id="report" role="status" hidden>
+            <h3 id="reportTitle"></h3>
+            <ul id="reportLines"></ul>
+          </div>
+        </div>
+      </section>
+      <section aria-labelledby="guide">
+        <h2 id="guide"><span>2</span> Your guide</h2>
+        <div id="decision" aria-live="polite" aria-atomic="true">
+          <h3 id="title">Choose a device</h3>
+          <p id="reason">Use the product ID from the cable connection to find pairing steps.</p>
+        </div>
+        <div id="instructions" hidden>
+          <p class="warning" id="before"></p>
+          <ol id="steps"></ol>
+          <p id="repair" hidden>For a broken original IRONCLAW link, read the <a href="README.md">separate experimental repair notes</a>.
+            A partial write can leave the mouse usable only by cable. There is no rollback.</p>
+          <h3>Online references</h3>
+          <div id="links"></div>
+        </div>
+        <div class="recovery">
+          <h3>If a step differs or pairing fails</h3>
+          <p>Keep the original receivers and use a cable where possible. Avoid resets. Check the exact model and receiver with
+            <a href="https://help.corsair.com/hc/en-us" target="_blank" rel="noopener noreferrer">Corsair Support ↗</a>.</p>
+        </div>
+      </section>
+    </div>
+    <section id="practice" aria-labelledby="simulation">
+      <div class="row">
+        <h2 id="simulation">Practice a keyboard watch</h2>
+        <span class="tag">Simulation only</span>
+      </div>
+      <p>Replay made-up receiver readings to see what the desktop watch checks. This uses no hardware or saved reports.</p>
+      <div class="examples">
+        <label>Simulated keyboard<select id="keyboard"></select></label>
+        <label>Simulated readings
+          <select id="scenario">
+            <option value="new">New entry, then online</option>
+            <option value="asleep">New entry, then asleep</option>
+            <option value="wake">Old link wakes up</option>
+            <option value="wrong">Wrong receiver generation</option>
+            <option value="swapped">Receiver changes</option>
+            <option value="extra">Another device appears</option>
+            <option value="firmware">Firmware pause</option>
+            <option value="timeout">No change for two minutes</option>
+          </select>
+        </label>
+        <button id="run">Run simulation</button>
+      </div>
+      <div id="result" role="status" hidden>
+        <h3 id="outcome"></h3>
+        <ol id="trace"></ol>
+        <p id="explanation"></p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

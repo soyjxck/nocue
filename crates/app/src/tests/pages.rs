@@ -17,7 +17,6 @@ use nocue_window::{
     Choices, ColorData, CoolingData, CurveData, CurveKey, HomeData, LightingData, Page, QuestionData, ScreenData, SettingsData, ShellData,
     Spot, StageData,
 };
-use slint::{Model, SharedString};
 
 use super::{Folder, scene, scene_with};
 use crate::{
@@ -31,15 +30,15 @@ use crate::{
 };
 
 fn names(choices: &Choices) -> Vec<String> {
-    choices.items.iter().map(|c| c.name.into()).collect()
+    choices.items.iter().map(|c| c.name).collect()
 }
 
-fn chosen_group(cooling: &CoolingData<'_>) -> Option<String> {
-    cooling.get_groups().row_data(usize::try_from(cooling.get_group()).ok()?).map(|g| g.name.into())
+fn chosen_group(cooling: &CoolingData) -> Option<String> {
+    cooling.get_groups().row_data(usize::try_from(cooling.get_group()).ok()?).map(|g| g.name)
 }
 
 fn chosen(choices: &Choices) -> Option<String> {
-    choices.items.row_data(usize::try_from(choices.current).ok()?).map(|c| c.name.into())
+    choices.items.row_data(usize::try_from(choices.current).ok()?).map(|c| c.name)
 }
 
 fn own(config: &NoCueConfig) -> &CoolingProfile {
@@ -100,7 +99,7 @@ fn home_keeps_showing_the_old_profile_when_the_service_refuses() {
 #[test]
 fn home_shows_what_there_is() {
     let s = scene(Case::SmallCooler);
-    let parts: Vec<String> = s.data::<StageData>().get_parts().iter().filter(|p| !p.key.is_empty()).map(|p| p.name.into()).collect();
+    let parts: Vec<String> = s.data::<StageData>().get_parts().iter().filter(|p| !p.key.is_empty()).map(|p| p.name).collect();
     assert_eq!(parts, ["Pump", "Fan 1", "Fan 2", "Fan 3"]);
 }
 
@@ -178,7 +177,7 @@ fn saying_no_to_the_copy_changes_nothing() {
     cooling.invoke_choose_sensor(ids::CPU_TEMPERATURE.into());
     s.data::<QuestionData>().invoke_refused();
     // The same goes for a fan of its own, which is another way in.
-    cooling.invoke_add_single_fan(fan(2).into());
+    cooling.invoke_add_single_fan(fan(2));
     s.data::<QuestionData>().invoke_refused();
     s.wait(300);
     assert!(s.service.take_asked().is_empty());
@@ -189,7 +188,7 @@ fn saying_no_to_the_copy_changes_nothing() {
 #[test]
 fn a_single_fan_on_a_built_in_profile_goes_into_the_copy() {
     let s = on(Case::Normal, Page::Cooling);
-    s.data::<CoolingData>().invoke_add_single_fan(fan(2).into());
+    s.data::<CoolingData>().invoke_add_single_fan(fan(2));
     s.data::<QuestionData>().invoke_accepted();
     assert_eq!(chosen_group(&s.data::<CoolingData>()).as_deref(), Some("Fan 2"));
     let config = s.service.config();
@@ -248,7 +247,7 @@ fn a_full_list_of_profiles_says_so() {
     s.ui.settle();
     s.service.take_asked();
     let cooling = s.data::<CoolingData>();
-    let steps: [fn(&CoolingData<'_>); 3] = [|c| c.invoke_new(), |c| c.invoke_copy(), |c| c.invoke_set_fixed(40)];
+    let steps: [fn(&CoolingData); 3] = [|c| c.invoke_new(), |c| c.invoke_copy(), |c| c.invoke_set_fixed(40)];
     for step in steps {
         s.data::<ShellData>().invoke_dismiss_notice();
         step(&cooling);
@@ -264,9 +263,9 @@ fn one_fan_can_go_its_own_way_and_come_back() {
     let cooling = s.data::<CoolingData>();
     let groups: Vec<_> = cooling.get_groups().iter().map(|g| (g.name.to_string(), g.parts.row_count())).collect();
     assert_eq!(groups, [("Pump".into(), 1), ("All fans".into(), 0), ("Radiator".into(), 2), ("Case fans".into(), 3), ("Fan 3".into(), 1)]);
-    let single: Vec<String> = cooling.get_single_fans().iter().map(|f| f.name.into()).collect();
+    let single: Vec<String> = cooling.get_single_fans().iter().map(|f| f.name).collect();
     assert_eq!(single, ["Radiator", "Case fans", "Fan 1", "Fan 2", "Fan 4", "Fan 5", "Fan 6"]);
-    cooling.invoke_add_single_fan(fan(5).into());
+    cooling.invoke_add_single_fan(fan(5));
     assert_eq!(cooling.get_part_name(), "Fan 5");
     assert_eq!(own(&s.service.config()).overrides[&fan(5)].points, own(&s.service.config()).fans.points);
     cooling.invoke_choose_kind("fixed".into());
@@ -311,9 +310,9 @@ fn measuring_a_fan_requires_confirming_the_specific_port_and_never_saves_a_profi
     let s = cooling();
     let ui = s.data::<CoolingData>();
     let before = s.service.config();
-    ui.invoke_calibrate_fan(fan(0).into());
+    ui.invoke_calibrate_fan(fan(0));
     assert!(s.service.take_asked().is_empty());
-    ui.invoke_calibrate_fan(fan(5).into());
+    ui.invoke_calibrate_fan(fan(5));
     assert!(s.service.take_asked().is_empty());
     s.data::<QuestionData>().invoke_accepted();
     s.catch_up();
@@ -326,7 +325,7 @@ fn choose_a_case_fan_rpm_target_and_leave_the_pump_alone() {
     let s = cooling();
     let ui = s.data::<CoolingData>();
     let before = s.service.config();
-    ui.invoke_add_single_fan(fan(5).into());
+    ui.invoke_add_single_fan(fan(5));
     assert!(names(&ui.get_sensors()).iter().any(|s| s.contains("Hotter of CPU and GPU")));
     ui.invoke_choose_kind("rpm".into());
     assert_eq!(ui.get_fixed().unit, "RPM");
@@ -346,7 +345,7 @@ fn the_radiator_and_case_fans_can_run_at_different_speeds() {
     let s = cooling();
     let cooling = s.data::<CoolingData>();
     // Start with all six following the same curve.
-    cooling.invoke_choose_part(fan(3).into());
+    cooling.invoke_choose_part(fan(3));
     cooling.invoke_follow_others();
     let before = s.service.config();
     for (name, speed) in [("Radiator", 72), ("Case fans", 38)] {
@@ -386,7 +385,7 @@ fn a_fan_with_its_own_rule_can_go_back_to_its_group() {
     let state = s.service.state();
     assert!(state.channels[1..=2].iter().all(|c| c.duty == Some(73)));
     assert_eq!(state.channels[3].follows.as_deref(), Some(ids::GPU_TEMPERATURE));
-    cooling.invoke_choose_part(fan(3).into());
+    cooling.invoke_choose_part(fan(3));
     assert!(cooling.get_can_follow());
     assert_eq!(cooling.get_follow_label(), "Same as its group");
     cooling.invoke_follow_others();
@@ -531,14 +530,14 @@ fn nothing_can_be_changed_while_the_service_is_away() {
 // Lighting
 
 fn effects(s: &Scene) -> Vec<String> {
-    s.data::<LightingData>().get_effects().iter().map(|e| e.name.into()).collect()
+    s.data::<LightingData>().get_effects().iter().map(|e| e.name).collect()
 }
 
 #[test]
 fn the_picture_has_every_lit_part() {
     let s = on(Case::Normal, Page::Lighting);
     let stage = s.data::<StageData>();
-    let parts: Vec<String> = stage.get_parts().iter().map(|p| p.name.into()).collect();
+    let parts: Vec<String> = stage.get_parts().iter().map(|p| p.name).collect();
     assert_eq!(parts, ["Pump", "Fan 1", "Fan 2", "Fan 3", "Fan 4", "Fan 5", "Fan 6", "Memory 1", "Memory 2"]);
     assert_eq!(stage.get_pictures().row_count(), 9);
     let pump = stage.get_pictures().row_data(0).expect("pump").size();
@@ -997,12 +996,18 @@ fn settings_companions_require_a_real_session_and_only_launch_the_selected_tool(
         data.invoke_open_presets();
         data.invoke_open_audio();
         data.invoke_open_onboard();
+        data.invoke_open_community();
     };
     open_all();
     assert!(desk.companions.lock().unwrap().is_empty());
     s.act(|app| app.core.integrations.available = true);
     open_all();
-    assert_eq!(*desk.companions.lock().unwrap(), [Companion::Guide, Companion::Presets, Companion::Audio, Companion::Onboard]);
+    assert_eq!(
+        *desk.companions.lock().unwrap(),
+        [Companion::Guide, Companion::Presets, Companion::Audio, Companion::Onboard, Companion::Community]
+    );
+    data.invoke_copy_observations();
+    assert!(s.notice().contains("readings"));
     assert!(s.service.take_asked().is_empty());
 }
 
@@ -1071,7 +1076,7 @@ fn another_version_of_the_service_changes_nothing() {
 fn typed_numbers_stay_in_their_range() {
     let s = scene(Case::Normal);
     let numbers = s.data::<nocue_window::Numbers>();
-    let limit = nocue_window::Number { value: 55, least: 45, most: 60, step: 1, unit: SharedString::from("°C"), is_clock: false };
+    let limit = nocue_window::Number { value: 55, least: 45, most: 60, step: 1, unit: String::from("°C"), is_clock: false };
     for (typed, read) in [("50", 50), (" 50 °C", 50), ("49.6", 50), ("ninety", 55), ("", 55), ("999", 60), ("-3", 45), ("1e99", 60)] {
         assert_eq!(numbers.invoke_read(typed.into(), limit.clone()), read, "{typed}");
     }

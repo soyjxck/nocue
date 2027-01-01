@@ -7,7 +7,6 @@ use nocue_core::{
     ipc::{Request, Response},
 };
 use nocue_window::{Choice, MainWindow, SettingsData};
-use slint::ComponentHandle;
 
 use crate::{
     app::{App, Core, Cx},
@@ -248,6 +247,32 @@ impl SettingsPage {
 
     // Help
 
+    pub fn copy_observations(&mut self, cx: &mut Cx<'_>) {
+        let Some(state) = cx.core.session.state().filter(|_| cx.core.session.link() == Link::Connected) else {
+            cx.shell.complain("Connect to the service before copying readings.");
+            return;
+        };
+        let simulated = !cx.core.integrations.available || (cfg!(debug_assertions) && std::env::var_os("NOCUE_PIPE").is_some());
+        let Ok(text) = nocue_engine::public::community::capture(state, simulated) else {
+            cx.shell.complain("No connected device with a supported report. Check Devices and try again.");
+            return;
+        };
+        let desk = cx.core.desk.clone();
+        cx.core.mail.run(
+            move || Ok(desk.copy(&text)),
+            |app, copied| {
+                app.settings(|_, cx| {
+                    if copied == Ok(true) {
+                        let now = cx.now();
+                        cx.shell.tell("Copied readings. Paste them into the community reviewer before sharing.", now);
+                    } else {
+                        cx.shell.complain("The clipboard is in use by another program. Please try again.");
+                    }
+                });
+            },
+        );
+    }
+
     pub fn copy_diagnostics(&mut self, cx: &mut Cx<'_>) {
         let (service, desk) = (cx.core.parts.service.clone(), cx.core.desk.clone());
         let link = cx.core.session.link();
@@ -315,7 +340,7 @@ impl SettingsPage {
         data.set_update_text(
             if core.integrations.available { updates.message.as_str() } else { "Update checks are off in the demo." }.into(),
         );
-        data.set_update_action(updates.action().into());
+        data.set_update_action(updates.action());
         let modes = [
             choice("manual", "Manual", "Check only when asked"),
             choice("notify", "Notify", "Check daily and notify me"),
@@ -330,10 +355,7 @@ impl SettingsPage {
             !self.recording_busy && core.keys.user.is_some() && (active || core.session.state().is_some_and(|s| !s.sensors.is_empty())),
         );
         data.set_record_status(
-            recording
-                .problem
-                .unwrap_or_else(|| if active { format!("{} rows in this file", recording.lines) } else { String::new() })
-                .into(),
+            recording.problem.unwrap_or_else(|| if active { format!("{} rows in this file", recording.lines) } else { String::new() }),
         );
         data.set_web_enabled(core.integrations.on(crate::integrations::Kind::Web));
         data.set_rgb_enabled(core.integrations.on(crate::integrations::Kind::Rgb));
@@ -354,13 +376,10 @@ impl SettingsPage {
         backup::show(core, self.is_importing, &data);
         data.set_can_import(session.can_change() && !self.is_importing && !core.backups.busy());
         data.set_import_label(if self.is_importing { "Working…" } else { "Import from iCUE…" }.into());
-        data.set_version(
-            match session.info() {
-                Some(service) if service.version != VERSION => format!("Version {VERSION}, service {}", service.version),
-                _ => format!("Version {VERSION}"),
-            }
-            .into(),
-        );
+        data.set_version(match session.info() {
+            Some(service) if service.version != VERSION => format!("Version {VERSION}, service {}", service.version),
+            _ => format!("Version {VERSION}"),
+        });
     }
 }
 

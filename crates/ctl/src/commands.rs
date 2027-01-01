@@ -102,7 +102,7 @@ pub fn known(key: &str, allow: bool) -> bool {
     READS.iter().any(|&(name, _)| key == name) || (allow && is_write(key))
 }
 
-fn read(key: &str, live: Snapshot) -> Result<Value, String> {
+pub(crate) fn read(key: &str, live: Snapshot) -> Result<Value, String> {
     let Snapshot { state: s, config, history } = live;
     let mut view = public_state(&s, Some(&config));
     let channels = view.get_mut("channels").and_then(Value::as_array_mut).ok_or("Missing channels.")?;

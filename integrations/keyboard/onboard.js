@@ -3,6 +3,7 @@
 
 (() => {
     const $ = id => document.getElementById(id);
+    const {isDraft, isPacked, redK70, validName} = LegacyLighting;
     const models = new Map([
         ["1B17", "K65 RGB"], ["1B37", "K65 LUX RGB"], ["1B39", "K65 RGB RAPIDFIRE"],
         ["1B13", "K70 RGB"], ["1B33", "K70 LUX RGB"], ["1B38", "K70 RGB RAPIDFIRE"],
@@ -23,7 +24,9 @@
     ]);
     const mouseZones = new Map([...mouseSpecs].map(([pid, [count]]) => [pid, count]));
     const maxDpi = pid => mouseSpecs.get(pid)[1];
-    const visible = (data, value) => red.has(data.pid) ? value.slice(0, 3) + "0000" : value;
+    const isMono = data => red.has(data?.pid) || redK70.has(data?.pid);
+    const visible = (data, value) => isMono(data) ? value.slice(0, 3) + "0000" : value;
+    const describe = (data, color) => isMono(data) ? "Red " + redLevel(color) : color;
     const redHex = n => "#" + n.toString(16).padStart(2, "0").toUpperCase() + "0000";
     const redLevel = color => parseInt(color.slice(1, 3), 16);
     const monochrome = color => redHex(Math.max(...color.slice(1).match(/../g).map(hex => parseInt(hex, 16))));
@@ -33,7 +36,6 @@
     const settingLabel = (key, n) => key === "default" ? stageNames[n] : key === "lift" ? liftLevels[n] : (n ? "On" : "Off");
     const enabled = (mouse, i) => Boolean(mouse.mask & (1 << i));
     const editable = (data, name) => !stageNames.includes(name) || Boolean(data.mouse && enabled(data.mouse, stageNames.indexOf(name)));
-    const validName = text => typeof text === "string" && text.length <= 15 && /^(?:[^\p{C}\p{Z}]| )*$/u.test(text);
     const validDpi = (pid, n) => Number.isInteger(n) && n >= 100 && n <= maxDpi(pid);
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     let source, buttons, state, undo, copying, inputs, pending = 0;
@@ -55,7 +57,8 @@
     }
 
     function validate(data) {
-        const invalid = new Error("Open a slot backup created by onboard.py.");
+        if (isDraft(data)) return LegacyLighting.read(data, JSON.parse($("keyboardData").textContent).rows);
+        const invalid = new Error("Open a noCUE lighting draft or a slot backup created by onboard.py.");
         const legacy = data?.format === "nocue/onboard/1", zones = mouseZones.get(data?.pid);
         const extended = data?.format === "nocue/onboard/3" && zones;
         const minimum = ["1B4F", "1B3F", "1B40", "1B44"].includes(data?.pid) ? "0100" : "0120";
@@ -127,7 +130,7 @@
             for (const field of ["profile", "slot"]) {
                 $(field + "Name").value = state.names[field];
                 if (source.names[field] !== state.names[field]) {
-                    const label = field === "profile" ? "Profile (all slots)" : "Slot";
+                    const label = field === "slot" ? "Slot" : isDraft(source) ? "Profile" : "Profile (all slots)";
                     lines.push(label + '   "' + source.names[field] + '" → "' + state.names[field] + '"');
                 }
             }
@@ -152,14 +155,17 @@
             button.style.backgroundColor = value;
             button.style.color = ink(value);
             button.classList.toggle("changed", different);
-            button.title = name + " " + value + (different ? " (was " + before + ")" : "");
+            const old = describe(source, before), current = describe(source, value);
+            button.title = name + " " + current + (different ? " (was " + old + ")" : "");
             button.setAttribute("aria-label", button.title);
-            if (different) lines.push(name.padEnd(9) + before + " → " + value);
+            if (different) lines.push(name.padEnd(9) + old + " → " + current);
         }
         $("count").textContent = lines.length + (lines.length === 1 ? " change" : " changes");
         $("changes").textContent = lines.join("\n") || "No edits yet.";
         $("undo").disabled = undo.length === 0;
-        $("export").disabled = $("reset").disabled = lines.length === 0;
+        $("reset").disabled = lines.length === 0;
+        // Unchanged drafts can be downloaded too, including a freshly decoded frame.
+        $("export").disabled = !isDraft(source) && !lines.length;
     }
 
     function change(next) {
@@ -168,7 +174,7 @@
             if (undo.length > 100) undo.shift();
             state = next;
             refresh();
-            status("Edits stay in this tab until you export them.");
+            status(isDraft(source) ? "Download the draft to keep these changes." : "Edits stay in this tab until you export them.");
         }
     }
 
@@ -177,20 +183,26 @@
         for (const [name, i] of source.rows.flat()) {
             const value = paint(name, i);
             if (editable(source, name) && isColor(value)) {
-                colors[i] = red.has(source.pid) ? monochrome(value).slice(0, 3) + source.colors[i].slice(3) : value;
+                const color = isMono(source) ? monochrome(value).slice(0, 3) + source.colors[i].slice(3) : value;
+                colors[i] = isPacked(source) ? LegacyLighting.preview(color) : color;
             }
         }
         change({...state, colors});
     }
 
-    const brush = () => red.has(source?.pid) ? redHex(Number($("brightness").value)) : ($("brush").value || "#7ce6cc").toUpperCase();
+    const brush = () => isMono(source) ? redHex(Number($("brightness").value)) : ($("brush").value || "#7ce6cc").toUpperCase();
     const initial = () => ({
         colors: source.colors, names: source.names, stages: source.mouse?.stages,
         settings: source.format === "nocue/onboard/3"
             ? Object.fromEntries(Object.keys(settingNames).map(key => [key, source.mouse[key]])) : undefined
     });
     $("brightness").oninput = $("brush").oninput = () => {
-        $("hex").textContent = red.has(source?.pid) ? redLevel(brush()) + " / 255" : brush();
+        const color = brush(), actual = isPacked(source) ? LegacyLighting.preview(color) : color;
+        $("draftSwatch").hidden = !isDraft(source);
+        $("draftSwatch").style.backgroundColor = actual;
+        const label = isMono(source) ? redLevel : value => value;
+        $("hex").textContent = (actual === color ? "" : label(color) + " → ") + label(actual) +
+            (isMono(source) ? " / 255" : "");
     };
     $("undo").onclick = () => { state = undo.pop(); refresh(); };
     $("reset").onclick = () => change(initial());
@@ -275,22 +287,51 @@
         });
     }
 
+    function describeTarget(data) {
+        const draft = isDraft(data);
+        $("deviceHelp").hidden = draft;
+        $("draftHelp").hidden = !draft;
+        $("profileLabel").textContent = draft ? "Profile name" : "Profile name · shared by every slot";
+        $("export").textContent = draft ? "Download draft" : "Export edits";
+        $("copy").textContent = draft ? "Copy colours from backup or draft" : "Copy colours from another backup";
+        if (draft) {
+            $("draftModel").value = data.pid;
+            $("draftLayout").value = data.layout;
+            const name = redK70.get(data.pid) || models.get(data.pid);
+            const mode = isPacked(data) ? (isMono(data) ? "8 red levels" : "512 colours") : "Slot 1 · Firmware 3.08";
+            $("target").textContent = [name, data.pid, mode, data.layout, "Offline"].join(" · ");
+            if (isPacked(data)) {
+                $("draftHelp").textContent = isMono(data)
+                    ? "The swatch previews one of eight red levels. Copying RGB uses the brightest channel."
+                    : "Each channel has eight levels. The swatch shows the reduced colour. Paint a key or copy colours from a keyboard backup.";
+            } else {
+                $("draftHelp").textContent = "Set red brightness from 0 to 255. Copying RGB uses the brightest channel. Both names stay in the draft.";
+            }
+            status("Offline only. Reopen downloaded drafts here. They cannot be saved to a device.");
+            return;
+        }
+        const demo = /^0+$/.test(data.device);
+        $("target").textContent = models.get(data.pid) + " · Slot " + data.slot + " · " +
+            (demo ? "Sample" : data.device.slice(0, 12));
+        status(demo ? "Sample device. These edits are for offline review only." :
+            "Loaded " + data.pid + " · Firmware " + data.firmware + " · Choose a brush colour.");
+    }
+
     function open(data) {
         source = data;
         state = initial();
         $("labels").hidden = !source.names;
         mouseEditor(source.mouse);
-        const mono = red.has(data.pid);
+        const mono = isMono(data);
         $("brush").hidden = $("brushLabel").hidden = mono;
-        $("brightness").hidden = $("brightnessLabel").hidden = $("monoHelp").hidden = !mono;
+        $("brightness").hidden = $("brightnessLabel").hidden = !mono;
+        $("monoHelp").hidden = !mono || isDraft(data);
         if (mono && !$("brightness").value) $("brightness").value = "192";
         $("brush").oninput();
         undo = [];
         buttons = new Map();
         $("board").replaceChildren();
-        const demo = /^0+$/.test(data.device);
-        $("target").textContent = models.get(data.pid) + " · Slot " + data.slot + " · " +
-            (demo ? "Sample" : data.device.slice(0, 12));
+        describeTarget(data);
         for (const row of data.rows) {
             const line = document.createElement("div");
             for (const [name, i] of row) {
@@ -311,21 +352,25 @@
         }
         $("editor").hidden = false;
         refresh();
-        status(demo ? "Sample device. These edits are for offline review only." :
-            "Loaded " + data.pid + " · Firmware " + data.firmware + " · Choose a brush colour.");
     }
+
+    function start(data) {
+        if (source && !$("reset").disabled && !confirm("Discard these edits and start again?")) return;
+        ++pending; // Discard a pending file read, including a colour or DPI transfer.
+        copying = false;
+        open(validate(data));
+    }
+
+    $("newDraft").onclick = () => start(LegacyLighting.create($("draftModel").value, $("draftLayout").value));
 
     // Use the same all-zero identity as the Python simulator. An export can
     // be reviewed offline but the save command cannot match it to a device.
     for (const kind of ["keyboard", "mouse"]) {
         $(kind + "Sample").onclick = () => {
-            if (source && !$("export").disabled && !confirm("Discard these edits and try a sample?")) return;
-            ++pending; // Discard a pending file read, including a colour or DPI transfer.
-            copying = false;
             const data = JSON.parse($(kind + "Data").textContent);
             data.device = data.profile = "0".repeat(64);
             data.colors = Array(data.mouse ? mouseZones.get(data.pid) + 6 : 144).fill("#194853");
-            open(validate(data));
+            start(data);
         };
     }
     $("open").onclick = () => { copying = false; $("file").click(); };
@@ -336,13 +381,14 @@
         $("file").value = "";
         if (!file) return;
         try {
-            if (file.size > 32768) throw new Error("Backups must be at most 32 KiB.");
+            if (file.size > 32768) throw new Error("Choose a file up to 32 KiB.");
             const data = validate(JSON.parse(await file.text()));
             if (ticket !== pending) return;
             if (!copy) {
-                if (!source || $("export").disabled || confirm("Discard these edits and open another slot?")) open(data);
+                if (!source || $("reset").disabled || confirm("Discard these edits and open another file?")) open(data);
                 return;
             }
+            if (isDraft(data) && !isDraft(source)) throw new Error("Draft colours can only be copied into another offline draft.");
             if (Boolean(source.mouse) !== Boolean(data.mouse)) throw new Error("Choose a backup of the same device type.");
             if (copy === "dpi") {
                 const stages = state.stages.map((pair, i) => enabled(data.mouse, i) && enabled(source.mouse, i)
@@ -360,18 +406,20 @@
             update(name => palette.get(name));
             status("Matched " + matched + " positions. Other colours are unchanged.");
         } catch (error) {
-            if (ticket === pending) status("Could not load the backup. " + error.message, true);
+            if (ticket === pending) status("Could not load the file. " + error.message, true);
         }
     };
 
     $("export").onclick = () => {
-        const edit = changes();
+        const draft = isDraft(source);
+        const edit = draft ? LegacyLighting.write(source, state) : changes();
         const blob = new Blob([JSON.stringify(edit)], {type: "application/json"});
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = "paint.json";
+        a.download = draft ? "nocue-" + source.pid + "-draft.json" : "paint.json";
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        if (draft) return status("Draft downloaded. Choose Open backup or draft to edit it again. Offline only.");
         status(/^0+$/.test(source.device) ? "Sample exported for offline review. It cannot be saved to a device." :
             "Review the downloaded edit with onboard.py before saving it to the device.");
     };

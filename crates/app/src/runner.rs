@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The GPUI foreground task owns the native window. Even while Windows is dispatching a tray menu or
+//! a file picker, callbacks only enqueue window operations. They never borrow GPUI a second time.
+
+mod timer;
+pub use timer::Timer;
+#[cfg(any(test, feature = "demo"))]
+pub use timer::{advance_timers, reset_timers};
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use async_channel::{Receiver, Sender};
+use gpui::{
+    AppContext, Application, AsyncApp, Bounds, DisplayId, GraphicalEnvironment, QuitMode, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, WindowingRequest, point, px, size,
+};
+use nocue_window::{MainWindow, Page, Root};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use crate::{
+    desktop::{self, WindowId},
+    icons,
+    runtime::{self, Ui},
+    thermal_actions,
+};
+
+pub enum Event {
+    Mail,
+    Refresh,
+    Show,
+    Follow(String),
+    Heat,
+    Hide,
+    Quit,
+}
+
+static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
+static MAIL_PENDING: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static REFRESH_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(any(test, feature = "demo"))]
+pub fn running() -> bool {
+    EVENTS.get().is_some()
+}
+
+/// May be called from the notification or service threads. The receiver goes away on exit.
+pub fn post(event: Event) {
+    if let Some(sender) = EVENTS.get() {
+        let _ = sender.try_send(event);
+    }
+}
+
+/// A single wake drains all the mail accumulated while the foreground thread was busy.
+pub fn mail_ready() {
+    if !MAIL_PENDING.swap(true, Ordering::Relaxed) {
+        post(Event::Mail);
+    }
+}
+
+pub fn refresh() {
+    if EVENTS.get().is_some() && !REFRESH_PENDING.replace(true) {
+        post(Event::Refresh);
+    }
+}
+
+pub struct EventLoop {
+    application: Application,
+    events: Receiver<Event>,
+}
+
+impl EventLoop {
+    pub fn new() -> Result<Self, String> {
+        // Keep the Windows message loop and tray available without a D3D session or a vsync thread.
+        let platform = gpui_platform_windows::WindowsPlatform::new(false).map_err(|e| e.to_string())?;
+        let application =
+            Application::with_platform(Rc::new(platform)).with_quit_mode(QuitMode::Explicit).with_windowing(WindowingRequest::Headless);
+        let (send, events) = async_channel::unbounded();
+        EVENTS.set(send).map_err(|_| "The window loop is already running.".to_owned())?;
+        timer::set_executor(Some(application.foreground_executor()));
+        Ok(Self { application, events })
+    }
+
+    pub fn run(self, ui: Rc<Ui>, tray_only: bool, first_page: Option<Page>) -> Result<(), String> {
+        let result = Rc::new(RefCell::new(Ok(())));
+        let report = result.clone();
+        self.application.run(move |cx| {
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let ended = dispatch(cx, ui, self.events, tray_only, first_page).await;
+                *report.borrow_mut() = ended;
+                let _ = cx.try_update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        timer::set_executor(None);
+        result.replace(Ok(()))
+    }
+}
+
+async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_only: bool, first_page: Option<Page>) -> Result<(), String> {
+    let mut native = Native::default();
+    if !tray_only {
+        native.open_window(cx, &ui).await?;
+        if let Some(page) = first_page {
+            ui.act(move |app| app.go_to(page));
+        }
+    }
+    ui.add_tray_icon()?;
+    while let Ok(event) = events.recv().await {
+        match event {
+            Event::Mail => {
+                MAIL_PENDING.store(false, Ordering::Relaxed);
+                ui.settle();
+            }
+            Event::Refresh => {
+                REFRESH_PENDING.set(false);
+                if let Some(handle) = native.open {
+                    let _ = handle.update(cx, |_, _, cx| cx.notify());
+                }
+            }
+            Event::Show => {
+                // A failed attempt leaves the tray icon available to try again.
+                let _ = native.show(cx, &ui).await;
+            }
+            Event::Follow(target) => {
+                if native.show(cx, &ui).await.is_ok() {
+                    runtime::follow(target);
+                }
+            }
+            Event::Heat => {
+                if ui.warning() {
+                    if native.show(cx, &ui).await.is_ok() {
+                        ui.act(thermal_actions::present);
+                    } else {
+                        ui.act(thermal_actions::cancel);
+                    }
+                }
+            }
+            Event::Hide => native.hide(cx).await,
+            Event::Quit => break,
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Native {
+    open: Option<WindowHandle<Root>>,
+    last: Option<(WindowBounds, f32, Option<DisplayId>)>,
+    reclaim: Timer,
+}
+
+impl Native {
+    fn options(&self) -> WindowOptions {
+        let previous = self.last.filter(|(bounds, scale, _)| {
+            let bounds = bounds.get_bounds();
+            let x = (f32::from(bounds.center().x) * scale) as i32;
+            let y = (f32::from(bounds.origin.y) * scale) as i32;
+            desktop::is_on_a_screen(x, y.saturating_add(16))
+        });
+        let bounds = previous.map(|(bounds, _, _)| bounds).or_else(|| {
+            // GPUI sizes the entire frame, including the Windows title bar and borders.
+            let (width, height) = (1000., 700.);
+            let (x, y) = desktop::centre(width, height)?;
+            Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(width), px(height)))))
+        });
+        WindowOptions {
+            titlebar: Some(TitlebarOptions { title: Some("noCUE".into()), ..Default::default() }),
+            window_bounds: bounds,
+            display_id: previous.and_then(|(_, _, display)| display),
+            window_min_size: Some(size(px(704.), px(481.))),
+            ..Default::default()
+        }
+    }
+
+    async fn show(&mut self, cx: &mut AsyncApp, ui: &Rc<Ui>) -> Result<(), String> {
+        self.open_window(cx, ui).await?;
+        if let Some(handle) = self.open {
+            handle
+                .update(cx, |_, window, _| {
+                    if let Ok(handle) = HasWindowHandle::window_handle(window)
+                        && let RawWindowHandle::Win32(handle) = handle.as_raw()
+                    {
+                        WindowId(handle.hwnd.get()).reveal_if_hidden();
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    async fn open_window(&mut self, cx: &mut AsyncApp, ui: &Rc<Ui>) -> Result<(), String> {
+        if let Some(handle) = self.open {
+            return handle.update(cx, |_, window, _| window.activate_window()).map_err(|e| e.to_string());
+        }
+
+        self.reclaim.stop();
+        let connect = cx
+            .try_read(|cx| {
+                cx.graphical_environment()
+                    .is_none()
+                    .then(|| cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect())))
+            })
+            .map_err(|e| e.to_string())?;
+        if let Some(connect) = connect {
+            connect.await.map_err(|e| e.to_string())?;
+        }
+        let main = ui.make_window()?;
+        let weak = Rc::downgrade(ui);
+        let opening = cx.open_window(self.options(), move |window, cx| {
+            if let Ok(handle) = HasWindowHandle::window_handle(window)
+                && let RawWindowHandle::Win32(handle) = handle.as_raw()
+            {
+                main.set_hwnd(handle.hwnd.get());
+                icons::apply(WindowId(main.hwnd()));
+                runtime::paint_title_bar(&main);
+            }
+            sync_window(&main, window);
+            window.on_window_should_close(cx, move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.close_window();
+                    // The deferred removal lets any in-flight update finish before GPUI frees the window.
+                    false
+                } else {
+                    true
+                }
+            });
+            cx.new(|cx| {
+                let bounds = main.clone();
+                cx.observe_window_bounds(window, move |_, window, _| sync_window(&bounds, window)).detach();
+                let active = main.clone();
+                cx.observe_window_activation(window, move |_, window, _| sync_window(&active, window)).detach();
+                let visible = main.clone();
+                cx.observe_window_visibility(window, move |_, _, window, _| sync_window(&visible, window)).detach();
+                Root::new(main, window, cx)
+            })
+        });
+        match opening.await {
+            Ok(handle) => {
+                self.open = Some(handle);
+                Ok(())
+            }
+            Err(error) => {
+                ui.close_window();
+                self.release_graphics(cx).await;
+                Err(error.to_string())
+            }
+        }
+    }
+
+    async fn hide(&mut self, cx: &mut AsyncApp) {
+        let Some(handle) = self.open.take() else { return };
+        let _ = handle.update(cx, |_, window, cx| {
+            if window.visibility().is_visible() {
+                let display = window.display(cx).map(|display| display.id());
+                self.last = Some((window.window_bounds(), window.scale_factor(), display));
+            }
+            window.remove_window();
+        });
+        self.release_graphics(cx).await;
+    }
+
+    async fn release_graphics(&self, cx: &AsyncApp) {
+        if let Ok(release) = cx.try_read(|cx| cx.request_windowing(WindowingRequest::Headless)) {
+            let _ = release.await;
+        }
+        self.reclaim.start(Duration::from_millis(500), desktop::give_back_memory);
+    }
+}
+
+fn sync_window(main: &MainWindow, window: &Window) {
+    let visible = window.visibility().is_visible();
+    main.set_visible(visible);
+    main.set_minimized(!visible);
+    main.set_active(window.is_window_active());
+    let size = window.viewport_size();
+    let size = (f32::from(size.width), f32::from(size.height));
+    if visible && (size != main.get_size() || main.scale_factor() != window.scale_factor()) {
+        main.set_scale_factor(window.scale_factor());
+        main.set_size(size.0, size.1);
+    }
+    // The controller rechecks idle time and resumes or stops previews outside this callback.
+    mail_ready();
+}

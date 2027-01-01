@@ -20,7 +20,7 @@ internal static class ServicePipe
         {
             await pipe.ConnectAsync(1000, stop).ConfigureAwait(false);
             if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint server) || !IsService(server))
-                throw new IOException("Cannot verify the noCUE service.");
+                throw new UnauthorizedAccessException("Cannot verify the noCUE service.");
             return pipe;
         }
         catch

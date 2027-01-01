@@ -8,7 +8,6 @@ use nocue_core::{
     state::{ChannelState, CoolingStatus, DeviceKind, DeviceState, SystemState},
 };
 use nocue_window::{Chip, Choice, HomeData, MainWindow, MessageCard, Page, SceneRow, StageData, Temperature};
-use slint::ComponentHandle;
 
 use crate::{
     app::{App, Core},
@@ -153,7 +152,7 @@ impl HomePage {
             }
         }
         let room = if groups.iter().all(|g| g.name.is_empty()) && clusters.is_empty() { Room::Stage } else { Room::StageWithWords };
-        self.scenery.set(shapes, room, window.window().scale_factor());
+        self.scenery.set(shapes, room, window.scale_factor());
         self.scenery.show(&data, groups, parts);
         let screens = self.scenery.screens(core, hardware, &owners);
         self.scenery.draw(&data, &leds, &stills.draw(core, &screens));
@@ -246,19 +245,19 @@ fn temperature(id: &str, name: &str, whose: Option<&str>, session: &Session) -> 
     let scale = if is_coolant { (COOLANT_SCALE.0, COOLANT_SCALE.1.max(limit as f32 + PAST_LIMIT)) } else { CHIP_SCALE };
     let Line { line, area, dot, scale } = draw_line(&session.history.line(id), scale);
     Temperature {
-        name: name.into(),
-        value: value.into(),
+        name,
+        value,
         unit: unit.into(),
-        detail: detail.into(),
+        detail,
         mood: mood(if is_coolant { celsius.map_or(advice::Mood::Good, |now| advice::closeness(now, limit)) } else { advice::Mood::Good }),
         has_line: !line.is_empty(),
-        line: line.into(),
-        area: area.into(),
+        line,
+        area,
         dot: dot.unwrap_or(-1.0),
         limit: if is_coolant { down(limit as f32, scale) } else { -1.0 },
-        limit_text: format!("Limit {}", units::temperature(limit, fahrenheit, 0)).into(),
-        spare: spare.into(),
-        spoken: spoken.into(),
+        limit_text: format!("Limit {}", units::temperature(limit, fahrenheit, 0)),
+        spare,
+        spoken,
     }
 }
 
@@ -340,9 +339,9 @@ fn chips(session: &Session) -> Vec<Chip> {
             return Some(Chip {
                 id: device.id.as_str().into(),
                 look: nocue_window::DeviceLook::Power,
-                spoken: format!("{} estimated output {}, on {}", link.name, link.output, names.device(&device.id)).into(),
+                spoken: format!("{} estimated output {}, on {}", link.name, link.output, names.device(&device.id)),
                 name: link.name.into(),
-                value: format!("≈ {}", link.output).into(),
+                value: format!("≈ {}", link.output),
                 needs_attention: device.problem.is_some(),
             });
         }
@@ -355,9 +354,9 @@ fn chips(session: &Session) -> Vec<Chip> {
         Some(Chip {
             id: device.id.as_str().into(),
             look: look(device),
-            spoken: format!("{name}: {value}{low}").into(),
-            name: name.into(),
-            value: value.into(),
+            spoken: format!("{name}: {value}{low}"),
+            name,
+            value,
             needs_attention: is_low || device.problem.is_some(),
         })
     };

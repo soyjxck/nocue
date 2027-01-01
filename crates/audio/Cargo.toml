@@ -7,6 +7,22 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+apo-prototype = ["windows/default", "windows/Win32_Media_Audio_Apo", "windows/Win32_System_LibraryLoader"]
+
+# Keep the unregistered effect and its synthetic host out of the installer.
+[[example]]
+name = "nocue_apo"
+path = "src/native/driver_eq/apo/effect.rs"
+crate-type = ["cdylib"]
+test = true
+required-features = ["apo-prototype"]
+
+[[example]]
+name = "apo_host"
+path = "src/native/driver_eq/apo/host.rs"
+required-features = ["apo-prototype"]
+
 [dependencies]
 nocue-headset.workspace = true
 windows = { workspace = true, features = [

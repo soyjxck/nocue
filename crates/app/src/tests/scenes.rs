@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Scenes: switching them, making them, and above all that nobody changes one of them for what is usual, or the other way round.
 
-use i_slint_backend_testing::AccessibleRole;
+use gpui::{AccessibleAction, Role};
 use nocue_core::{config::EffectKind, scene::Cue};
 use nocue_window::{CoolingData, HomeData, LightingData, Page, QuestionData, SceneData, SceneRow, ScreenData, ShellData, WhoseData};
-use slint::Model;
 
 use super::{
     scene,
-    window::{find, press},
+    window::{activate, find, press, tab_to, write},
 };
 use crate::{
     demo::{data, render::Scene, service::Case},
@@ -41,12 +40,11 @@ fn one_click_switches_and_says_why() {
     assert!(rows(&s)[0].is_on && data.get_why().is_empty());
     assert_eq!(rows(&s)[1].what, "Cooling Quiet, its own lights and its own pump screen");
     assert_eq!(rows(&s)[1].when, "Every day from 22:00 to 07:00");
-    let night = find(&s, AccessibleRole::RadioButton, "Night");
-    night.invoke_accessible_default_action();
+    activate(&s, Role::Tab, "Night");
     s.pass(1);
     assert_eq!(s.service.config().scene.id.as_deref(), Some("night"));
     assert_eq!(rows(&s).iter().map(|r| r.is_on).collect::<Vec<_>>(), [false, true, false, false]);
-    assert_eq!((data.get_why().as_str(), night.accessible_checked()), ("Night: on, because you chose it", Some(true)));
+    assert_eq!((data.get_why().as_str(), find(&s, Role::Tab, "Night").is_selected()), ("Night: on, because you chose it", Some(true)));
 
     // The home page shows and changes what decides now, and says so.
     s.open(Page::Home);
@@ -80,8 +78,7 @@ fn a_page_says_whose_settings_it_changes() {
     assert_eq!(config.lighting, usual, "what is usual stays as it is");
 
     // What is usual instead, which can't be seen now.
-    find(&s, AccessibleRole::Button, "Change what is usual").invoke_accessible_default_action();
-    s.catch_up();
+    activate(&s, Role::Button, "Change what is usual");
     assert!(!whose.get_is_scene() && whose.get_text().contains("Night is on and has its own"), "{}", whose.get_text());
     lighting.invoke_choose_effect(EffectKind::Strobe.name().into());
     let config = s.service.config();
@@ -213,7 +210,7 @@ fn scenes_offer_only_reversible_live_settings_and_leave_the_usual_values_alone()
     let kept = format!("{MOUSE}/dpi1");
     assert!(offer(&snap) && offer(&lift) && offer(&sidetone));
     assert!(!offer(&kept));
-    data.invoke_add_option(kept.into());
+    data.invoke_add_option(kept);
     data.invoke_add_option(snap.as_str().into());
     data.invoke_option_switch(snap.as_str().into(), true);
     data.invoke_add_option(lift.as_str().into());
@@ -239,7 +236,7 @@ fn scenes_offer_only_reversible_live_settings_and_leave_the_usual_values_alone()
     assert_eq!(live_snap(), Switch(true));
     choose(&s, "");
     assert_eq!(live_snap(), Switch(false));
-    data.invoke_remove_option(sidetone.into());
+    data.invoke_remove_option(sidetone);
     s.wait(300);
     assert!(!s.service.config().scenes[1].options.contains_key(HEADSET));
     data.invoke_forget_options();
@@ -291,15 +288,19 @@ fn a_time_of_day_can_be_typed() {
     let s = on(Page::Scenes);
     s.data::<SceneData>().invoke_open("night".into());
     s.catch_up();
-    let from = find(&s, AccessibleRole::Spinbox, "Begins at");
-    assert_eq!(from.accessible_value().as_deref(), Some("22:00"));
-    from.set_accessible_value("9.30 pm");
+    let from = || find(&s, Role::SpinButton, "Begins at");
+    assert_eq!(from().value(), Some("22:00"));
+    assert!(from().supports_action(AccessibleAction::Increment));
+    tab_to(&s, Role::SpinButton, "Begins at");
+    press(&s, "ctrl-a");
+    write(&s, "9.30 pm");
+    press(&s, "enter");
     s.wait(300);
     assert!(matches!(s.service.config().scenes[0].cues[0], Cue::Daily { from: 1290, .. }));
-    assert_eq!(from.accessible_value().as_deref(), Some("21:30"));
-    from.invoke_accessible_increment_action();
+    assert_eq!(from().value(), Some("21:30"));
+    press(&s, "up");
     s.wait(300);
-    assert_eq!(from.accessible_value().as_deref(), Some("21:45"));
-    press(&s, slint::platform::Key::Escape);
+    assert_eq!(from().value(), Some("21:45"));
+    press(&s, "escape");
     assert!(!s.data::<SceneData>().get_is_open());
 }

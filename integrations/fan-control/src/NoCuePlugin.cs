@@ -7,16 +7,21 @@ namespace FanControl.NoCue;
 public sealed class NoCuePlugin : IPlugin
 {
     private readonly Func<Feed> create;
+    private readonly IPluginLogger? logger;
     private Feed? feed;
 
-    public NoCuePlugin() : this(() =>
+    public NoCuePlugin(IPluginLogger? logger = null) : this(() =>
     {
         // Windows' performance counter includes time spent asleep.
         var clock = Stopwatch.StartNew();
         return new Feed(ServicePipe.Connect, () => clock.ElapsedMilliseconds, AirflowProfile.Load());
-    }) { }
+    }, logger) { }
 
-    internal NoCuePlugin(Func<Feed> create) => this.create = create;
+    internal NoCuePlugin(Func<Feed> create, IPluginLogger? logger = null)
+    {
+        this.create = create;
+        this.logger = logger;
+    }
 
     public string Name => "noCUE";
 
@@ -42,6 +47,20 @@ public sealed class NoCuePlugin : IPlugin
         AddRequest("coolant-demand", "coolant", requests => requests.Coolant);
         AddRequest("psu-demand", "PSU", requests => requests.Psu);
         AddRequest("fan-demand", "highest fan", requests => requests.Fan);
+        string? reported = null;
+        void Report()
+        {
+            if (logger == null || session != feed) return;
+            var message = session.Diagnostic();
+            if (message == reported) return;
+            reported = message;
+            // Diagnostic I/O belongs on the host update hook, never on the
+            // reader. A failed host logger must not interrupt sensor updates.
+            try { logger.Log("noCUE: " + message); }
+            catch (Exception) { }
+        }
+        container.TempSensors.Add(new Sensor("auto-demand", $"noCUE automatic request ({units})",
+            session.Automatic, Report));
         session.Start();
     }
 
@@ -49,11 +68,11 @@ public sealed class NoCuePlugin : IPlugin
 
     // A sensor can withdraw its contribution. Only Fan Control owns the header
     // and its reset operation. Never expose a PSU tachometer for auto-pairing.
-    private sealed class Sensor(string id, string name, Func<float?> read) : IPluginSensor
+    private sealed class Sensor(string id, string name, Func<float?> read, Action? update = null) : IPluginSensor
     {
         public string Id => id;
         public string Name => name;
         public float? Value => read();
-        public void Update() { }
+        public void Update() => update?.Invoke();
     }
 }

@@ -11,7 +11,7 @@ const file = name => readFileSync(join(__dirname, name), "utf8");
 
 function keyboard(confirm = () => true) {
     const elements = new Map();
-    let download;
+    let download, filename;
     class Element {
         constructor(tag) {
             this.tag = tag;
@@ -24,6 +24,7 @@ function keyboard(confirm = () => true) {
         replaceChildren() { this.children = []; }
         setAttribute(key, value) { this[key] = value; }
         click(shiftKey = false) {
+            if (this.tag === "a") filename = this.download;
             if (!this.disabled) this.onclick?.({shiftKey});
         }
     }
@@ -39,12 +40,21 @@ function keyboard(confirm = () => true) {
         $(id).textContent = data;
     }
     const document = {getElementById: $, createElement: tag => new Element(tag)};
-    vm.runInNewContext(file("onboard.js"), {
+    const context = vm.createContext({
         document, Blob, URL: {createObjectURL(blob) { download = blob; }},
         setTimeout() {}, confirm
     });
+    for (const [, script] of file("onboard.html").matchAll(/<script defer src="([^"]+)"/g)) {
+        vm.runInContext(file(script), context);
+    }
     return {
         $,
+        filename: () => filename,
+        draft(pid, layout = "ANSI") {
+            $("draftModel").value = pid;
+            $("draftLayout").value = layout;
+            $("newDraft").click();
+        },
         key(name) {
             return $("board").children.flatMap(row => row.children).find(button => button.textContent === name);
         },
@@ -383,4 +393,206 @@ test("keyboard firmware 3.x requires the exact product revision and supported mo
         await load({...source, pid, firmware});
         assert.match($("status").textContent, /Could not load/);
     }
+});
+
+test("both red K70s edit and reopen slot 1 with names, full brightness and reserved positions", async () => {
+    const {$, draft, key, load, save, filename} = keyboard();
+    for (const pid of ["1B36", "1B3A"]) {
+        draft(pid, "ISO");
+        assert.match($("target").textContent, /Slot 1.*3\.08.*ISO.*Offline/);
+        assert.equal($("deviceHelp").hidden, true);
+        assert.equal($("labels").hidden, false);
+        assert.equal($("brightness").hidden, false);
+        assert.equal($("brush").hidden, true);
+        assert.equal(key("Backslash"), undefined);
+        assert.ok(key("N+"));
+        const initial = await save();
+        assert.equal(filename(), "nocue-" + pid + "-draft.json");
+        assert.deepEqual(initial, {
+            format: "nocue/legacy-lighting/1", pid, layout: "ISO", firmware: "0308", slot: 1,
+            names: {profile: "Desktop", slot: "Mode 1"}, brightness: Array(144).fill(112)
+        });
+        initial.brightness[10] = 17; // G1 is not present.
+        await load(initial);
+        $("brightness").value = "0";
+        $("fill").click();
+        $("brightness").value = "255";
+        key("ISO1").click();
+        $("brightness").value = "200";
+        key("ISO2").click();
+        key("ISO1").click(true);
+        assert.equal($("brightness").value, "255");
+        $("profileName").value = "Evening";
+        $("profileName").onchange();
+        $("slotName").value = "1234567890123🌙";
+        $("slotName").onchange();
+        $("slotName").value = "12345678901234🌙";
+        $("slotName").onchange();
+        assert.equal($("slotName").value, "1234567890123🌙");
+        const edited = await save();
+        assert.deepEqual(edited.names, {profile: "Evening", slot: "1234567890123🌙"});
+        assert.equal(edited.brightness[26], 0);
+        assert.equal(edited.brightness[114], 255);
+        assert.equal(edited.brightness[16], 200);
+        assert.equal(edited.brightness[102], 112);
+        assert.equal(edited.brightness[10], 17);
+        $("reset").click();
+        assert.deepEqual(await save(), initial);
+        $("undo").click();
+        assert.deepEqual(await save(), edited);
+        await load(edited);
+        assert.equal($("profileName").value, "Evening");
+        assert.equal($("count").textContent, "0 changes");
+        assert.equal(key("ISO2").style.backgroundColor, "#C80000");
+        assert.deepEqual(await save(), edited);
+    }
+});
+
+test("the 512-colour brush previews three-bit levels and packs adjacent addresses in RGB plane order", async () => {
+    const {$, draft, key, load, save} = keyboard();
+    draft("1B13");
+    assert.match($("target").textContent, /K70 RGB.*512 colours.*Offline/);
+    assert.equal($("labels").hidden, true);
+    $("brush").value = "#ffffff";
+    $("fill").click();
+    // Same two input pixels as the independent packed fixture in crates/legacy/src/tests.rs.
+    $("brush").value = "#0040ff";
+    $("brush").oninput();
+    assert.equal($("hex").textContent, "#0040FF → #0049FF");
+    assert.equal($("draftSwatch").hidden, false);
+    assert.equal($("draftSwatch").style.backgroundColor, "#0049FF");
+    key("Esc").click();
+    $("brush").value = "#20e080";
+    key("Grave").click();
+    assert.equal(key("Grave").style.backgroundColor, "#24FF92");
+    const edited = await save();
+    assert.equal(edited.packed.length, 216);
+    assert.equal(edited.packed[0], 0x67);
+    assert.equal(edited.packed[72], 0x05);
+    assert.equal(edited.packed[144], 0x30);
+    await load(edited);
+    assert.deepEqual(await save(), edited);
+    key("Grave").click(true);
+    assert.equal($("hex").textContent, "#24FF92");
+    $("brush").value = "#3fff9f"; // Same levels.
+    key("Grave").click();
+    assert.equal($("count").textContent, "0 changes");
+    assert.equal($("undo").disabled, true);
+    assert.equal(key("Esc").style.backgroundColor, "#0049FF");
+});
+
+test("all 512 colours survive a packed round trip, including unmapped addresses and odd nibbles", () => {
+    const codec = require("./legacy.js");
+    const sample = JSON.parse(keyboard().$("keyboardData").textContent);
+    const colors = new Set();
+    for (let start = 0; start < 512; start += 144) {
+        const file = codec.create("1B11", "ANSI");
+        for (let p = 0; p < 3; p++) {
+            const nibble = i => ((start + i) >> (3 * p)) & 7;
+            for (let i = 0; i < 144; i += 2) file.packed[p * 72 + i / 2] = nibble(i) + 16 * nibble(i + 1);
+        }
+        const decoded = codec.read(file, sample.rows);
+        decoded.colors.forEach(color => colors.add(color));
+        assert.deepEqual(codec.write(decoded, decoded), file);
+    }
+    assert.equal(colors.size, 512);
+    for (const color of colors) assert.equal(codec.preview(color), color);
+});
+
+test("K65, K70, K95 and first red STRAFE honour their layouts and the STRAFE's dark planes", async () => {
+    const {$, draft, key, load, save} = keyboard();
+    for (const pid of ["1B17", "1B13", "1B11", "1B15"]) {
+        draft(pid);
+        assert.equal(Boolean(key("N+")), pid !== "1B17");
+        assert.equal(Boolean(key("G18")), pid === "1B11");
+        assert.ok(key("Backslash"));
+        assert.equal(key("ISO1"), undefined);
+        assert.equal($("brightness").hidden, pid !== "1B15");
+        const original = await save();
+        const donor = slot();
+        donor.colors[26] = "#00BF05";
+        await load(donor, "copy");
+        assert.equal(key("W").style.backgroundColor, pid === "1B15" ? "#B60000" : "#00B600");
+        const packed = await save();
+        assert.equal(packed.packed[5], original.packed[5]); // Unaddressed pair.
+        assert.equal(packed.packed[71] >> 4, pid === "1B11" ? 7 : original.packed[71] >> 4);
+        if (pid === "1B15") {
+            $("brightness").value = "31";
+            $("brightness").oninput();
+            assert.equal($("hex").textContent, "31 → 0 / 255");
+            assert.ok(packed.packed.slice(72).every(n => n === 0x77));
+        }
+        await load(packed);
+        assert.deepEqual(await save(), packed);
+    }
+});
+
+test("malformed drafts are rejected without replacing the current edit", async () => {
+    const {$, draft, key, load, save} = keyboard();
+    draft("1B36");
+    $("brightness").value = "45";
+    key("A").click();
+    const red = await save();
+    const packed = {format: red.format, pid: "1B17", layout: "ISO", packed: Array(216).fill(0x77)};
+    const brightness = red.brightness.slice(1), bytes = packed.packed.slice(1);
+    const bad = [
+        ...[{slot: 2}, {slot: true}, {firmware: "0307"}, {firmware: "0205"}, {firmware: 308},
+            {pid: "1B33"}, {pid: "1B17"}, {layout: 0}, {layout: "JIS"}, {rows: []}, {device: "a".repeat(64)},
+            {names: {slot: ""}}, {names: {profile: "\0", slot: ""}}, {names: {profile: "🌙".repeat(8), slot: ""}},
+            {brightness}, ...[-1, 256, "0", 3.5, null].map(n => ({brightness: [...brightness, n]}))
+        ].map(change => ({...red, ...change})),
+        ...[{packed: bytes}, {packed: [...bytes, 0, 0]}, {pid: "1B44"}, {pid: "1B36"}, {slot: 1},
+            {pid: "1B15", packed: [...bytes, 0x76]},
+            ...[0x08, 0x80, 256, -1, 1.5, "0", null].map(n => ({packed: [...bytes, n]}))
+        ].map(change => ({...packed, ...change})),
+        ...["1B36", "1B3A"].map(pid => ({...slot(), format: "nocue/onboard/2", pid, firmware: "0308",
+            slot: 1, names: red.names}))
+    ];
+    for (const input of bad) {
+        await load(input);
+        assert.match($("status").textContent, /Could not load/);
+    }
+    assert.deepEqual(await save(), red);
+});
+
+test("drafts accept backup colours one way and never turn ordinary backups into packed edits", async () => {
+    const {$, draft, key, load, save, filename} = keyboard();
+    const backup = {...slot(), pid: "1B13", slot: 1};
+    draft("1B3A");
+    await load(backup, "copy");
+    assert.equal(key("A").style.backgroundColor, "#380000");
+    const red = await save();
+    draft("1B13");
+    await load(red, "copy");
+    assert.equal(key("A").style.backgroundColor, "#240000");
+    const packed = await save();
+    await load(backup);
+    assert.equal($("deviceHelp").hidden, false);
+    assert.equal($("draftHelp").hidden, true);
+    assert.equal($("draftSwatch").hidden, true);
+    $("brush").value = "#abcdef";
+    key("A").click();
+    for (const donor of [red, packed]) {
+        await load(donor, "copy");
+        assert.match($("status").textContent, /only be copied into another offline draft/);
+        assert.deepEqual(await save(), {format: "nocue/paint/1", source: backup, changes: {A: "#ABCDEF"}});
+        assert.equal(filename(), "paint.json");
+    }
+});
+
+test("new draft cancels a late file read and prompts only when discarding changes", async () => {
+    const {$, draft, key, load, save} = keyboard(() => false);
+    const late = load(slot());
+    draft("1B36");
+    await late;
+    draft("1B3A");
+    assert.equal((await save()).pid, "1B3A");
+    $("brightness").value = "15";
+    key("Esc").click();
+    draft("1B13");
+    await load(slot());
+    $("mouseSample").click();
+    const kept = await save();
+    assert.equal(kept.pid, "1B3A");
+    assert.equal(kept.brightness[0], 15);
 });

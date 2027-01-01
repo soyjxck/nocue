@@ -9,7 +9,6 @@ use nocue_core::{
     sensor::{SensorKind, ids},
 };
 use nocue_window::{Choice, CueRow, MainWindow, Number, Page, SceneData, SceneRow};
-use slint::ComponentHandle;
 
 use super::sensors::{self, Reader};
 use crate::{
@@ -337,14 +336,14 @@ impl ScenesPage {
         data.set_name(scene.name.as_str().into());
         let is_on = session.scenes_on().any(|on| on.id == scene.id);
         data.set_is_on(is_on);
-        data.set_when(when(core, scene, is_on).into());
+        data.set_when(when(core, scene, is_on));
         let list = session.cooling().into_iter().flat_map(|c| profiles::all(&*core.parts.profiles, c));
         let list = std::iter::once(choice("", "As usual", "")).chain(list.map(|p| choice(p.id.as_str(), p.name.as_str(), "")));
         data.set_profiles(self.profiles.choices(list, scene.profile_id.as_deref().unwrap_or_default()));
         data.set_has_lights(scene.lighting.is_some());
         let effect = |kind: EffectKind| format!("Its own: {}", kind.name());
         let lights = scene.lighting.as_ref().map(|l| if l.enabled { effect(l.effect.kind) } else { "Off".into() });
-        data.set_lights(lights.unwrap_or_else(|| "As usual".into()).into());
+        data.set_lights(lights.unwrap_or_else(|| "As usual".into()));
         let has_screen = scene.screen.is_some() || !scene.screens.is_empty();
         data.set_has_screen(has_screen);
         let is_off = scene.screen.as_ref().is_some_and(|screen| !screen.enabled) && scene.screens.is_empty();
@@ -359,7 +358,7 @@ impl ScenesPage {
             .into(),
         );
         let options = scene.options.values().map(|options| options.len()).sum::<usize>();
-        data.set_options(if options == 0 { String::new() } else { crate::logic::names::count(options, "device setting") }.into());
+        data.set_options(if options == 0 { String::new() } else { crate::logic::names::count(options, "device setting") });
         self.settings.show(session, scene, window);
         data.set_can_add(scene.cues.len() < MAX_CUES);
         data.set_require_all(scene.require_all);
@@ -378,7 +377,7 @@ impl ScenesPage {
         let count = session.scenes().len();
         data.set_can_raise(at + 1 < count);
         data.set_can_lower(at > 0);
-        data.set_order(scenes::order(session.scenes(), at).into());
+        data.set_order(scenes::order(session.scenes(), at));
     }
 }
 
@@ -401,16 +400,16 @@ pub fn show_list(core: &Core, (rows, brief): &mut (Rows<SceneRow>, Rows<Choice>)
         SceneRow {
             id: scene.id.as_str().into(),
             name: scene.name.as_str().into(),
-            spoken: format!("{}. {what}. {when}", scene.name).into(),
-            what: what.into(),
-            when: when.into(),
+            spoken: format!("{}. {what}. {when}", scene.name),
+            what,
+            when,
             is_on,
         }
     };
     data.set_has_any(!session.scenes().is_empty());
     // What is on top says it.
     data.set_why(
-        on.first().map(|scene| format!("{}: {}", scene.name, when(core, scene, true).replacen("On", "on", 1))).unwrap_or_default().into(),
+        on.first().map(|scene| format!("{}: {}", scene.name, when(core, scene, true).replacen("On", "on", 1))).unwrap_or_default(),
     );
     data.set_scenes(rows.show(std::iter::once(usual).chain(session.scenes().iter().map(row))));
     let names = session.scenes().iter().map(|s| choice(s.id.as_str(), s.name.as_str(), ""));
@@ -509,7 +508,7 @@ fn cue_row(cue: &Cue, session: &Session, readings: &[Choice]) -> CueRow {
         Cue::Front(program) | Cue::Running(program) => {
             CueRow { text: program.as_str().into(), is_program: true, is_front: matches!(cue, Cue::Front(_)), ..Default::default() }
         }
-        Cue::Locked | Cue::Dark => CueRow { text: says(cue).into(), ..Default::default() },
+        Cue::Locked | Cue::Dark => CueRow { text: says(cue), ..Default::default() },
     }
 }
 

@@ -55,8 +55,14 @@ VANGUARD_FAQ = ("https://www.corsair.com/us/en/p/keyboards/ch-91f901e-na/"
 SABRE_V2_FAQ = ("https://www.corsair.com/us/en/p/gaming-mouse/ch-931g000-ww/"
                 "sabre-v2-pro-ultralight-wireless-gaming-mouse-ch-931g000-ww")
 SABRE_V3_GUIDE = GUIDES + "mice/sabre-v3-pro-purevector-ultralight/"
+# These wired models need login. The service cannot reserve and verify them
+# with its session-zero readback, so this is guidance outside noCUE only.
+HUB_KEYBOARDS = {
+    "2B0C": GUIDES + "keyboards/galleon-100-sd/",
+    "2B31": GUIDES + "keyboards/clipper-pro-mini-60/",
+}
 # Firmware coverage and the pairing guide have separate evidence. A receiver is its own target.
-HUB_FIRMWARE = {**HUB_MICE, "2B0F": VANGUARD_FAQ, "2B28": SABRE_V2_FAQ,
+HUB_FIRMWARE = {**HUB_MICE, **HUB_KEYBOARDS, "2B0F": VANGUARD_FAQ, "2B28": SABRE_V2_FAQ,
                 "2B43": SABRE_V3_GUIDE, "2B42": SABRE_V3_GUIDE}
 COMMANDER = {"0C1C", "0C32", "0C1D", "0C3C", "0C3D", "0C3E"}
 ELITE_LCD = {"0C33", "0C39"}
@@ -228,6 +234,19 @@ def route(pid):
             "Choose Pause and open Corsair. Wait for noCUE to release the device, then confirm it in the browser.",
             "Keep it connected and the PC awake. After the check or update ends, close the tab and use Verify and resume.",
         ]
+    if pid in HUB_KEYBOARDS:
+        step = ("Select the GALLEON 100 SD keyboard in Web Hub. In Device Settings, check for firmware updates. "
+                "The Stream Deck app has a separate update procedure."
+                if pid == "2B0C" else
+                "Select CLIPPER PRO MINI 60 in Web Hub. Look for a firmware update for that keyboard.")
+        return "web-hub-guide", [
+            "Guide only. noCUE cannot reserve this keyboard. Resolve any existing firmware pause first.",
+            "Use a PC free of noCUE and competing device tools. Have another input device ready.",
+            "Connect just one matching keyboard directly by USB. Confirm its exact model before authorizing it.",
+            step, HUB, "Keep the browser open, the PC awake and the keyboard connected until finished.",
+            "If interrupted, keep power connected and contact Corsair. Do not force an update.",
+            HUB_KEYBOARDS[pid], SUPPORT,
+        ]
     if pid in HUB_FIRMWARE:
         if pid == "2B0F":
             check = "For VANGUARD 96 WIRELESS, confirm the exact variant with Corsair and check Device Settings in Web Hub."
@@ -290,6 +309,9 @@ def recovery(pid, state, before, after):
         if pid in COMMANDER | ELITE_LCD:
             notes.extend(["Keep cooling active. Report the Commander CORE and ELITE LCD separately.",
                           "Never reseat the pump cap while powered. Record any error icon for Corsair.", LCD_HELP])
+        elif pid in HUB_KEYBOARDS:
+            notes.extend(["Record the keyboard version and last Web Hub step. Follow the model-specific guide with Corsair.",
+                          HUB_KEYBOARDS[pid]])
         elif pid in HUB_FIRMWARE or pid in VENDOR_ONLY:
             notes.append("Record which target the browser selected. Receiver and peripheral versions are separate.")
         notes.extend(["Contact Corsair with the product ID, known versions and the last updater step.", HELP, SUPPORT])

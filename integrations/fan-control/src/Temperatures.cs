@@ -5,6 +5,27 @@ namespace FanControl.NoCue;
 
 internal readonly record struct Temperatures(float? Coolant, float? Psu, bool Emergency = false, int? FanTarget = null);
 
+// Copy the discovery state into each report. A missing value is only optional
+// if the corresponding type of input has never been advertised in this session.
+internal readonly record struct Detected(bool Coolant, bool Psu, bool Fans)
+{
+    public int Maximum(Requests requests)
+    {
+        if (!Coolant && !Psu && !Fans) return 100;
+        return Math.Max(Fans ? requests.Fan : 0,
+            Math.Max(Coolant ? requests.Coolant : 0, Psu ? requests.Psu : 0));
+    }
+
+    public string Describe(Temperatures values)
+    {
+        if (values.Emergency) return "Critical alert or cooling emergency. All requests at 100%.";
+        if (!Coolant && !Psu && !Fans) return "No sources detected. Check Sensors in noCUE. Automatic request at 100%.";
+        static string Status(bool seen, bool ready) => !seen ? "not detected" : ready ? "ready" : "missing or invalid";
+        return $"Coolant {Status(Coolant, values.Coolant.HasValue)}, PSU {Status(Psu, values.Psu.HasValue)}, " +
+               $"fan targets {Status(Fans, values.FanTarget.HasValue)}.";
+    }
+}
+
 // SystemState from crates/core/src/state.rs. Keep the identities local, so Fan
 // Control profiles contain neither serial numbers nor USB paths.
 internal sealed class Sources
@@ -31,12 +52,21 @@ internal sealed class Sources
     private readonly Dictionary<string, Input> coolant = [];
     private readonly Dictionary<string, Input> supplies = [];
     private readonly HashSet<(string Device, string Key)> fans = [];
+    public Detected Detected => new(coolant.Count > 0, supplies.Count > 0, fans.Count > 0);
+    public string? Problem { get; private set; }
 
     public Temperatures Read(byte[] json)
     {
         var state = JsonSerializer.Deserialize<State>(json, Options) ?? throw new JsonException();
+        Problem = null;
         if (state.Cooling is not ("normal" or "disconnected" or "critical" or "failsafe") ||
-            state.Alerts.Any(alert => alert?.Level is not ("info" or "warning" or "critical"))) return default;
+            state.Alerts.Any(alert => alert?.Level is not ("info" or "warning" or "critical")))
+        {
+            Problem = state.Cooling == "blocked"
+                ? "Cooling is blocked. Check noCUE for conflicting software. All requests at 100%."
+                : "Unknown cooling or alert state. Check the service version. All requests at 100%.";
+            return default;
+        }
 
         var devices = new Dictionary<string, Device>();
         var sensors = new Dictionary<string, Sensor>();

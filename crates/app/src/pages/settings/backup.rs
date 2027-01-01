@@ -49,7 +49,7 @@ fn ready(core: &Core, importing: bool) -> bool {
         && core.session.is_settled()
 }
 
-pub(super) fn show(core: &Core, importing: bool, data: &SettingsData<'_>) {
+pub(super) fn show(core: &Core, importing: bool, data: &SettingsData) {
     data.set_can_backup(ready(core, importing));
     data.set_backup_notice(BACKUP_NOTICE.into());
     data.set_backup_status(if core.keys.user.is_none() { "Backups are unavailable in the demo." } else { &core.backups.status }.into());

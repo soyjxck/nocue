@@ -272,8 +272,11 @@ static class Program
         Equal(feed.Demand(r => r.Coolant), 45f);
         Equal(feed.Demand(r => r.Psu), 63f);
         Equal(feed.Demand(r => r.Fan), 77f);
+        Equal(feed.Automatic(), 77f);
         tick += Feed.LifetimeMs;
         Equal(feed.Demand(r => r.Fan), 100f);
+        Equal(feed.Automatic(), 100f);
+        Equal(feed.Diagnostic().Contains("three seconds"), true);
         stop.Cancel();
         await Reject<OperationCanceledException>(() => reader);
         using var next = new Pipe([.. Greeting, .. valid]);
@@ -282,6 +285,63 @@ static class Program
             if (next.Position == next.Length) Equal(feed.Demand(r => r.Coolant), 100f);
         };
         await Reject<EndOfStreamException>(() => feed.Listen(next, default));
+    }
+
+    private static async Task Discovery()
+    {
+        var requests = new Requests(45, 63, 77);
+        for (int mask = 0; mask < 8; ++mask)
+        {
+            var detected = new Detected((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0);
+            Equal(detected.Maximum(requests), mask >= 4 ? 77 : mask >= 2 ? 63 : mask == 1 ? 45 : 100);
+            Equal(detected.Maximum(Requests.Full), 100);
+        }
+        long tick = 0;
+        using var feed = new Feed(_ => throw new Exception(), () => tick);
+        Equal(feed.Automatic(), 100f);
+        // Simulate repeated frames until all ramps settle. Keep the same
+        // plugin session, even when each fake connection closes.
+        async Task Observe(byte[] state, int expected, string diagnostic)
+        {
+            var frame = Message(3, state);
+            using var pipe = new Pipe([.. Greeting, .. Enumerable.Repeat(frame, 30).SelectMany(item => item)]);
+            pipe.BeforeRead = () =>
+            {
+                if (pipe.Position == pipe.Length)
+                {
+                    Equal(feed.Automatic(), (float?)expected);
+                    Equal(feed.Diagnostic().Contains(diagnostic), true);
+                    Equal(feed.Diagnostic().Contains("private"), false);
+                }
+                else if (pipe.Position >= Greeting.Length && (pipe.Position - Greeting.Length) % frame.Length == 0)
+                    tick += 1000;
+            };
+            await Reject<EndOfStreamException>(() => feed.Listen(pipe, default));
+            Equal(feed.Automatic(), 100f);
+        }
+
+        var empty = Sample(x => { x["devices"] = new JsonArray(); x["sensors"] = new JsonArray(); });
+        var coolant = Sample(x => x["devices"]!.AsArray().RemoveAt(1));
+        await Observe(empty, 100, "No sources");
+        await Observe(coolant, 45, "PSU not detected");
+        await Observe(Sample(), 63, "PSU ready");
+        await Observe(coolant, 100, "PSU missing");
+        await Observe(Fans(), 77, "fan targets ready");
+        await Observe(Fans(x => x["values"]!["commander-core:private/coolant"] = 44), 95, "Coolant ready");
+        await Observe(Fans(x => x["values"]!["psu-hid:private/temperature.case"] = 69), 98, "PSU ready");
+        await Observe(Sample(), 100, "fan targets missing");
+        await Observe(Fans(x => x["cooling"] = "blocked"), 100, "Cooling is blocked");
+        await Observe(Fans(x => x["cooling"] = "unexpected"), 100, "Unknown cooling");
+        await Observe(Fans(x => x["alerts"]!.AsArray().Add(new { level = "critical" })), 100, "emergency");
+        await Observe(Fans(), 77, "fan targets ready");
+        feed.Dispose();
+        Equal(feed.Automatic(), null);
+
+        // Even an invalid first reading is evidence that this source exists.
+        var discovery = new Sources();
+        var partial = discovery.Read(Sample(x => x["values"]!.AsObject().Remove("psu-hid:private/temperature.vrm")));
+        Equal(partial.Psu, null);
+        Equal(discovery.Detected, new Detected(true, true, false));
     }
 
     private static async Task Framing()
@@ -311,6 +371,60 @@ static class Program
         for (int i = 0; i < frame.Length; i++)
             await Reject<EndOfStreamException>(() => Wire.ReadState(new Pipe(frame[..i]), default));
         await Reject<EndOfStreamException>(() => Wire.ReadState(new Pipe(Message(4, [0], 100)), default));
+    }
+
+    private static async Task LiveDiscoveryChanges()
+    {
+        long tick = 0;
+        using var feed = new Feed(_ => throw new Exception(), () => tick);
+        var startup = Sample(x => x["devices"]!.AsArray().RemoveAt(1));
+        var added = Sample();
+        var frames = Enumerable.Repeat(startup, 30)
+            .Concat(Enumerable.Repeat(added, 30))
+            .Concat([startup, added, Fans(), Fans(x => x["channels"]![2]!["target"] = null)])
+            .Select(state => Message(3, state)).ToArray();
+        using var pipe = new Pipe([.. Greeting, .. frames.SelectMany(frame => frame)]);
+        long boundary = Greeting.Length;
+        int completed = 0;
+        var automatic = new List<float?>();
+        pipe.BeforeRead = () =>
+        {
+            if (pipe.Position != boundary) return;
+            automatic.Add(feed.Automatic());
+            if (completed < frames.Length) boundary += frames[completed++].Length;
+            tick += 1000;
+        };
+        await Reject<EndOfStreamException>(() => feed.Listen(pipe, default));
+        Equal(automatic.Count, 65);
+        Equal(automatic[30], 45f);
+        Equal(automatic[31], 100f); // A newly detected PSU starts at full demand.
+        Equal(automatic[60], 63f);
+        Equal(automatic[61], 100f); // Removed while coolant is still healthy.
+        Equal(automatic[62], 100f); // Recovered, still in the hold interval.
+        Equal(automatic[64], 100f);
+        Equal(pipe.Sent.ToArray().SequenceEqual(Greeting), true);
+    }
+
+    private static async Task ConnectionDiagnostics()
+    {
+        foreach (var (error, reason) in new (Exception, string)[] {
+            (new IOException("private"), "Connection unavailable"),
+            (new UnauthorizedAccessException("private"), "permissions"),
+            (new InvalidDataException("private"), "protocol"),
+            (new JsonException("private"), "Invalid noCUE report"),
+            (new OperationCanceledException("private"), "three seconds") })
+        {
+            using var feed = new Feed(_ => throw error, () => 0);
+            feed.Start();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while (feed.Diagnostic().StartsWith("Waiting", StringComparison.Ordinal))
+                await Task.Delay(5, timeout.Token);
+            Equal(feed.Diagnostic().Contains(reason), true);
+            Equal(feed.Diagnostic().Contains("private"), false);
+            Equal(feed.Automatic(), 100f);
+            feed.Dispose();
+            await feed.Worker!.WaitAsync(TimeSpan.FromSeconds(2));
+        }
     }
 
     private static async Task BadState()
@@ -397,12 +511,13 @@ static class Program
         var pipe = new Pipe([.. Greeting, .. Message(3, Sample())], hold: true);
         int tries = 0;
         var feed = new Feed(_ => ++tries == 1 ? throw new IOException() : Task.FromResult<Stream>(pipe), () => 0);
-        var plugin = new NoCuePlugin(() => feed);
+        var logger = new Logger();
+        var plugin = new NoCuePlugin(() => feed, logger);
         var host = new Container();
         plugin.Initialize();
         plugin.Load(host);
         plugin.Load(host);
-        Equal(host.TempSensors.Count, 7);
+        Equal(host.TempSensors.Count, 8);
         var byId = host.TempSensors.ToDictionary(s => s.Id);
         foreach (var sensor in host.TempSensors)
         {
@@ -418,6 +533,12 @@ static class Program
         Equal(byId["coolant-demand"].Value, 100f);
         Equal(byId["psu-demand"].Value, 100f);
         Equal(byId["fan-demand"].Value, 100f);
+        var automatic = byId["auto-demand"];
+        Equal(automatic.Value, 100f);
+        automatic.Update();
+        automatic.Update();
+        Equal(logger.Messages.Count(m => m.Contains("PSU ready")), 1);
+        Equal(logger.Messages.Any(m => m.Contains("private")), false);
         var first = feed.Worker!;
         feed = new Feed(_ => throw new IOException(), () => 0, null);
         plugin.Initialize();
@@ -429,7 +550,9 @@ static class Program
         Equal(host.TempSensors.Select(s => s.Id).SequenceEqual(byId.Keys), true);
         Equal(host.TempSensors[0].Value, null);
         Equal(host.TempSensors[2].Value, 100f);
-        Equal(host.TempSensors.Count(s => s.Name.Contains("invalid profile") && s.Value == 100f), 3);
+        Equal(host.TempSensors.Count(s => s.Name.Contains("invalid profile") && s.Value == 100f), 4);
+        logger.Fail = true;
+        host.TempSensors.Single(s => s.Id == "auto-demand").Update();
         plugin.Close();
         plugin.Close();
         Equal(host.TempSensors.All(s => s.Value == null), true);
@@ -444,11 +567,14 @@ static class Program
         Profiles();
         Ramps();
         await DemandExpiry();
+        await Discovery();
+        await LiveDiscoveryChanges();
+        await ConnectionDiagnostics();
         await Framing();
         await BadState();
         await StaleAndUrgent();
         await Handoff();
         await Lifecycle();
-        Console.WriteLine("Passed sensor, fan target, curve profile, ramp, framing, malformed input, emergency, expiry and lifecycle simulations.");
+        Console.WriteLine("Passed discovery, diagnostics, sensor, fan target, curve profile, ramp, framing, malformed input, emergency, expiry and lifecycle simulations.");
     }
 }

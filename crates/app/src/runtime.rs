@@ -8,23 +8,24 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
     rc::{Rc, Weak},
     thread,
     time::{Duration, Instant},
 };
 
+pub use crate::runner::Timer;
+#[cfg(any(test, feature = "demo"))]
+pub use crate::runner::{advance_timers, reset_timers};
 use nocue_core::{option::OptionValue, scene::Cue};
 use nocue_window::{
     ColorData, CoolingData, CurveData, CurveKey, DevicesData, HomeData, LightingData, MainWindow, Numbers, Page, QuestionData,
-    RadiatorData, SceneData, ScreenData, SettingsData, ShellData, Spot, StageData, Theme, Tray, WhoseData,
+    RadiatorData, SceneData, ScreenData, SettingsData, ShellData, Spot, StageData, Theme, WhoseData,
 };
-use slint::{CloseRequestResponse, ComponentHandle, LogicalSize, PhysicalPosition, PhysicalSize, PlatformError, Timer, TimerMode};
 
 use crate::{
     app::App,
     backdrop::{self, Light},
-    desktop::{self, WindowId},
+    desktop::{self, WindowId, notification_icon::Tray},
     icons,
     logic::{colors, colors::Hsv, curve_editor::Key, units},
     pages::{
@@ -33,13 +34,13 @@ use crate::{
         devices::DevicesPage,
     },
     rows::{Rows, place},
+    runner::{self, Event},
     shell::Body,
     tray::{self, TrayView},
 };
 
 type Step = Box<dyn FnOnce(&mut App)>;
 
-const SIZE: LogicalSize = LogicalSize::new(984.0, 661.0);
 /// Whoever hasn't touched the PC for longer may have left it, even with the window in front.
 const STILL_THERE: Duration = Duration::from_secs(60);
 /// How long the end of the program may wait for the service. Setup and a sign-out both give up after a few seconds.
@@ -53,13 +54,11 @@ pub struct Ui {
     waiting: RefCell<VecDeque<Step>>,
     /// Wakes the app when something is due.
     alarm: Timer,
+    alarm_at: Cell<Option<Duration>>,
     /// Draws the next frame of a preview.
     frames: Timer,
     tray: RefCell<Option<TrayIcon>>,
     failures: RefCell<VecDeque<Duration>>,
-    /// Where the last window was and how large, for as long as the app runs.
-    last_place: Cell<Option<(PhysicalPosition, PhysicalSize)>>,
-    was_maximized: Cell<bool>,
 }
 
 struct TrayIcon {
@@ -85,34 +84,25 @@ thread_local! {
     static UI: RefCell<Weak<Ui>> = const { RefCell::new(Weak::new()) };
 }
 
-/// Something has been posted from another thread. Called on the window's thread.
-pub fn collect_mail() {
-    if let Some(ui) = UI.with_borrow(Weak::upgrade) {
-        ui.settle();
-    }
-}
-
-/// The application is currently mutably borrowed by settle. Raise its window on the next turn.
+/// A temperature warning must be presented after the current step and only once the window is open.
 pub(crate) fn warn_about_heat() {
-    Timer::single_shot(Duration::ZERO, || {
-        if let Some(ui) = UI.with_borrow(Weak::upgrade) {
-            if !ui.app.try_borrow().is_ok_and(|app| app.core.thermal.warning()) {
-                return;
-            }
-            if ui.open_window().is_ok() {
+    #[cfg(any(test, feature = "demo"))]
+    if !runner::running() {
+        Timer::single_shot(Duration::ZERO, || {
+            if let Some(ui) = UI.with_borrow(Weak::upgrade)
+                && ui.warning()
+            {
                 ui.act(crate::thermal_actions::present);
-            } else {
-                ui.act(crate::thermal_actions::cancel);
             }
-        }
-    });
+        });
+        return;
+    }
+    runner::post(Event::Heat);
 }
 
 /// A notification was clicked. Called on the window's thread, with what it leads to.
 pub fn follow(target: String) {
     if let Some(ui) = UI.with_borrow(Weak::upgrade) {
-        // Without a window there is nobody to tell. The tray icon is still there.
-        let _ = ui.open_window();
         ui.act(move |app| app.follow(&target));
     }
 }
@@ -123,11 +113,10 @@ impl Ui {
             app: RefCell::new(app),
             waiting: RefCell::default(),
             alarm: Timer::default(),
+            alarm_at: Cell::new(None),
             frames: Timer::default(),
             tray: RefCell::new(None),
             failures: RefCell::default(),
-            last_place: Cell::new(None),
-            was_maximized: Cell::new(false),
         });
         UI.set(Rc::downgrade(&ui));
         ui
@@ -175,12 +164,21 @@ impl Ui {
         }
         drop(app);
 
-        match next {
-            Some(at) => {
-                let link = self.link();
-                self.alarm.start(TimerMode::SingleShot, at.saturating_sub(now) + Duration::from_millis(1), move || link.act(|_| {}));
+        // A distant update check or profile deadline can stay unchanged over thousands of reports.
+        // Keep a single wait in the scheduler until its deadline actually changes.
+        if self.alarm_at.replace(next) != next {
+            if let Some(at) = next {
+                let weak = Rc::downgrade(self);
+                let delay = at.saturating_sub(now).saturating_add(Duration::from_millis(1));
+                self.alarm.start(delay, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.alarm_at.set(None);
+                        ui.settle();
+                    }
+                });
+            } else {
+                self.alarm.stop();
             }
-            None => self.alarm.stop(),
         }
         self.draw_frame();
         if wants_to_quit {
@@ -209,14 +207,15 @@ impl Ui {
     fn draw_frame(self: &Rc<Self>) {
         self.frames.stop();
         let Ok(mut app) = self.app.try_borrow_mut() else { return };
-        if app.open.as_ref().is_none_or(|open| open.window.window().is_minimized()) {
+        if app.open.as_ref().is_none_or(|open| open.window.is_minimized()) {
             return;
         }
         let mut next = None;
         self.careful(&mut app, |app| next = app.draw());
+        runner::refresh();
         if let Some(next) = next {
             let link = self.link();
-            self.frames.start(TimerMode::SingleShot, next, move || {
+            self.frames.start(next, move || {
                 if let Some(ui) = link.0.upgrade() {
                     ui.draw_frame();
                 }
@@ -226,45 +225,18 @@ impl Ui {
 
     // The window
 
-    /// Opens the window, or brings the open one to the front.
-    pub fn open_window(self: &Rc<Self>) -> Result<(), PlatformError> {
-        // Busy means that the window is being opened or closed right now.
-        let Ok(open) = self.app.try_borrow().map(|app| app.open.as_ref().map(|open| open.window.clone_strong())) else { return Ok(()) };
-        if let Some(window) = open {
-            bring_forward(&window);
-            return Ok(());
-        }
-        let window = self.make_window()?;
-        let is_visible = |(at, size): &(PhysicalPosition, PhysicalSize)| desktop::is_on_a_screen(at.x + size.width as i32 / 2, at.y + 16);
-        match self.last_place.get().filter(is_visible) {
-            Some((position, size)) => {
-                window.window().set_size(size);
-                window.window().set_position(position);
-            }
-            None => {
-                window.window().set_size(SIZE);
-                if let Some((x, y)) = desktop::centre(SIZE.width, SIZE.height) {
-                    window.window().set_position(PhysicalPosition::new(x, y));
-                }
-            }
-        }
-        window.window().set_maximized(self.was_maximized.get());
-        window.show()?;
-        paint_title_bar(&window);
-        listen_to_windows(&window, &self.link());
-        bring_forward(&window);
-        Ok(())
+    pub fn warning(&self) -> bool {
+        self.app.try_borrow().is_ok_and(|app| app.core.thermal.warning())
     }
 
     /// The window with everything in it, but not on the screen yet.
-    pub fn make_window(self: &Rc<Self>) -> Result<MainWindow, PlatformError> {
-        let window = MainWindow::new()?;
+    pub fn make_window(self: &Rc<Self>) -> Result<MainWindow, String> {
+        let window = MainWindow::default();
         let plan = Rc::default();
         connect(&window, &self.link(), &plan);
-        window.invoke_relight();
         window.set_window_icon(icons::app(64));
         show_presets(&window);
-        let theirs = window.clone_strong();
+        let theirs = window.clone();
         self.act(move |app| {
             app.opened(theirs, plan);
             app.show_looks();
@@ -272,7 +244,7 @@ impl Ui {
         Ok(window)
     }
 
-    /// Frees the window and everything in it. Not while the window itself is calling, so a moment later.
+    /// Ask the event loop to release the native window after any current callbacks have returned.
     fn close_soon(&self, app: &mut App) {
         // What the user set last isn't lost.
         app.devices(DevicesPage::let_go);
@@ -280,18 +252,11 @@ impl Ui {
             crate::thermal_actions::cancel(app);
         }
         let Some(open) = app.open.take() else { return };
-        let window = open.window.window();
-        self.was_maximized.set(window.is_maximized());
-        // A maximised or minimised window is not where it belongs.
-        if !window.is_maximized() && !window.is_minimized() {
-            self.last_place.set(Some((window.position(), window.size())));
+        if open.window.hwnd() != 0 {
+            runner::post(Event::Hide);
         }
-        Timer::single_shot(Duration::ZERO, move || {
-            let _ = open.window.hide();
-            drop(open);
-            // Give Slint a moment to let go of what it kept for the window.
-            Timer::single_shot(Duration::from_millis(500), desktop::give_back_memory);
-        });
+        open.window.set_visible(false);
+        self.frames.stop();
     }
 
     pub fn close_window(self: &Rc<Self>) {
@@ -314,18 +279,10 @@ impl Ui {
 
     // The tray icon
 
-    pub fn add_tray_icon(self: &Rc<Self>) -> Result<(), PlatformError> {
+    pub fn add_tray_icon(self: &Rc<Self>) -> Result<(), String> {
         let icon = Tray::new()?;
         let link = self.link();
-        icon.on_open({
-            let link = link.clone();
-            move || {
-                if let Some(ui) = link.0.upgrade() {
-                    // Without a window there is nobody to tell. The icon stays, and the next click tries again.
-                    let _ = ui.open_window();
-                }
-            }
-        });
+        icon.on_open(|| runner::post(Event::Show));
         icon.on_choose_profile({
             let link = link.clone();
             move |id| link.act(move |app| app.choose_profile_now(&id))
@@ -370,7 +327,7 @@ impl Ui {
         if tray.shown.as_ref().is_none_or(|(before, dark)| before.is_alert != view.is_alert || *dark != on_dark) {
             tray.icon.set_picture(icons::tray(on_dark, view.is_alert, desktop::tray_icon_size()));
         }
-        tray.icon.set_tip(view.tip.as_str().into());
+        tray.icon.set_tip(view.tip.clone());
         let choices = tray.profiles.choices(view.profiles.iter().cloned(), &view.active);
         tray.icon.set_profiles(choices.items);
         tray.icon.set_current(choices.current);
@@ -401,14 +358,7 @@ impl Ui {
 }
 
 fn quit() {
-    // The service carries on. Only fails when the app is ending anyway.
-    let _ = slint::quit_event_loop();
-}
-
-fn bring_forward(window: &MainWindow) {
-    use slint::winit_030::WinitWindowAccessor;
-    window.window().set_minimized(false);
-    window.window().with_winit_window(|window| window.focus_window());
+    runner::post(Event::Quit);
 }
 
 /// Whether somebody sees the window. `None` for one that exists only in memory.
@@ -417,76 +367,38 @@ fn is_watched(app: &App) -> Option<bool> {
 }
 
 pub(crate) fn foreground(app: &App) -> Option<bool> {
-    use slint::winit_030::WinitWindowAccessor;
-    let window = app.open.as_ref()?.window.window();
-    Some(window.with_winit_window(|window| window.has_focus())? && !window.is_minimized())
+    let window = &app.open.as_ref()?.window;
+    (window.hwnd() != 0).then(|| window.is_active() && !window.is_minimized())
 }
 
-/// On Windows 11 the title bar takes the colours of the window, so that both are one piece. Windows 10 ignores this.
-fn paint_title_bar(window: &MainWindow) {
-    use slint::winit_030::{
-        WinitWindowAccessor,
-        winit::platform::windows::{Color, WindowExtWindows},
-    };
+pub fn paint_title_bar(window: &MainWindow) {
     let theme = window.global::<Theme>();
-    // In high contrast Windows knows best.
-    let own = |color: slint::Color| (!theme.get_contrast()).then(|| Color::from_rgb(color.red(), color.green(), color.blue()));
-    let (back, ink) = (own(theme.get_back()), own(theme.get_ink()));
-    window.window().with_winit_window(|window| {
-        window.set_title_background_color(back);
-        window.set_title_text_color(ink.unwrap_or(Color::SYSTEM_DEFAULT));
-    });
+    let own = |color: nocue_window::Color| (!theme.get_contrast()).then(|| (color.red(), color.green(), color.blue()));
+    if window.hwnd() != 0 {
+        desktop::paint_title_bar(WindowId(window.hwnd()), own(theme.get_back()), own(theme.get_ink()));
+    }
 }
 
 fn owner(app: &App) -> Option<WindowId> {
-    use slint::winit_030::{
-        WinitWindowAccessor,
-        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
-    };
-    app.open.as_ref()?.window.window().with_winit_window(|window| match window.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(WindowId(handle.hwnd.get())),
-        _ => None,
-    })?
-}
-
-/// What Slint doesn't pass on: files from Explorer, and a window that is shown again after it was minimised, or comes to the front.
-fn listen_to_windows(window: &MainWindow, link: &Link) {
-    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-    let link = link.clone();
-    let dropped: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
-    window.window().on_winit_window_event(move |_, event| {
-        match event {
-            WindowEvent::HoveredFile(_) => link.act(|app| app.hold_file(true)),
-            WindowEvent::HoveredFileCancelled => link.act(|app| app.hold_file(false)),
-            // Several files arrive one by one. They are collected and added together.
-            WindowEvent::DroppedFile(file) => {
-                dropped.borrow_mut().push(file.clone());
-                if dropped.borrow().len() == 1 {
-                    let (link, dropped) = (link.clone(), dropped.clone());
-                    Timer::single_shot(Duration::ZERO, move || {
-                        let files = dropped.take();
-                        link.act(move |app| app.drop_files(files));
-                    });
-                }
-            }
-            WindowEvent::Resized(_) | WindowEvent::Focused(_) => {
-                // Not from inside the event: the window doesn't know its new state yet.
-                let link = link.clone();
-                Timer::single_shot(Duration::ZERO, move || link.act(|_| {}));
-            }
-            _ => {}
-        }
-        EventResult::Propagate
-    });
+    let handle = app.open.as_ref()?.window.hwnd();
+    (handle != 0).then_some(WindowId(handle))
 }
 
 /// Hands everything the user does in the window to the app.
 fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     let weak = window.as_weak();
+    // The pool of light only changes on resize, page or theme changes. Telemetry and preview
+    // frames use the existing artwork, even when the controller has rebuilt all of the rows.
+    let last_light = Cell::new(None);
     window.on_light_moved(move |width, height, x, y, back, lit| {
         if let Some(window) = weak.upgrade() {
-            let scale = window.window().scale_factor();
+            let scale = window.scale_factor();
+            let key = Some((width, height, x, y, scale, back, lit));
+            if key == last_light.get() {
+                return;
+            }
             window.set_backdrop(backdrop::draw(&Light { size: (width, height), middle: (x, y), scale, back, lit }));
+            last_light.set(key);
         }
     });
     /// `on_something(a, b) => page.method;` calls the method of that page with what it works on and the arguments.
@@ -503,21 +415,16 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         })*};
     }
 
-    window.window().on_close_requested({
-        let link = link.clone();
-        move || {
-            if let Some(ui) = link.0.upgrade() {
-                ui.close_window();
-            }
-            CloseRequestResponse::HideWindow
-        }
-    });
+    on_app!(window,
+        on_drop_files(files) => |app| app.drop_files(files);
+        on_hold_file(over) => |app| app.hold_file(over);
+    );
     window.global::<Numbers>().on_read(|text, number| {
         let typed = if number.is_clock { units::parse_clock(&text) } else { units::parse(&text) };
         // A time may be any minute. Only the arrows go in larger steps.
         units::nearest(typed, number.value, number.least, number.most, if number.is_clock { 1 } else { number.step })
     });
-    window.global::<Numbers>().on_clock(|minutes| units::clock(minutes).into());
+    window.global::<Numbers>().on_clock(units::clock);
 
     let shell = window.global::<ShellData>();
     on_app!(shell,
@@ -528,7 +435,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     let question = window.global::<QuestionData>();
     on_app!(question,
         on_tick_restore_keys(on) => |app| edit_question(app, |body| if let Body::Review { keys: Some(include), .. } = body { *include = on });
-        on_entry_edited(text) => |app| edit_question(app, |body| if let Body::Name { value, .. } = body { *value = text.into() });
+        on_entry_edited(text) => |app| edit_question(app, |body| if let Body::Name { value, .. } = body { *value = text });
         on_tick_profile(i, on) => |app| edit_question(app, |body| if let Body::Import(plan) = body && let Some(tick) = place(i).and_then(|i| plan.profiles.get_mut(i)) { tick.on = on });
         on_tick_picture(i, on) => |app| edit_question(app, |body| if let Body::Import(plan) = body && let Some(tick) = place(i).and_then(|i| plan.pictures.get_mut(i)) { tick.on = on });
         on_accepted() => |app| app.accept_question();
@@ -673,7 +580,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_assign(action) => |app| crate::keys::assign(app, &action);
     );
     wire!(devices, devices:
-        on_select_key(key) => |page, _cx| page.keys.select(key.into());
+        on_select_key(key) => |page, _cx| page.keys.select(key);
         on_edit_groups() => |page, cx| page.edit_groups(cx);
         on_pairing_guide() => |page, cx| page.pairing_guide(cx);
         on_pairing_copy() => |page, cx| page.pairing.copy(cx);
@@ -691,8 +598,8 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_permit(on) => |page, cx| page.permit(cx, on);
         on_forget() => |page, cx| page.forget(cx);
         on_turn(option, on) => |page, cx| page.set(cx, &option, OptionValue::Switch(on));
-        on_choose(option, id) => |page, cx| page.set(cx, &option, OptionValue::Choice(id.into()));
-        on_edit_label(option, value) => |page, cx| page.edit_label(cx, &option, value.into());
+        on_choose(option, id) => |page, cx| page.set(cx, &option, OptionValue::Choice(id));
+        on_edit_label(option, value) => |page, cx| page.edit_label(cx, &option, value);
         on_set_number(option, value, is_held) => |page, cx| page.change(cx, &option, OptionValue::Number(value), is_held);
         on_let_go() => |page, cx| page.let_go(cx);
         on_choose_color(option) => |page, _cx| page.choose_color(&option);
@@ -702,7 +609,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     let groups = window.global::<nocue_window::FanGroupsData>();
     wire!(groups, devices:
         on_build_profile() => |_page, cx| crate::pages::cooling::split::create(cx);
-        on_select(id) => |page, _cx| page.groups.selected = id.into();
+        on_select(id) => |page, _cx| page.groups.selected = id;
         on_create() => |page, cx| page.groups.name(cx, true);
         on_rename() => |page, cx| page.groups.name(cx, false);
         on_remove() => |page, cx| page.groups.remove(cx);
@@ -729,7 +636,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_add_option(id) => |page, cx| page.edit_option(cx, &id, None);
         on_option_switch(id, on) => |page, cx| page.edit_option(cx, &id, Some(OptionValue::Switch(on)));
         on_option_number(id, value) => |page, cx| page.edit_option(cx, &id, Some(OptionValue::Number(value)));
-        on_option_choice(id, value) => |page, cx| page.edit_option(cx, &id, Some(OptionValue::Choice(value.into())));
+        on_option_choice(id, value) => |page, cx| page.edit_option(cx, &id, Some(OptionValue::Choice(value)));
         on_remove_option(id) => |page, cx| page.remove_option(cx, &id);
         on_add_time() => |page, cx| page.add_time(cx);
         on_add_program() => |page, cx| page.add_program(cx);
@@ -780,6 +687,8 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_test_warning() => |page, cx| page.test_warning(cx);
         on_import() => |page, cx| page.import(cx);
         on_copy_diagnostics() => |page, cx| page.copy_diagnostics(cx);
+        on_copy_observations() => |page, cx| page.copy_observations(cx);
+        on_open_community() => |page, cx| page.open_companion(cx, crate::parts::Companion::Community);
         on_read_licence() => |page, cx| page.read_licence(cx);
     );
 }

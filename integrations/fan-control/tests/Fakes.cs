@@ -20,6 +20,22 @@ public interface IPluginSensor
     void Update();
 }
 
+public interface IPluginLogger
+{
+    void Log(string message);
+}
+
+internal sealed class Logger : IPluginLogger
+{
+    public List<string> Messages { get; } = [];
+    public bool Fail;
+    public void Log(string message)
+    {
+        if (Fail) throw new IOException();
+        Messages.Add(message);
+    }
+}
+
 public interface IPluginSensorsContainer
 {
     List<IPluginSensor> TempSensors { get; }

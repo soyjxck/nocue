@@ -33,7 +33,7 @@ impl Mail {
         Self(Arc::new(Post { steps: Mutex::default(), wake: Box::new(wake), has_threads: true }))
     }
 
-    #[cfg(any(test, debug_assertions, feature = "demo"))]
+    #[cfg(any(test, feature = "demo"))]
     pub fn without_threads() -> Self {
         Self(Arc::new(Post { steps: Mutex::default(), wake: Box::new(|| {}), has_threads: false }))
     }

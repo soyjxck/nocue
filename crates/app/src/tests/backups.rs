@@ -5,7 +5,6 @@ use nocue_core::ipc::{RESTORE_CONFLICT, Request};
 use nocue_hands::Job;
 use nocue_user::{BACKUP_NOTICE, User};
 use nocue_window::{QuestionData, SettingsData};
-use slint::Model;
 
 fn desktop(folder: &Folder, path: Option<PathBuf>) -> (Scene, Arc<User>) {
     let desk = DemoDesk { files: path.into_iter().collect(), ..Default::default() };

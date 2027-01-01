@@ -218,6 +218,8 @@ impl Backend for Demo {
         });
         state.sensors.push(SensorInfo::new(ids::COOLANT, "Demo coolant", SensorKind::Temperature));
         state.values.insert(ids::COOLANT.into(), 34.5);
+        // The service also indexes each temperature by its controller.
+        state.values.insert("simulated/coolant".into(), 34.5);
         state.devices.push(DeviceState {
             kind: DeviceKind::Accessory,
             id: "receiver:simulated".into(),

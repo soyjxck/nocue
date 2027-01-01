@@ -236,13 +236,13 @@ pub fn copy_report(app: &mut App) {
     );
 }
 
-pub fn show(core: &Core, data: &DevicesData<'_>, id: Option<&str>) {
+pub fn show(core: &Core, data: &DevicesData, id: Option<&str>) {
     let view = panel(core, id);
     let paused = core.firmware.paused.is_some();
     let problem = core.session.state().filter(|_| core.firmware.fresh).and_then(|s| s.firmware.problem.as_deref());
     let reason = unavailable(core, paused);
-    data.set_firmware_title(view.title.into());
-    data.set_firmware_note(view.note.into());
+    data.set_firmware_title(view.title);
+    data.set_firmware_note(view.note);
     data.set_firmware_status(problem.or(reason.filter(|_| view.action)).unwrap_or_default().into());
     data.set_firmware_paused(paused);
     data.set_firmware_action(view.action);

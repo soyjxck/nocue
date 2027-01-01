@@ -8,7 +8,6 @@ use nocue_core::{
     screen::WallClock,
 };
 use nocue_window::{MainWindow, Page, ScreenData, StageData, System};
-use slint::ComponentHandle;
 
 use crate::{
     desktop::{Contrast, Looks},
@@ -20,7 +19,7 @@ use crate::{
     },
     mail::Mail,
     pages::{
-        colors::to_slint,
+        colors::to_color,
         cooling::{Calibration, CoolingPage, Plan},
         devices::DevicesPage,
         home::HomePage,
@@ -197,7 +196,7 @@ impl App {
     page!(settings, SettingsPage);
     page!(scenes, ScenesPage);
 
-    #[cfg(any(test, debug_assertions, feature = "demo"))]
+    #[cfg(any(test, feature = "demo"))]
     pub fn on_event(&mut self, event: ServiceEvent) {
         self.on_event_at(event, self.core.now());
     }
@@ -495,7 +494,7 @@ impl App {
             .min()
     }
 
-    /// Puts everything on the visible page up to date. Slint compares, and draws again only what changed.
+    /// Update the visible page before GPUI draws its next frame.
     pub fn show(&mut self) {
         let Some(open) = &mut self.open else { return };
         let Open { window, shell, preview, stills, home, cooling, lighting, screen, devices, readings, settings, scenes, whose } = open;
@@ -555,12 +554,12 @@ fn dress(window: &MainWindow, looks: &Looks) {
     system.set_dark(looks.dark);
     system.set_contrast(looks.contrast.is_some());
     if let Some(Contrast { window, window_text, button, button_text, highlight, highlight_text, gray_text }) = looks.contrast {
-        system.set_window(to_slint(window));
-        system.set_window_text(to_slint(window_text));
-        system.set_button(to_slint(button));
-        system.set_button_text(to_slint(button_text));
-        system.set_highlight(to_slint(highlight));
-        system.set_highlight_text(to_slint(highlight_text));
-        system.set_gray_text(to_slint(gray_text));
+        system.set_window(to_color(window));
+        system.set_window_text(to_color(window_text));
+        system.set_button(to_color(button));
+        system.set_button_text(to_color(button_text));
+        system.set_highlight(to_color(highlight));
+        system.set_highlight_text(to_color(highlight_text));
+        system.set_gray_text(to_color(gray_text));
     }
 }

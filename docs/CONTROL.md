@@ -1,6 +1,10 @@
 # Command line and MCP
 
-The 0.4.0 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.4.0 uses pipe protocol 4. Update the app, CLI, service and Fan Control plugin together. See the [extended control reference](../crates/ctl/README.md) for examples.
+The 0.5.0 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.5.0 uses pipe protocol 4. Update the app, CLI, service and Fan Control plugin together. See the [extended control reference](../crates/ctl/README.md) for examples.
+
+## Share or replay one device
+
+Copy `nocuectl --json community` output into the [offline reviewer](../integrations/community/index.html). The selection list stays local. Export just one device after reviewing its readings and marking outcomes. Use `nocuectl replay FILE channels` to read a report without a service. These commands are separate from MCP. See [format, privacy and simulation](../integrations/community/README.md).
 
 ## Try a read
 

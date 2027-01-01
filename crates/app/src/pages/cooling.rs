@@ -17,11 +17,11 @@ use nocue_core::{
     sensor::{SensorKind, ids},
     state::{ChannelState, SystemState},
 };
+use nocue_window::ModelRc;
 use nocue_window::{
     AxisTick, Bubble, Choice, CoolingData, CurveData, CurvePoint as Dot, Density, MainWindow, Number, OtherCurve, SpeedGroup, SpeedRow,
     Spot as PlotSpot, TurningPart,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
     app::{App, Core, Cx},
@@ -48,7 +48,7 @@ use crate::{
 
 const COLDEST: f64 = 20.0;
 
-/// How large the pictures of the parts are, in the smallest window and in any other. As in `cooling.slint`.
+/// How large the pictures of the parts are, in the smallest window and in any other.
 const PORTRAIT: (f32, f32) = (44.0, 66.0);
 /// More curves of other parts than this are a tangle.
 const MOST_OTHERS: usize = 3;
@@ -95,9 +95,8 @@ pub fn ticks(width: f32, from: f32, to: f32) -> ModelRc<AxisTick> {
         return ModelRc::default();
     }
     let ticks = curve::ticks(from.into(), to.into(), width).into_iter();
-    let ticks =
-        ticks.map(|tick| AxisTick { at: (tick as f32 - from) / (to - from), label: format!("{}°", units::number(tick, 0)).into() });
-    ModelRc::new(ticks.collect::<VecModel<_>>())
+    let ticks = ticks.map(|tick| AxisTick { at: (tick as f32 - from) / (to - from), label: format!("{}°", units::number(tick, 0)) });
+    ticks.collect()
 }
 
 /// What the labels in the plot have to know about each other. The window asks for their places while it draws.
@@ -340,8 +339,8 @@ impl CoolingPage {
         });
     }
 
-    pub fn choose_sensor(&mut self, cx: &mut Cx<'_>, id: SharedString) {
-        self.change_rule(cx, Pace::Click, move |rule| rule.sensor_id = id.into());
+    pub fn choose_sensor(&mut self, cx: &mut Cx<'_>, id: String) {
+        self.change_rule(cx, Pace::Click, move |rule| rule.sensor_id = id);
     }
 
     pub fn set_fixed(&mut self, cx: &mut Cx<'_>, value: i32) {
@@ -543,14 +542,14 @@ impl CoolingPage {
             self.show_parts(core, stills, window, &profile, hardware, &part);
         }
         let followers = part.followers(&profile, hardware);
-        data.set_title(part.title(hardware, names, &followers).into());
-        data.set_source(part.source(&profile, hardware, names).into());
-        data.set_decides(speeds::decides(session, rule, &part, &followers).into());
-        data.set_part_name(part.name(names).into());
-        data.set_runs_at(runs_at(&part, followers.len(), names).into());
+        data.set_title(part.title(hardware, names, &followers));
+        data.set_source(part.source(&profile, hardware, names));
+        data.set_decides(speeds::decides(session, rule, &part, &followers));
+        data.set_part_name(part.name(names));
+        data.set_runs_at(runs_at(&part, followers.len(), names));
         data.set_can_follow(part.has_own(&profile));
-        data.set_follow_label(part.follow_label(&profile, hardware, names).into());
-        data.set_absent(speeds::absent(&profile, hardware, names).into());
+        data.set_follow_label(part.follow_label(&profile, hardware, names));
+        data.set_absent(speeds::absent(&profile, hardware, names));
 
         let is_curve = rule.kind == RuleKind::Curve;
         let mut kinds = vec![choice(CURVE, "Follow a temperature", ""), choice(FIXED, "Fixed %", "")];
@@ -574,7 +573,7 @@ impl CoolingPage {
             data.set_fixed_note("Each fan adjusts within 20–100%. Missing speed readings and overheating force full speed. Onboard controllers use a coolant curve instead.".into());
         } else {
             data.set_fixed(number(rule.fixed_percent.into(), part.least().into(), 100, "%"));
-            data.set_fixed_note(part.fixed_note(followers.len(), rule.fixed_percent).into());
+            data.set_fixed_note(part.fixed_note(followers.len(), rule.fixed_percent));
         }
 
         let shown = |celsius| units::from_celsius(celsius, fahrenheit);
@@ -595,7 +594,7 @@ impl CoolingPage {
             }
         }
         data.set_fan_responses(self.responses.show(responses));
-        data.set_calibration_note(note.into());
+        data.set_calibration_note(note);
         data.set_calibrating_fan(session.state().and_then(|s| s.calibrating_fan.as_deref()).unwrap_or_default().into());
         self.show_curve(core, window, config, &profile, &part, rule);
     }
@@ -633,7 +632,7 @@ impl CoolingPage {
 
         let size = if window.global::<Density>().get_compact() { PORTRAIT.0 } else { PORTRAIT.1 };
         let all: Vec<&ChannelState> = groups.iter().flat_map(|(.., channels)| channels.iter().copied()).collect();
-        let mut pictures = self.portraits.draw(core, stills, hardware, &all, size, window.window().scale_factor()).into_iter();
+        let mut pictures = self.portraits.draw(core, stills, hardware, &all, size, window.scale_factor()).into_iter();
         self.turning.resize_with(groups.len(), Rows::default);
         let chosen = match part {
             Part::Of(_) => speeds::FANS.into(),
@@ -649,13 +648,13 @@ impl CoolingPage {
                 let now = |c: &ChannelState| state?.channels.iter().find(|now| now.device_id == c.device_id && now.key == c.key);
                 let parts = channels.iter().map(|c| TurningPart {
                     picture: pictures.next().unwrap_or_default(),
-                    speed: now(c).and_then(|c| c.rpm).map(|rpm| units::number(rpm.into(), 0)).unwrap_or_default().into(),
+                    speed: now(c).and_then(|c| c.rpm).map(|rpm| units::number(rpm.into(), 0)).unwrap_or_default(),
                     is_pump: c.kind == ChannelKind::Pump,
                     is_stuck: now(c).is_some_and(hardware::is_stuck),
                 });
                 let count = channels.len();
                 let spoken = if count > 1 { format!("{name}, {}", names::count(count, "fan")) } else { name.clone() };
-                SpeedGroup { id: id.into(), name: name.into(), spoken: spoken.into(), parts: rows.show(parts) }
+                SpeedGroup { id, name, spoken, parts: rows.show(parts) }
             })
             .collect();
         data.set_groups(self.groups.show(rows));
@@ -693,7 +692,7 @@ impl CoolingPage {
             let sheet = Sheet { points: &points, range, fahrenheit: false, read_only: true };
             let name = if other == Part::Pumps { "Pump".into() } else { other.name(names) };
             let name = if its.kind == RuleKind::Fixed { format!("{name} {}%", its.fixed_percent) } else { name };
-            Some(OtherCurve { line: draw(&sheet).0.into(), name: name.into(), y: sheet.part(*points.first()?).1 })
+            Some(OtherCurve { line: draw(&sheet).0, name, y: sheet.part(*points.first()?).1 })
         };
         others.filter_map(curve).take(MOST_OTHERS).collect()
     }
@@ -716,22 +715,22 @@ impl CoolingPage {
         let sheet = Sheet { points: &rule.points, range, fahrenheit, read_only: profile.built_in };
         let count = rule.points.len();
         let describe = |p: &CurvePoint| format!("{}  ·  {}%", units::temperature(p.temperature, fahrenheit, 0), p.percent);
-        let bubble = |at: (f32, f32), text: String, strong| Bubble { shown: true, x: at.0, y: at.1, text: text.into(), strong };
+        let bubble = |at: (f32, f32), text: String, strong| Bubble { shown: true, x: at.0, y: at.1, text, strong };
 
         data.set_points(self.points.show(rule.points.iter().enumerate().map(|(i, p)| {
             let (x, y) = sheet.part(*p);
             let spoken = format!("Point {} of {count}: {}, {} percent", i + 1, units::temperature(p.temperature, fahrenheit, 0), p.percent);
-            Dot { x, y, spoken: spoken.into() }
+            Dot { x, y, spoken }
         })));
         data.set_others(self.others.show(self.other_curves(core, profile, part, rule, range)));
         let (line, area) = draw(&sheet);
-        data.set_line(line.into());
-        data.set_area(area.into());
+        data.set_line(line);
+        data.set_area(area);
         data.set_read_only(profile.built_in);
         data.set_selected(index(self.editor.selected()));
         data.set_hot(index(self.editor.hot()));
         data.set_least(f32::from(least) / 100.0);
-        data.set_least_text(format!("The pump never runs below {MIN_PUMP_PERCENT}%").into());
+        data.set_least_text(format!("The pump never runs below {MIN_PUMP_PERCENT}%"));
 
         // Only drawn when the curve follows the coolant itself: the limit means nothing on another sensor's axis.
         let limit = (hardware::is_coolant(&rule.sensor_id) && config.critical_coolant < range.to)
@@ -764,12 +763,12 @@ impl CoolingPage {
         });
         let spoken_for = chosen.or(ghost.as_ref());
         data.set_chosen_degrees(
-            spoken_for.map(|p| format!("{}°", units::number(units::from_celsius(p.temperature, fahrenheit), 0))).unwrap_or_default().into(),
+            spoken_for.map(|p| format!("{}°", units::number(units::from_celsius(p.temperature, fahrenheit), 0))).unwrap_or_default(),
         );
-        data.set_chosen_percent(spoken_for.map(|p| units::percent(p.percent)).unwrap_or_default().into());
+        data.set_chosen_percent(spoken_for.map(|p| units::percent(p.percent)).unwrap_or_default());
         data.set_has_ghost(chosen.is_none() && ghost.is_some());
         let (x, y) = ghost.map(|p| sheet.part(p)).unwrap_or_default();
-        data.set_ghost(Dot { x, y, spoken: SharedString::new() });
+        data.set_ghost(Dot { x, y, spoken: String::new() });
 
         let plan = Plan { points: rule.points.iter().map(|p| sheet.part(*p)).collect(), now: now_at, chosen: chosen_at, limit };
         self.plan.replace(plan);
@@ -781,20 +780,17 @@ impl CoolingPage {
         let selected = self.editor.selected().and_then(|i| Some((i, rule.points.get(i)?)));
         data.set_has_point(selected.is_some());
         let is_full = count >= MAX_POINTS;
-        data.set_hint(
-            if is_full {
-                format!("Drag a point to move it. {MAX_POINTS} points are the most a curve can have.")
-            } else {
-                "Click to add a point. Drag to move it.".into()
-            }
-            .into(),
-        );
+        data.set_hint(if is_full {
+            format!("Drag a point to move it. {MAX_POINTS} points are the most a curve can have.")
+        } else {
+            "Click to add a point. Drag to move it.".into()
+        });
         data.set_can_remove(selected.is_some() && count > curve::FEWEST_POINTS);
         if let Some((i, point)) = selected {
             let shown = |celsius| units::from_celsius(celsius, fahrenheit);
             let before = i.checked_sub(1).and_then(|i| rule.points.get(i)).map_or(range.from, |p| p.temperature + curve::GAP);
             let after = rule.points.get(i + 1).map_or(range.to, |p| p.temperature - curve::GAP);
-            data.set_point_title(format!("Point {} of {count}", i + 1).into());
+            data.set_point_title(format!("Point {} of {count}", i + 1));
             let (coldest, hottest) = (shown(before).ceil() as i32, shown(after).floor() as i32);
             data.set_point_degrees(number(shown(point.temperature).round() as i32, coldest, hottest, units::symbol(fahrenheit)));
             data.set_point_percent(number(point.percent.into(), least.into(), 100, "%"));
@@ -824,10 +820,10 @@ fn rows(
 ) -> Vec<SpeedRow> {
     let count = |part: Part| part.followers(profile, hardware).len();
     let common = |part: Part, name: &str, number: usize, all: usize| SpeedRow {
-        id: part.id().into(),
+        id: part.id(),
         name: name.into(),
-        speed: if number == all { number.to_string() } else { format!("{number} of {all}") }.into(),
-        spoken: format!("{name}: {number} of {all} follow this").into(),
+        speed: if number == all { number.to_string() } else { format!("{number} of {all}") },
+        spoken: format!("{name}: {number} of {all} follow this"),
         can_choose: true,
         ..Default::default()
     };
@@ -843,10 +839,10 @@ fn rows(
         let has_own = part.has_own(profile);
         let count = names::count(fans_of(group, hardware).len(), "fan");
         rows.push(SpeedRow {
-            id: part.id().into(),
-            spoken: format!("{}, {count}{}", group.name, if has_own { ", with a speed of their own" } else { "" }).into(),
+            id: part.id(),
+            spoken: format!("{}, {count}{}", group.name, if has_own { ", with a speed of their own" } else { "" }),
             name: group.name.as_str().into(),
-            speed: count.into(),
+            speed: count,
             has_own,
             can_choose: true,
             ..Default::default()
@@ -860,15 +856,14 @@ fn rows(
         let coolant = coolant.map(|c| units::temperature(*c, fahrenheit, 1)).unwrap_or_default();
         let fans = controller.channels.iter().filter(|c| c.kind == ChannelKind::Fan).count();
         rows.push(SpeedRow {
-            id: part.id().into(),
+            id: part.id(),
             spoken: [name.as_str(), if has_own { "its fans have a speed of their own" } else { "" }, &coolant]
                 .into_iter()
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
-                .join(", ")
-                .into(),
-            name: name.into(),
-            speed: coolant.into(),
+                .join(", "),
+            name,
+            speed: coolant,
             is_head: true,
             has_own,
             can_choose: fans > 1,
@@ -894,11 +889,11 @@ fn rows(
             let percent = now.and_then(|c| c.duty.or(c.target)).map(units::percent).unwrap_or_default();
             let own = if has_own { ", has a speed of its own" } else { "" };
             rows.push(SpeedRow {
-                id: id.into(),
-                spoken: format!("{name}: {speed}, {percent}{own}").into(),
-                name: name.into(),
-                speed: speed.into(),
-                percent: percent.into(),
+                id,
+                spoken: format!("{name}: {speed}, {percent}{own}"),
+                name,
+                speed,
+                percent,
                 has_own,
                 is_stuck,
                 can_choose: true,
@@ -909,7 +904,7 @@ fn rows(
     rows
 }
 
-pub fn number(value: i32, least: i32, most: i32, unit: impl Into<SharedString>) -> Number {
+pub fn number(value: i32, least: i32, most: i32, unit: impl Into<String>) -> Number {
     Number { value, least, most, unit: unit.into(), step: 1, is_clock: false }
 }
 

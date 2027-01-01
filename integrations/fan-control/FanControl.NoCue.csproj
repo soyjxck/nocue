@@ -8,7 +8,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="src/*.cs" />
+    <Compile Include="src/Airflow.cs;src/Feed.cs;src/NoCuePlugin.cs;src/ServicePipe.cs;src/Temperatures.cs;src/Wire.cs" />
     <Reference Include="FanControl.Plugins">
       <HintPath>$(FanControlApi)</HintPath>
       <Private>false</Private>

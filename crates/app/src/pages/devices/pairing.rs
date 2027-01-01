@@ -310,7 +310,7 @@ impl Guide {
         }));
     }
 
-    pub fn show(&mut self, data: &DevicesData<'_>, core: &Core) {
+    pub fn show(&mut self, data: &DevicesData, core: &Core) {
         self.poll(core);
         let blocked = crate::firmware::pairing_blocked(core);
         let ready = crate::firmware::bluetooth_ready(core);
@@ -321,7 +321,7 @@ impl Guide {
         data.set_watch_visible(visible);
         data.set_watch_ready(ready && visible);
         data.set_watch_active(self.watch.is_some());
-        data.set_watch_status(self.watch_status(core, ready).into());
+        data.set_watch_status(self.watch_status(core, ready));
         data.set_bt_visible(self.device().is_some() && !blocked);
         data.set_bt_ready(ready && !self.scanning);
         data.set_bt_status(
@@ -351,7 +351,7 @@ impl Guide {
         data.set_pairing_third(self.choices(2));
         let (title, steps, report) = self.instructions(blocked);
         data.set_pairing_heading(title.into());
-        data.set_pairing_steps(steps.into());
+        data.set_pairing_steps(steps);
         data.set_pairing_can_copy(report.is_some());
     }
 

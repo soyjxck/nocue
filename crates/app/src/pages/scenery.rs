@@ -9,8 +9,8 @@ use nocue_core::{
     device::{ChannelKind, LedShape, LedZone, Place as Key},
     state::{ChannelState, DeviceState, SystemState},
 };
+use nocue_window::Image;
 use nocue_window::{StageBody, StageData, StageGroup, StageHoses, StagePart};
-use slint::Image;
 
 use crate::{
     app::Core,
@@ -253,12 +253,12 @@ impl Scenery {
     }
 
     /// Both lists are in the order in which the items were given.
-    pub fn show(&self, data: &StageData<'_>, groups: Vec<GroupWords>, parts: Vec<PartWords>) {
+    pub fn show(&self, data: &StageData, groups: Vec<GroupWords>, parts: Vec<PartWords>) {
         data.set_groups(self.groups.show(self.layout.groups.iter().zip(groups).map(|(group, words)| StageGroup {
-            key: words.key.into(),
-            name: words.name.into(),
-            detail: words.detail.into(),
-            spoken: words.spoken.into(),
+            key: words.key,
+            name: words.name,
+            detail: words.detail,
+            spoken: words.spoken,
             x: group.place.x,
             y: group.place.y,
             width: group.place.width,
@@ -277,16 +277,16 @@ impl Scenery {
         let places: Vec<Place> = self.stage.as_ref().map_or_else(|| self.layout.parts.clone(), |stage| stage.places().collect());
         let kinds = self.shapes.iter().flat_map(|s| &s.items).map(|item| item.kind);
         data.set_parts(self.parts.show(places.into_iter().zip(kinds).zip(parts).map(|((place, kind), words)| StagePart {
-            key: words.key.into(),
-            name: words.name.into(),
-            spoken: words.spoken.into(),
+            key: words.key,
+            name: words.name,
+            spoken: words.spoken,
             x: place.x,
             y: place.y,
             width: place.width,
             height: place.height,
             is_round: matches!(kind, Kind::Pump | Kind::Dot),
             is_pump: kind == Kind::Pump,
-            value: words.value.into(),
+            value: words.value,
             is_stuck: words.is_stuck,
             has_own_effect: words.has_own_effect,
         })));
@@ -303,7 +303,7 @@ impl Scenery {
     }
 
     /// `leds` are the colours of each part, in the order in which they were given, and `faces` are what the screens on the pumps show.
-    pub fn draw(&mut self, data: &StageData<'_>, leds: &[Vec<Rgb>], faces: &[(usize, Face<'_>)]) {
+    pub fn draw(&mut self, data: &StageData, leds: &[Vec<Rgb>], faces: &[(usize, Face<'_>)]) {
         let leds: Vec<&[Rgb]> = leds.iter().map(Vec::as_slice).collect();
         let pictures = self.stage.as_mut().map(|stage| {
             let pictures = stage.draw(&leds, faces);

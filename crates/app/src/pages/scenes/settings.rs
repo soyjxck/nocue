@@ -7,7 +7,6 @@ use nocue_core::{
     scene::{Scene, scene_option},
 };
 use nocue_window::{Choice, MainWindow, Number, OptionLook, OptionRow, SceneData};
-use slint::ComponentHandle;
 
 use super::{Cx, Pace, Rows, ScenesPage, Session, choice};
 
@@ -78,13 +77,13 @@ impl SceneSettings {
                 let key = format!("{device}/{id}");
                 let mut row = OptionRow {
                     id: key.as_str().into(),
-                    group: names.device(device).into(),
+                    group: names.device(device),
                     name: id.as_str().into(),
                     note: "Unavailable".into(),
                     ..Default::default()
                 };
                 if let Some(option) = current(session, device, id).filter(|opt| opt.kind.fits(value)) {
-                    row.name = title(option).into();
+                    row.name = title(option);
                     row.note = Default::default();
                     match (&option.kind, value) {
                         (OptionKind::Switch, OptionValue::Switch(on)) => (row.look, row.on) = (OptionLook::Toggle, *on),

@@ -133,6 +133,24 @@ class Tests(unittest.TestCase):
     def save(self, approve=lambda _: True):
         app.apply(self.keyboard, self.source, self.colors, self.path, approve=approve)
 
+    def test_browser_drafts_are_never_device_backups_or_edits(self):
+        for pid in ("1B36", "1B3A", "1B17", "1B13", "1B11", "1B15"):
+            with self.subTest(pid=pid):
+                draft = dict(format="nocue/legacy-lighting/1", pid=pid, layout="ANSI")
+                if pid in ("1B36", "1B3A"):
+                    draft.update(firmware="0308", slot=1, names={"profile": "Home", "slot": "Desk"},
+                                 brightness=[112] * 144)
+                    with self.assertRaisesRegex(ValueError, "Unsupported device"):
+                        app.check_target(pid, 1)
+                else:
+                    draft["packed"] = [0x77] * 216
+                with self.assertRaises(ValueError):
+                    app.validate(draft)
+                with self.assertRaises(ValueError):
+                    app.edited(draft)
+                with self.assertRaises(ValueError):
+                    app.edited(dict(format=app.EDIT, source=draft, changes={"A": "#FF0000"}))
+
     def test_all_models_revisions_and_layouts(self):
         for pid in ("1B17", "1B37", "1B39", "1B13", "1B33", "1B38", "1B11", "1B4F", "1B20"):
             for layout, firmware in enumerate([0x120, 0x203, 0x204, 0x205, 0x210]):

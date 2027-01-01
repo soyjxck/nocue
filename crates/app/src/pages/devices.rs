@@ -17,7 +17,6 @@ use nocue_window::{
     Choice, DeviceLook as Look, DeviceRow, DevicesData, MainWindow, MessageCard, Number, OptionLook, OptionRow, PartRow, RailReading,
     Reading, StageData,
 };
-use slint::ComponentHandle;
 
 use crate::{
     app::{Core, Cx},
@@ -363,17 +362,17 @@ impl DevicesPage {
         self.show_pictures(cx.core, stills, window, hardware, &ids, drawn, Room::Shelf);
         let absent = absent.into_iter().map(|id| DeviceRow {
             id: id.as_str().into(),
-            name: session.names().device(id).into(),
+            name: session.names().device(id),
             detail: "Not here now. Its name and settings wait for it.".into(),
             look: Look::Other,
             is_absent: true,
-            spoken: format!("{}, not here now", session.names().device(id)).into(),
+            spoken: format!("{}, not here now", session.names().device(id)),
             ..Default::default()
         });
         data.set_devices(self.devices.show(rows.into_iter().chain(absent)));
         let strangers = devices::strangers(hardware);
         let has_any = !hardware.devices.is_empty() || !strangers.is_empty() || !data.get_firmware_title().is_empty();
-        data.set_strangers(strangers.into());
+        data.set_strangers(strangers);
         data.set_nothing(
             match session.state().map(|s| s.cooling) {
                 _ if has_any => "",
@@ -406,20 +405,20 @@ impl DevicesPage {
             leds.extend(looks.leds);
             words.extend(looks.words);
         }
-        self.scenery.set(shapes, room, window.window().scale_factor());
+        self.scenery.set(shapes, room, window.scale_factor());
         self.scenery.show(&stage, groups, words);
         let screens = self.scenery.screens(core, hardware, &owners);
         self.scenery.draw(&stage, &leds, &stills.draw(core, &screens));
     }
 
-    fn show_device(&mut self, core: &Core, window: &MainWindow, data: &DevicesData<'_>, hardware: &SystemState, id: &str) {
+    fn show_device(&mut self, core: &Core, window: &MainWindow, data: &DevicesData, hardware: &SystemState, id: &str) {
         let session = &core.session;
         let names = session.names();
         let device = hardware.devices.iter().find(|d| d.id == id);
         let own = session.devices().and_then(|all| all.get(id));
-        data.set_name(names.device(id).into());
+        data.set_name(names.device(id));
         data.set_look(device.map_or(Look::Other, look));
-        data.set_facts(devices::facts(device, own, names).into());
+        data.set_facts(devices::facts(device, own, names));
         data.set_is_absent(device.is_none());
         self.keys.show(core, data, device);
 
@@ -452,8 +451,8 @@ impl DevicesPage {
             let zone = part.zone.as_ref().and_then(|zone| device?.zones.iter().find(|z| z.id == *zone));
             let lights = zone.map(|z| names::count(z.count, "light"));
             PartRow {
-                name: part.name(names, id).into(),
-                detail: [speed, lights].into_iter().flatten().collect::<Vec<_>>().join(" · ").into(),
+                name: part.name(names, id),
+                detail: [speed, lights].into_iter().flatten().collect::<Vec<_>>().join(" · "),
                 can_flash: zone.is_some(),
             }
         });
@@ -506,9 +505,9 @@ impl DevicesPage {
             id: option.id.as_str().into(),
             group: group.into(),
             name: option.name.as_str().into(),
-            note: notes.join(" ").into(),
+            note: notes.join(" "),
             is_changed: value != option.usual,
-            usual: format!("Back to {}", devices::in_words(&option.kind, &option.usual)).into(),
+            usual: format!("Back to {}", devices::in_words(&option.kind, &option.usual)),
             ..Default::default()
         };
         match (&option.kind, &value) {
@@ -737,16 +736,16 @@ fn row(session: &Session, hardware: &SystemState, device: &DeviceState, has_pict
         .join(", ");
     DeviceRow {
         id: device.id.as_str().into(),
-        name: name.into(),
-        detail: detail.into(),
+        name,
+        detail,
         look: look(device),
         has_picture,
         needs_attention: needs_attention(device) || !stuck(session, device).is_empty(),
         is_absent: false,
-        battery: charge.into(),
+        battery: charge,
         battery_level: battery.map_or(0, |b| (b / 10.0).round().clamp(0.0, 10.0) as i32),
         is_nearly_empty: battery.is_some_and(is_nearly_empty),
-        spoken: spoken.into(),
+        spoken,
     }
 }
 
@@ -774,7 +773,7 @@ fn readings(session: &Session, hardware: &SystemState, device: &DeviceState) -> 
         .filter_map(|(_, s)| {
             let name = session.names().measurement(&device.id, s);
             let value = units::reading(&s.id, *state.values.get(&s.id)?, s.kind, session.fahrenheit());
-            Some(Reading { spoken: format!("{name}: {value}").into(), name: name.into(), value: value.into() })
+            Some(Reading { spoken: format!("{name}: {value}"), name, value })
         })
         .collect()
 }

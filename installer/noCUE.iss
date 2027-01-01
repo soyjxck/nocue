@@ -6,7 +6,7 @@
   #define Licenses "..\artifacts\package\licenses.txt"
 #endif
 #ifndef ProductVersion
-  #define ProductVersion "0.4.0"
+  #define ProductVersion "0.5.0"
 #endif
 #define PawnHash "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
 #define ServiceHash GetSHA256OfFile(Stage + "\nocue-service.exe")
@@ -66,6 +66,9 @@ Source: "..\docs\USB.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\docs\OPENLINKHUB.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\docs\COMMANDER-CORE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 #include "integrations.iss"
+#ifdef FanPlugin
+Source: "{#FanPlugin}"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
+#endif
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Licenses}"; DestDir: "{app}"; Flags: ignoreversion

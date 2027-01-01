@@ -44,11 +44,11 @@ impl Linked<'_> {
     }
 
     fn panel(self, state: &SystemState, id: &str) -> (PowerSummary, Vec<RailReading>) {
-        let summary = PowerSummary { linked: self.name.into(), output: self.output.into(), ..Default::default() };
+        let summary = PowerSummary { linked: self.name.into(), output: self.output, ..Default::default() };
         let rails = RAILS.into_iter().zip([3, 2, 1]).map(|((_, name), index)| {
             let read = |what: &str, kind| {
                 let key = format!("{}-rail-{index}-{what}", self.key);
-                value(state, id, &key).map_or_else(|| "—".to_owned(), |n| units::reading("", n, kind, false)).into()
+                value(state, id, &key).map_or_else(|| "—".to_owned(), |n| units::reading("", n, kind, false))
             };
             RailReading {
                 name: name.into(),
@@ -117,12 +117,12 @@ pub fn panel(state: &SystemState, device: &DeviceState) -> (PowerSummary, Vec<Ra
         read("efficiency.estimated", Load).map(|n| format!("{n} efficiency")),
     ];
     let summary = PowerSummary {
-        controls: controls(state, &device.id).into(),
-        output: output.unwrap_or_default().into(),
-        rating: read("power.rated", Power).unwrap_or_default().into(),
-        load: load.map(|n| units::reading("", n, Load, false)).unwrap_or_default().into(),
+        controls: controls(state, &device.id),
+        output: output.unwrap_or_default(),
+        rating: read("power.rated", Power).unwrap_or_default(),
+        load: load.map(|n| units::reading("", n, Load, false)).unwrap_or_default(),
         fraction: (load.unwrap_or_default() / 100.0).min(1.0) as f32,
-        estimates: estimates.into_iter().flatten().collect::<Vec<_>>().join("  ·  ").into(),
+        estimates: estimates.into_iter().flatten().collect::<Vec<_>>().join("  ·  "),
         linked: Default::default(),
     };
     let rails = RAILS.into_iter().filter_map(|(key, name)| {
@@ -132,7 +132,7 @@ pub fn panel(state: &SystemState, device: &DeviceState) -> (PowerSummary, Vec<Ra
         if voltage.is_none() && current.is_none() && power.is_none() {
             return None;
         }
-        let cell = |reading: Option<String>| reading.unwrap_or_else(|| "—".into()).into();
+        let cell = |reading: Option<String>| reading.unwrap_or_else(|| "—".into());
         Some(RailReading { name: name.into(), voltage: cell(voltage), current: cell(current), power: cell(power) })
     });
     (summary, rails.collect())

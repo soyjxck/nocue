@@ -3,16 +3,13 @@
 
 use std::{path::Path, rc::Rc, sync::Arc, time::Duration};
 
+use gpui::{MouseButton, Pixels, Point, Role, px};
 use nocue_core::{
     color::Rgb,
     config::{EffectKind, ScreenFace},
     screen::WallClock,
 };
 use nocue_window::{MainWindow, Page};
-use slint::{
-    ComponentHandle, LogicalPosition,
-    platform::{PointerEventButton, WindowEvent, software_renderer::MinimalSoftwareWindow},
-};
 
 use super::{
     DemoDesk,
@@ -47,7 +44,7 @@ pub struct Scene {
     pub service: Arc<DemoService>,
     pub ui: Rc<Ui>,
     pub window: MainWindow,
-    pub screen: Rc<MinimalSoftwareWindow>,
+    pub screen: Rc<headless::Screen>,
 }
 
 impl Scene {
@@ -64,10 +61,8 @@ impl Scene {
         let ui = Ui::new(app);
         nocue_core::ipc::ServiceClient::listen(&*service, Box::new(move |event| mail.post(move |app| app.on_event(event))));
         ui.settle();
-        let window = ui.make_window().map_err(|e| e.to_string())?;
-        let screen = headless::newest().ok_or("There is no window in memory.")?;
-        window.show().map_err(|e| e.to_string())?;
-        headless::resize(&screen, size.0, size.1, scale);
+        let window = ui.make_window()?;
+        let screen = Rc::new(headless::Screen::new(&window, size, scale));
         let scene = Self { service, ui, window, screen };
         scene.pass(0);
         Ok(scene)
@@ -87,7 +82,7 @@ impl Scene {
     pub fn catch_up(&self) {
         for _ in 0..3 {
             headless::pass(Duration::from_millis(20));
-            headless::picture(&self.screen);
+            self.screen.refresh();
             self.ui.settle();
         }
     }
@@ -104,12 +99,35 @@ impl Scene {
         });
     }
 
+    /// Use the measured control bounds so interaction follows layout and DPI changes.
+    pub fn reveal(&self, role: Role, name: &str) -> Result<Point<Pixels>, String> {
+        let middle = || {
+            self.screen
+                .control(role, name)
+                .and_then(|node| self.screen.middle(&node))
+                .ok_or_else(|| format!("Could not find {name} in the offscreen window."))
+        };
+        let height = self.window.get_size().1;
+        let mut position = middle()?;
+        for _ in 0..4 {
+            if position.y > px(64.0) && position.y < px(height - 24.0) {
+                break;
+            }
+            self.screen.scroll(height * 0.55 - f32::from(position.y));
+            self.catch_up();
+            let next = middle()?;
+            if next == position {
+                break;
+            }
+            position = next;
+        }
+        Ok(position)
+    }
+
     pub fn scroll_to_end(&self) {
-        let size = self.window.window().size().to_logical(self.window.window().scale_factor());
-        let position = LogicalPosition::new(size.width / 2.0, size.height / 2.0);
-        let _ = self.window.window().dispatch_event_with_result(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -5000.0 });
+        self.screen.scroll(-5000.0);
         headless::pass(Duration::from_secs(1));
-        let _ = self.window.window().dispatch_event_with_result(WindowEvent::PointerExited);
+        self.screen.leave();
         self.catch_up();
     }
 }
@@ -122,29 +140,42 @@ pub struct Shot {
     pc: Pc,
     case: Case,
     prepare: Prepare,
+    pointer: Option<(Role, &'static str, Option<MouseButton>)>,
     all_sizes: bool,
 }
 
 impl Shot {
     /// The window as it is on the picture, after the service has run for some seconds.
-    pub fn scene(&self, size: (f32, f32), scale: f32, seconds: usize) -> Result<Scene, String> {
+    pub fn scene(&self, size: (f32, f32), scale: f32, seconds: usize, capture: bool) -> Result<Scene, String> {
         let scene = Scene::new(self.pc, self.case, size, scale)?;
         scene.pass(seconds);
         let page = self.page;
         scene.act(move |app| app.go_to(page));
+        if capture {
+            scene.screen.prepare_capture()?;
+        }
         (self.prepare)(&scene);
+        if let Some((role, label, button)) = self.pointer {
+            let at = scene.reveal(role, label)?;
+            if let Some(button) = button {
+                scene.screen.click(at, button);
+            } else {
+                scene.screen.with(|cx| cx.simulate_mouse_move(at, None, Default::default()));
+            }
+            scene.catch_up();
+        }
         scene.pass(2);
         Ok(scene)
     }
 }
 
 const fn shot(name: &'static str, page: Page, case: Case, prepare: Prepare) -> Shot {
-    Shot { name, page, pc: Pc::Small, case, prepare, all_sizes: false }
+    Shot { name, page, pc: Pc::Small, case, prepare, pointer: None, all_sizes: false }
 }
 
 /// Drawn in every size, and in high contrast as well.
 const fn in_all_sizes(name: &'static str, page: Page, prepare: Prepare) -> Shot {
-    Shot { name, page, pc: Pc::Small, case: Case::Normal, prepare, all_sizes: true }
+    Shot { all_sizes: true, ..shot(name, page, Case::Normal, prepare) }
 }
 
 const fn in_all_sizes_of(name: &'static str, page: Page, case: Case, prepare: Prepare) -> Shot {
@@ -163,6 +194,10 @@ const fn built(place: usize) -> Shot {
 
 const fn big_in_all_sizes(name: &'static str, page: Page, prepare: Prepare) -> Shot {
     Shot { all_sizes: true, ..big(name, page, Case::Normal, prepare) }
+}
+
+const fn cooling_input(name: &'static str, role: Role, label: &'static str, button: Option<MouseButton>) -> Shot {
+    Shot { pointer: Some((role, label, button)), ..shot(name, Page::Cooling, Case::Normal, use_own) }
 }
 
 const NOTHING: Prepare = |_| {};
@@ -184,28 +219,11 @@ pub static SHOTS: &[Shot] = &[
         use_own(s);
         s.act(|app| app.cooling(|page, _| page.select(Some(2))));
     }),
-    shot("cooling-hover", Page::Cooling, Case::Normal, |s| {
-        use_own(s);
-        move_mouse(s, 0.62, 0.62);
-    }),
-    shot("cooling-list", Page::Cooling, Case::Normal, |s| {
-        use_own(s);
-        click(s, PointerEventButton::Left, 0.545, 0.32);
-        move_mouse(s, 0.545, 0.42);
-    }),
-    shot("cooling-menu", Page::Cooling, Case::Normal, |s| {
-        use_own(s);
-        click(s, PointerEventButton::Left, 0.724, 0.17);
-        move_mouse(s, 0.74, 0.29);
-    }),
-    shot("cooling-remove", Page::Cooling, Case::Normal, |s| {
-        use_own(s);
-        click(s, PointerEventButton::Right, 0.5677, 0.6587);
-    }),
-    shot("cooling-tooltip", Page::Cooling, Case::Normal, |s| {
-        use_own(s);
-        move_mouse(s, 0.737, 0.046);
-    }),
+    cooling_input("cooling-hover", Role::ListBoxOption, "Point 3 of 5:", None),
+    cooling_input("cooling-list", Role::ComboBox, "Temperature to follow", Some(MouseButton::Left)),
+    cooling_input("cooling-menu", Role::ComboBox, "Cooling profile", Some(MouseButton::Left)),
+    cooling_input("cooling-remove", Role::ListBoxOption, "Point 3 of 5:", Some(MouseButton::Right)),
+    cooling_input("cooling-tooltip", Role::ListBoxOption, "Point 4 of 5:", None),
     shot("cooling-pump-fixed", Page::Cooling, Case::Normal, |s| {
         use_own(s);
         s.act(|app| app.cooling(|page, cx| page.choose_part(cx, "*pumps")));
@@ -219,7 +237,7 @@ pub static SHOTS: &[Shot] = &[
     shot("lighting-one-fan", Page::Lighting, Case::Normal, |s| {
         s.act(|app| {
             app.lighting(|page, cx| {
-                page.choose_part(format!("{COOLER}/fan2").into());
+                page.choose_part(format!("{COOLER}/fan2"));
                 page.choose_effect(cx, EffectKind::Spinner.name());
                 page.choose_color(Some(0));
             });
@@ -246,7 +264,7 @@ pub static SHOTS: &[Shot] = &[
         s.act(|app| {
             app.screen(|page, cx| {
                 page.forget_library();
-                page.choose_picture(cx, format!("{:032x}", 2).into());
+                page.choose_picture(cx, format!("{:032x}", 2));
             });
         });
     }),
@@ -372,7 +390,7 @@ pub static SHOTS: &[Shot] = &[
     big("full-lighting-part", Page::Lighting, Case::Normal, |s| {
         s.act(|app| {
             app.lighting(|page, cx| {
-                page.choose_part(format!("{}/chain-07", full::HUB).into());
+                page.choose_part(format!("{}/chain-07", full::HUB));
                 page.choose_effect(cx, EffectKind::Spinner.name());
             });
         });
@@ -461,22 +479,6 @@ fn use_own(scene: &Scene) {
     scene.act(|app| app.choose_profile(OWN_PROFILE));
 }
 
-/// To a place given as parts of the window.
-fn move_mouse(scene: &Scene, x: f32, y: f32) -> LogicalPosition {
-    let size = scene.window.window().size().to_logical(scene.window.window().scale_factor());
-    let position = LogicalPosition::new(size.width * x, size.height * y);
-    let _ = scene.window.window().dispatch_event_with_result(WindowEvent::PointerMoved { position });
-    scene.catch_up();
-    position
-}
-
-fn click(scene: &Scene, button: PointerEventButton, x: f32, y: f32) {
-    let position = move_mouse(scene, x, y);
-    let _ = scene.window.window().dispatch_event_with_result(WindowEvent::PointerPressed { position, button });
-    let _ = scene.window.window().dispatch_event_with_result(WindowEvent::PointerReleased { position, button });
-    scene.catch_up();
-}
-
 /// Windows 11's contrast theme "Aquatic".
 const CONTRAST: Contrast = Contrast {
     window: Rgb::new(0x20, 0x20, 0x20),
@@ -490,7 +492,7 @@ const CONTRAST: Contrast = Contrast {
 
 pub fn run(folder: &Path, only: Option<&str>) -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|e| format!("The folder can't be made: {e}"))?;
-    headless::install().map_err(|e| e.to_string())?;
+    headless::install()?;
     let light = Looks { dark: false, dark_taskbar: false, ..Looks::default() };
     let contrast = Looks { contrast: Some(CONTRAST), ..Looks::default() };
     let looks = [("dark", Looks::default()), ("light", light), ("contrast", contrast)];
@@ -506,15 +508,14 @@ pub fn run(folder: &Path, only: Option<&str>) -> Result<(), String> {
             }
             // The lines start five minutes ago.
             let has_lines = matches!(shot.page, Page::Home | Page::Sensors);
-            let scene = shot.scene(size, scale, if has_lines { history::SECONDS } else { 10 })?;
+            let scene = shot.scene(size, scale, if has_lines { history::SECONDS } else { 10 }, true)?;
             for (look, looks) in looks {
                 if !is_wanted(look) || !matches!(look, "dark" | "light") && !(shot.all_sizes && suffix.is_empty()) {
                     continue;
                 }
                 scene.look(looks);
                 let path = folder.join(format!("{}{suffix}-{look}.png", shot.name));
-                headless::save(&headless::picture(&scene.screen), &path)
-                    .map_err(|e| format!("{} can't be written: {e}", path.display()))?;
+                headless::save(scene.screen.picture()?, &path).map_err(|e| format!("{} can't be written: {e}", path.display()))?;
             }
         }
     }

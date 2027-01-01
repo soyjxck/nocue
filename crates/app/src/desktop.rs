@@ -3,6 +3,7 @@
 //! and opening files, the clipboard, and what notifications need. The only place in the app with unsafe code.
 
 pub(crate) mod bluetooth;
+pub(crate) mod notification_icon;
 pub(crate) mod update_http;
 mod update_signature;
 #[cfg(test)]
@@ -222,9 +223,32 @@ impl WindowId {
     fn handle(self) -> HWND {
         HWND(self.0 as *mut c_void)
     }
+
+    /// A launcher can override the first ShowWindow with SW_HIDE. A later
+    /// explicit request from the tray must still bring up the GPUI window.
+    pub fn reveal_if_hidden(self) {
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOW, ShowWindowAsync};
+        // SAFETY: called with the live window's handle on its owning thread.
+        // Post the request so Windows cannot re-enter the current GPUI update.
+        unsafe {
+            if !IsWindowVisible(self.handle()).as_bool() {
+                let _ = ShowWindowAsync(self.handle(), SW_SHOW);
+            }
+        }
+    }
 }
 
 // Colours
+
+/// DWM takes a COLORREF. Windows 10 ignores these two attributes and high contrast restores the system colours.
+pub fn paint_title_bar(window: WindowId, background: Option<(u8, u8, u8)>, text: Option<(u8, u8, u8)>) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
+    for (attribute, rgb) in [(DWMWA_CAPTION_COLOR, background), (DWMWA_TEXT_COLOR, text)] {
+        let value = rgb.map_or(u32::MAX, |(r, g, b)| u32::from_le_bytes([r, g, b, 0]));
+        // SAFETY: both attributes take a four-byte colour. The value lives throughout the synchronous call.
+        let _ = unsafe { DwmSetWindowAttribute(window.handle(), attribute, (&raw const value).cast(), size_of::<u32>() as u32) };
+    }
+}
 
 /// The colours of a contrast theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,16 +308,15 @@ fn contrast() -> Option<Contrast> {
     })
 }
 
-/// Where a window of this size goes to be in the middle of the main screen, taskbar left out. In real pixels, for a size that isn't.
-pub fn centre(width: f32, height: f32) -> Option<(i32, i32)> {
+/// Where a window of this size goes to be in the middle of the main screen, taskbar left out. Both sizes and positions are logical pixels.
+pub fn centre(width: f32, height: f32) -> Option<(f32, f32)> {
     let mut area = RECT::default();
     // SAFETY: the rectangle is what this question is answered with, and it outlives the call.
     unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut area).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.ok()?;
     // SAFETY: takes nothing and returns a number.
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
-    let room = |from: i32, to: i32, size: f32| from + ((to - from) - (size * scale) as i32).max(0) / 2;
-    // The title bar comes on top of the size.
-    Some((room(area.left, area.right, width), room(area.top, area.bottom, height + 32.0)))
+    let room = |from: i32, to: i32, size: f32| from as f32 / scale + ((to - from) as f32 / scale - size).max(0.0) / 2.0;
+    Some((room(area.left, area.right, width), room(area.top, area.bottom, height)))
 }
 
 /// A monitor may have been unplugged since a window was there.

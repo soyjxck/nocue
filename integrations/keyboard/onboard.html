@@ -8,6 +8,7 @@
   <title>noCUE · Onboard profiles</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="onboard.css">
+  <script defer src="legacy.js"></script>
   <script defer src="onboard.js"></script>
 </head>
 <body>
@@ -15,8 +16,9 @@
     <div><span class="brand">noCUE</span> <span class="local">Offline editor</span></div>
     <div class="tools">
       <a href="index.html">Keyboard profiles</a>
+      <a href="../platinum/index.html">K95 Platinum</a>
       <input type="file" id="file" accept=".json,application/json" hidden>
-      <button id="open">Open slot backup</button>
+      <button id="open">Open backup or draft</button>
       <button id="export" class="primary" disabled>Export edits</button>
     </div>
   </header>
@@ -28,6 +30,30 @@
       <button id="keyboardSample">Try a K95 RGB</button>
       <button id="mouseSample">Try an M65 PRO RGB</button>
       <small>Samples stay offline. No device or Python needed.</small>
+    </div>
+    <div id="draftTools" class="tools">
+      <label for="draftModel">Offline keyboard</label>
+      <select id="draftModel">
+        <optgroup label="Red brightness and names · 3.08">
+          <option value="1B36">K70 LUX red · 1B36</option>
+          <option value="1B3A">K70 RAPIDFIRE red · 1B3A</option>
+        </optgroup>
+        <optgroup label="512 colours">
+          <option value="1B17">K65 RGB · 1B17</option>
+          <option value="1B13">K70 RGB · 1B13</option>
+          <option value="1B11">K95 RGB · 1B11</option>
+        </optgroup>
+        <optgroup label="8 red levels">
+          <option value="1B15">STRAFE red · 1B15</option>
+        </optgroup>
+      </select>
+      <label for="draftLayout">Layout</label>
+      <select id="draftLayout">
+        <option>ANSI</option>
+        <option>ISO</option>
+      </select>
+      <button id="newDraft">Start offline draft</button>
+      <small>Drafts reopen here and can’t be saved to a device.</small>
     </div>
     <!-- Device layouts from onboard.py sample(). The installed-file tests check both against the CLI. -->
     <script type="application/json" id="keyboardData">
@@ -67,14 +93,15 @@
         ]
       }
     </script>
-    <p id="status" role="status">Try a sample or open a slot backup made with onboard.py. Keep the original for recovery.</p>
+    <p id="status" role="status">Try a sample, start a draft or open a slot backup made with onboard.py. Keep the original for recovery.</p>
     <section id="editor" hidden>
       <div class="heading">
         <h2 id="target"></h2>
         <span id="count"></span>
       </div>
+      <p id="draftHelp" hidden></p>
       <div id="labels" class="tools" hidden>
-        <label>Profile name · shared by every slot <input id="profileName" maxlength="15" autocomplete="off"></label>
+        <label><span id="profileLabel">Profile name · shared by every slot</span><input id="profileName" maxlength="15" autocomplete="off"></label>
         <label>Slot name <input id="slotName" maxlength="15" autocomplete="off"></label>
         <small>Up to 15 UTF-16 units per name. Some symbols use two.</small>
       </div>
@@ -97,6 +124,7 @@
         <input type="color" id="brush" value="#7ce6cc">
         <label id="brightnessLabel" for="brightness" hidden>Red brightness</label>
         <input type="range" id="brightness" min="0" max="255" step="1" value="192" hidden>
+        <span id="draftSwatch" aria-hidden="true" hidden></span>
         <output id="hex" for="brush brightness">#7CE6CC</output>
         <button id="fill">Paint all</button>
         <button id="wasd">Paint WASD</button>
@@ -113,7 +141,7 @@
         <pre id="changes"></pre>
       </details>
     </section>
-    <section>
+    <section id="deviceHelp">
       <h2>From backup to device</h2>
       <p>Use Windows CPython 3.10 or later in a writable folder. Run the scripts from the keyboard integration folder. Read “Onboard lighting” in the <a href="README.md">keyboard guide</a> first.</p>
       <ol>

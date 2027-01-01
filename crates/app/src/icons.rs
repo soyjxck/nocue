@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The app's own icons. They are kept as .ico files, which hold one PNG for each size.
 
-use slint::winit_030::winit::{
-    dpi::PhysicalSize,
-    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
-    window::{Icon, WindowAttributes},
-};
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use nocue_window::{Image, Rgba8Pixel, SharedPixelBuffer};
+
+use crate::desktop::{WindowId, notification_icon};
 
 static APP: &[u8] = include_bytes!("../assets/noCUE.ico");
 /// For a light taskbar and for a dark one, each without a warning and with one. The files are named after the colour of the mark in them.
@@ -19,15 +16,9 @@ pub fn app(size: u32) -> Image {
     read(APP, size)
 }
 
-// Slint sets only ICON_SMALL before the native window exists. Give Windows ICON_BIG
-// at creation as well, including when the window is reopened from the tray.
-pub fn with_taskbar_icon(attributes: WindowAttributes) -> WindowAttributes {
-    attributes.with_taskbar_icon(taskbar_icon())
-}
-
-fn taskbar_icon() -> Option<Icon> {
-    // winresource::set_icon in build.rs embeds noCUE.ico as resource 1.
-    Icon::from_resource(1, Some(PhysicalSize::new(64, 64))).ok()
+/// Set both window icons each time the app opens a window, including from the tray.
+pub fn apply(window: WindowId) {
+    notification_icon::apply(window);
 }
 
 /// Light on a dark taskbar and dark on a light one, with a mark when something is wrong.
@@ -61,7 +52,7 @@ fn find(icon: &[u8], size: u32) -> Option<&[u8]> {
 fn decode(file: &[u8]) -> Option<Image> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info().ok()?;
     let (width, height) = reader.info().size();
-    if reader.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight) {
+    if !(1..=256).contains(&width) || height != width || reader.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight) {
         return None;
     }
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
@@ -74,17 +65,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_native_taskbar_icon_loads_from_the_executable() {
-        assert!(taskbar_icon().is_some());
-    }
-
-    #[test]
     fn every_icon_has_a_picture_for_every_scale() {
-        for size in [16, 20, 24, 28, 32, 40, 48, 64] {
+        for size in [16, 20, 24, 28, 32, 36, 40, 48, 56, 64] {
             assert!(app(size).size().width >= size);
             for (dark, alert) in [(false, false), (false, true), (true, false), (true, true)] {
                 let icon = tray(dark, alert, size).size();
-                assert!(icon.width >= size.min(48) && icon.width == icon.height, "{size}: {icon:?}");
+                assert_eq!((icon.width, icon.height), (size, size));
             }
         }
         assert_eq!(app(20).size().width, 20, "the exact size when there is one");

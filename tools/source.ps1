@@ -34,8 +34,13 @@ $required = @(
     'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1', 'tools/usb-report.py',
     'tools/sign-update.ps1', 'tools/verify-update.ps1', 'crates/app/assets/update-key.bin',
     'tools/firmware_report.py', 'tools/test_firmware_report.py', 'tools/test_control.py', 'tools/test_companions.py',
-    'tools/test_slipstream.py',
-    'crates/app/app.manifest', 'crates/app/assets/noCUE.ico', 'crates/app/ui/app.slint',
+    'tools/test_slipstream.py', 'tools/test_community.py', 'tools/fake-pc/tests/replay.json',
+    'integrations/community/report.test.cjs', 'integrations/firmware/test_fwupdtool.py',
+    'integrations/fan-control/tests/setup.test.ps1', 'integrations/slipstream/pairing.test.js',
+    'integrations/psu/editor.test.cjs', 'integrations/psu/simulation.test.cjs',
+    'integrations/platinum/editor.test.js', 'integrations/platinum/test_slot.py',
+    'crates/app/app.manifest', 'crates/app/assets/noCUE.ico', 'crates/app/src/view/mod.rs',
+    'installer/licenses/seahash.txt',
     'crates/app/src/integrations/index.html', 'crates/app/src/integrations/dashboard.js',
     'crates/app/src/integrations/studio/index.html', 'crates/app/src/integrations/studio/style.css',
     'crates/app/src/integrations/studio/core.js', 'crates/app/src/integrations/studio/studio.js', 'crates/app/src/integrations/studio/test.cjs',
@@ -87,7 +92,6 @@ $public = @(
         foreach ($name in Get-SourceNames $dir) {
             if ($name -in $required -or $name -in $optional -or
                 $name -match '^(crates/[\w-]+|tools/(fake-pc|hardware-check|liar))/(Cargo\.toml|build\.rs|(src|tests)/[\w/-]+\.rs)$' -or
-                $name -match '^crates/app/ui/[\w-]+\.slint$' -or
                 $name -match '^docs/((?!AGENTS\.md$)[\w-]+\.md|releases/[\w.-]+\.md|images/[\w-]+\.(svg|png|jpg|webp))$') {
                 $name
             }

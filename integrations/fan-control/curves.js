@@ -148,6 +148,18 @@ function init() {
     }
     byId("fan-value").textContent = fan + "%";
     byId("fan-result").textContent = result.fan + "%";
+    const names = {coolant: "Coolant", psu: "Power supply", fan: "Fan targets"};
+    const active = Object.keys(names).filter(key => byId("include-" + key).checked);
+    const automatic = active.length ? Math.max(...active.map(key => result[key])) : 100;
+    const baseline = byId("baseline").valueAsNumber;
+    byId("baseline-value").textContent = baseline + "%";
+    byId("auto-result").textContent = automatic + "%";
+    byId("mix-result").textContent = Math.max(automatic, baseline) + "%";
+    const leaders = active.filter(key => result[key] === automatic).map(key => names[key]);
+    byId("auto-detail").textContent = lost ? "Connection lost. Requesting full airflow." :
+      problem ? "Check the profile. Requesting full airflow." :
+      !active.length ? "No sources detected. Requesting full airflow." :
+      "Highest demand from " + leaders.join(" and ") + ".";
     byId("save").disabled = !!problem;
     byId("invalid").textContent = problem;
     byId("status").textContent = "";

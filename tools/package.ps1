@@ -2,7 +2,8 @@
 param(
     [string]$Compiler = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
     [switch]$SignUpdate,
-    [switch]$Development
+    [switch]$Development,
+    [string]$FanControlApi
 )
 $ErrorActionPreference = 'Stop'
 if ($Development -and $SignUpdate) { throw 'Development packages cannot be signed as updates.' }
@@ -38,7 +39,14 @@ try {
     }
     # Many licences ask for their text to come with the program.
     & "$PSScriptRoot\licenses.ps1" -Out (Join-Path $out 'licenses.txt')
-    & $Compiler "/DStage=$stage" "/DProductVersion=$version" "/DLicenses=$out\licenses.txt" "/O$out" (Join-Path $root 'installer\noCUE.iss')
+    $extra = @()
+    if ($FanControlApi) {
+        # Build on request from this checkout. Never pick up a binary left by an earlier build.
+        $plugin = Join-Path $out 'fan-control'
+        & "$root\integrations\fan-control\build.ps1" -FanControlApi $FanControlApi -OutputDirectory $plugin -Version $version
+        $extra += "/DFanPlugin=$plugin\stage\FanControl.NoCue.dll"
+    }
+    & $Compiler "/DStage=$stage" "/DProductVersion=$version" "/DLicenses=$out\licenses.txt" "/O$out" @extra (Join-Path $root 'installer\noCUE.iss')
     if ($LASTEXITCODE) { throw 'Inno Setup compilation failed.' }
     # The source archive comes from this tree, including new files used by the build.
     & "$PSScriptRoot\source.ps1" -Development:$Development

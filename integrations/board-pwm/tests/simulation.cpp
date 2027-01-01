@@ -8,6 +8,7 @@
 using Args = std::initializer_list<const char*>;
 const Args inspect{"nocue-susi", "inspect", "AIMB-788", "--read-only"};
 const Args inventory{"nocue-susi", "inventory", "AIMB-788", "--read-only"};
+const Args diagnose{"nocue-susi", "diagnose", "AIMB-788", "--read-only"};
 const Args compare_all{"nocue-susi", "inventory", "AIMB-788", "--read-only",
                        "--compare-rpm", "900", "720", "1210", "1800"};
 
@@ -31,6 +32,8 @@ void arguments() {
     check(2, {"test", "inspect", "AIMB-787", "--read-only"});
     check(2, {"test", "inventory", "AIMB-787", "--read-only"});
     check(2, {"test", "inventory", "AIMB-788", "--write"});
+    check(2, {"test", "diagnose", "AIMB-788", "--write"});
+    check(2, {"test", "diagnose", "AIMB-787", "--read-only"});
     check(2, {"test", "inspect", "AIMB-788", "--read-only", "--compare-rpm", "1", "2", "3"});
     for (const auto* bad : {"-1", "0", "1200x", "30001", "4294967296", ""}) {
         check(2, {"test", "inspect", "AIMB-788", "--read-only", "--compare-rpm", "1", "2", "3", bad});
@@ -214,11 +217,72 @@ void fan_inventory() {
 #endif
 }
 
+void cross_check() {
+    board = Fake{};
+#ifdef NOCUE_FAKE_NO_LABELS
+    CHECK(check(1, diagnose).find("No recognized sensor label") != std::string::npos);
+    CHECK(board.configs == 0 && board.caps == 0);
+#else
+    const auto report = check(0, diagnose);
+    CHECK(report.find("Logical system fan label  SYSFAN2") != std::string::npos);
+    CHECK(report.find("No independent speeds supplied") != std::string::npos);
+    CHECK(report.find("Possible fan stop") != std::string::npos);
+    CHECK(report.find("Firmware recovery and physical header unverified") != std::string::npos);
+    CHECK(board.fan_queries == 11 && board.configs == 2 && board.closes == 1);
+    const auto calls = board.calls;
+    for (int fail = 1; fail <= calls; ++fail) {
+        board = Fake{};
+        board.fail_at = fail;
+        CHECK(check(1, diagnose).find("0xbad") != std::string::npos);
+    }
+    board = Fake{};
+    board.fans.at(SUSI_ID_HWM_FAN_SYSTEM).sensor = "CPUFAN1";
+    check(1, diagnose);
+    CHECK(!board.configs);
+    board = Fake{};
+    board.fans.at(SUSI_ID_HWM_FAN_OEM6) = board.fans.at(SUSI_ID_HWM_FAN_SYSTEM);
+    check(1, diagnose);
+    CHECK(!board.configs);
+    board = Fake{};
+    board.fans[SUSI_ID_HWM_FAN_OEM1] = board.fans.at(SUSI_ID_HWM_FAN_SYSTEM);
+    board.fans.erase(SUSI_ID_HWM_FAN_SYSTEM);
+    check(1, diagnose);
+    CHECK(!board.configs);
+    board = Fake{};
+    board.system_recheck = 1260;
+    board.config.Mode = SUSI_FAN_CTRL_MODE_MANUAL;
+    CHECK(check(0, diagnose).find("Automatic control is inactive") != std::string::npos);
+    board = Fake{};
+    board.system_recheck = 1261;
+    CHECK(check(1, diagnose).find("disagrees with the inventory") != std::string::npos);
+    board = Fake{};
+    board.flags = SUSI_FC_FLAG_SUPPORT_AUTO_PWM;
+    board.config.AutoControl.MinPWM = 0;
+    CHECK(check(0, diagnose).find("Possible fan stop") != std::string::npos);
+    board = Fake{};
+    const Args independent{"test", "diagnose", "AIMB-788", "--read-only",
+                           "--compare-rpm", "900", "720", "1210", "1800"};
+    check(0, independent);
+    board = Fake{};
+    // 1,140 is just within the first speed's tolerance but outside SYSFAN2's.
+    board.system_recheck = 1140;
+    check(1, independent);
+    // A unique match to a different system header on the second pass must also fail.
+    board = Fake{};
+    board.fans.at(SUSI_ID_HWM_FAN_OEM0).rpm = 1100;
+    board.system_recheck = 1140;
+    const Args shifted{"test", "diagnose", "AIMB-788", "--read-only",
+                       "--compare-rpm", "900", "1100", "1250", "1800"};
+    CHECK(check(1, shifted).find("disagrees with the inventory") != std::string::npos);
+#endif
+}
+
 int main() {
     arguments();
     invalid_identity();
     settings();
     mapping();
     fan_inventory();
+    cross_check();
     std::cout << "AIMB-788 inspector simulations passed.\n";
 }

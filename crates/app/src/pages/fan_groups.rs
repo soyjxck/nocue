@@ -6,7 +6,6 @@ use nocue_core::{
     state::{ChannelState, SystemState},
 };
 use nocue_window::{Choice, DevicesData, FanGroupsData, GroupFan, MainWindow};
-use slint::ComponentHandle;
 
 use crate::{
     app::Cx,
@@ -181,13 +180,13 @@ impl FanGroups {
                 Some(c) => groups::group_of(groups, c).map_or("Ungrouped", |other| other.name.as_str()),
             };
             Some(GroupFan {
-                name: names.channel(device, part).into(),
-                detail: format!("{} · {detail}", names.device(device)).into(),
+                name: names.channel(device, part),
+                detail: format!("{} · {detail}", names.device(device)),
                 can_flash: channel.and_then(|c| hardware::light_in(hardware, c)).is_some(),
                 member,
                 can_move_up: member && i > 0,
                 can_move_down: member && i + 1 < group.fans.len(),
-                key: key.into(),
+                key,
             })
         });
         data.set_fans(self.fans.show(rows));

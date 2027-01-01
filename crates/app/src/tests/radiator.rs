@@ -6,7 +6,6 @@ use nocue_core::{
     ipc::{Request, ServiceEvent},
 };
 use nocue_window::RadiatorData;
-use slint::Model;
 
 use super::scene;
 use crate::demo::{
@@ -18,8 +17,8 @@ fn fan(port: u8) -> String {
     channel_key(COOLER, &port.to_string())
 }
 
-fn chosen(picker: &RadiatorData<'_>) -> Vec<String> {
-    picker.get_fans().iter().filter(|fan| fan.is_on).map(|fan| fan.key.into()).collect()
+fn chosen(picker: &RadiatorData) -> Vec<String> {
+    picker.get_fans().iter().filter(|fan| fan.is_on).map(|fan| fan.key).collect()
 }
 
 #[test]

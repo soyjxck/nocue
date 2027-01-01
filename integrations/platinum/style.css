@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  background: #10141b;
+  color: #f4f7fa;
+  --mint: #7ce6cc;
+  --muted: #b2c1d2;
+  --line: #3d4a5e;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { max-width: 1200px; margin: auto; padding: 0 clamp(14px, 3vw, 40px) 42px; overflow-wrap: anywhere }
+header, .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+header { justify-content: space-between; border-bottom: 1px solid var(--line); padding-block: 22px }
+header strong { font-size: 1.5rem; letter-spacing: -.05em; margin-right: 12px }
+header span, summary, a, #status { color: var(--mint) }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(1.8rem, 4vw, 2.5rem); font-weight: 640; letter-spacing: -.04em; margin-top: 22px }
+h2 { font-size: 1.2rem; margin-right: auto }
+p, small { color: var(--muted) }
+section p, details p, .warning, #status { font-size: .92rem }
+.warning, #status.warning, .remove { color: #f9ca81 }
+#status { min-height: 1.5rem; margin: 12px 0 }
+summary, button, select, input[type=color], input[type=checkbox] { cursor: pointer }
+summary { font-weight: 540 }
+details, details > * + * { margin-top: 10px }
+pre { overflow: auto; padding: 12px; background: #0a0e14 }
+section { background: #1a212c; border-radius: 18px; padding: clamp(16px, 2vw, 24px); min-width: 0 }
+section > * + *, #lightEdit > * + *, #keyEdit > * + * { margin-top: 14px }
+#identity > .row { align-items: end }
+.source { display: grid; gap: 8px; margin: 0 auto 8px 4px; min-width: 10rem }
+label { display: grid; gap: 6px; font-size: .94rem; font-weight: 500 }
+label.check { display: flex; align-items: center; white-space: nowrap }
+.wide { flex: 1 1 13em; min-width: 0 }
+.key { width: 7em }
+input, textarea, select, button {
+  font: inherit; padding: .58em .78em; border: 1px solid var(--line); border-radius: 10px;
+  background: #10141b; color: inherit; min-width: 0; max-width: 100%; accent-color: var(--mint);
+}
+textarea, input:not([type=checkbox],[type=color]) { width: 100% }
+textarea { resize: vertical }
+#steps, #hex { font: .93rem/1.48 Consolas, monospace }
+input[type=color] { height: 2.5rem; width: 4.5rem; padding: 3px }
+input[type=checkbox] { width: 18px; height: 18px; margin: 0 }
+button { font-weight: 570; font-size: .92rem; background: #232c39 }
+button.primary { background: var(--mint); color: #10141b }
+button:hover:enabled, select:hover { border-color: var(--mint) }
+button:disabled { cursor: default; opacity: .55 }
+:focus-visible { outline: 3px solid var(--mint); outline-offset: 3px }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; align-items: start }
+.list { display: grid; gap: 6px; max-height: 16rem; overflow: auto; padding: 4px }
+.list button { display: flex; align-items: center; gap: 10px; text-align: left }
+.list span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.list i { width: 1.25rem; height: 1.25rem; border-radius: 5px; box-shadow: 0 0 0 1px #ffffff44 }
+.list [aria-pressed=true] { color: var(--mint); border-color: var(--mint); background: #173734 }
+#palette { display: flex; gap: 4px; flex-wrap: wrap; padding: 6px; max-height: 9rem; overflow: auto }
+#palette button { width: 1.75rem; height: 1.75rem; padding: 0; border-radius: 6px }
+#palette button[aria-pressed=true] { box-shadow: inset 0 0 0 2px white }
+.remove { margin-left: auto }
+@media (max-width: 810px) { .grid { grid-template-columns: 1fr } }

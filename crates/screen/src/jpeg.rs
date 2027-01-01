@@ -48,8 +48,8 @@ fn count_from_one(jpeg: &mut [u8]) {
     }
 }
 
-/// Every JPEG has to be read with these. The decoder has faster parts with unsafe code. We build it without them, but Cargo builds it
-/// only once for the service and the app together, and there Slint asks for them. So they are turned off here as well.
+/// Keep the decoder on its safe path even when another workspace dependency
+/// enables optimized routines through Cargo feature unification.
 pub fn reading() -> DecoderOptions {
     DecoderOptions::default().set_use_unsafe(false)
 }

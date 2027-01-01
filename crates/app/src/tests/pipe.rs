@@ -14,7 +14,6 @@ use nocue_core::{
     store::Log,
 };
 use nocue_window::{HomeData, Page, ScreenData, ShellData, StageData};
-use slint::{ComponentHandle, Model};
 
 use crate::{
     app::{App, Clock},

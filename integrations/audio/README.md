@@ -12,6 +12,7 @@ Open [index.html](index.html) locally in a current browser. The whole editor is 
 | Temporarily use a playback device’s own equalizer | **noCUE Audio → Inspect this device’s driver EQ**, then **Try a temporary driver EQ** if supported |
 | Listen to Windows apps through a second output | **noCUE Audio** with a stereo .txt preset or CamillaDSP with a .yml export |
 | Apply EQ or a headphone mix to one endpoint | The .txt preset and **Equalizer APO 1.2.1 or later** |
+| Test the native Windows effect without playing sound | [Development DLL and synthetic host](#native-windows-apo-prototype) |
 
 ## Single-output EQ on Windows
 
@@ -154,6 +155,28 @@ The mix runs only when **both** channel counts match. Other layouts keep the EQ 
 The surround mixes use different delays and treble cuts for sound reaching the opposite ear from front, rear and side channels. This is a simple directional downmix. It cannot recover surround channels from stereo, create a multichannel endpoint, or provide personalised HRTFs, Dolby or DTS processing. For spatial playback on a stereo headset, Windows also offers [Windows Sonic for Headphones](https://support.microsoft.com/en-us/windows/hardware/drivers/how-to-turn-on-spatial-sound-in-windows). Use one spatial processor at a time.
 
 The EQ preamp subtracts the largest positive band gain plus **Extra gain reduction**. The layout-specific reduction above is separate. This gives the mix headroom, with no peak limiter. Other active filters can still add gain. If you hear distortion, increase the extra reduction and export again.
+
+## Native Windows APO prototype
+
+This source-only experiment runs the noCUE stereo equalizer inside a Windows Audio Processing Object (APO). It uses the same ten bands, headroom, trim and linked stereo peak limiter as the noCUE stream filter. **The prototype has no effect on Windows playback.** For listening, use the [single-output options](#single-output-eq-on-windows).
+
+From a Windows x64 source checkout with the Rust MSVC toolchain, build the DLL and run the virtual host together. This requires no receiver, headset, elevated permissions or Windows audio configuration changes.
+
+```powershell
+cargo test --locked -j1 -p nocue-audio --features apo-prototype -- --test-threads=1
+cargo build --locked -j1 -p nocue-audio --features apo-prototype --examples
+cargo run --locked -j1 -p nocue-audio --features apo-prototype --example apo_host
+```
+
+To test your own **Keep channel layout** export, append `-- "path\to\your-preset.txt"` to the `cargo run` command. The default is Dialogue. The host loads the matching `nocue_apo.dll` beside its executable, creates an in-memory property store and exercises the DLL through its COM interfaces. It compares synthetic audio with the stream filter at 44.1, 48, 96 and 192 kHz, including in-place buffers, separate buffers, silent blocks, non-finite samples and a reset. It also checks invalid presets, mismatched formats, discovery and teardown. A failed check exits with an error.
+
+MSVC may report LNK4104 for the two COM exports in the generated import library. The host resolves both entry points directly from the DLL and checks that the server releases its objects.
+
+The prototype accepts one input and one output with matching stereo float32 formats. Each instance reads the complete EQ-only preset at initialization from the system effects property store, under property key `{47050B06-9CDF-4C99-B048-A269172CEF57},2`. A missing property leaves the signal unchanged. A malformed preset fails initialization. Create a new instance to change presets.
+
+**Deployment and removal.** The DLL has no self-registration function. Keep it in the build folder. The test exits without leaving a registered component, so no uninstall or device reset is needed. The normal noCUE installer does not include the experimental DLL or test host.
+
+Before any playback trial, a driver developer needs to integrate the effect with a specific virtual render endpoint in an isolated Windows test system. Follow [Microsoft’s APO implementation and registration guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/implementing-audio-processing-objects) and [SysVAD sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/sysvad-virtual-audio-device-driver-sample/). The remaining work includes a signed component package with endpoint-specific effect registration, validated property provisioning, nonpageable processing code and data, playback and latency checks, and a tested return to the original driver after package removal. The in-memory host cannot verify those steps.
 
 ## Scope and verification
 

@@ -4,7 +4,6 @@
 
 use nocue_core::scene::Scene;
 use nocue_window::{Choice, MainWindow, Page, WhoseData};
-use slint::ComponentHandle;
 
 use crate::{
     app::App,
@@ -74,14 +73,14 @@ impl WhoseBar {
             (None, None) => format!("This is {usual}, for whenever no scene says otherwise."),
         };
         // "This is the usual lights" would be no English.
-        data.set_text(text.replace("This is the usual lights", "These are the usual lights").into());
+        data.set_text(text.replace("This is the usual lights", "These are the usual lights"));
         let (label, id) = match (scene, deciding) {
             (Some(_), _) => ("Change what is usual".to_string(), USUAL.to_string()),
             (None, Some(on)) => (format!("Change {} instead", on.name), on.id.clone()),
             (None, None) => (String::new(), String::new()),
         };
-        data.set_other_label(label.into());
-        data.set_other(id.into());
+        data.set_other_label(label);
+        data.set_other(id);
         let all = session.scenes().iter().map(|s| choice(s.id.as_str(), s.name.as_str(), if has(s) { "Its own" } else { "" }));
         let all = std::iter::once(choice(USUAL, "Usual", "")).chain(all);
         data.set_choices(self.choices.choices(all, scene.map_or(USUAL, |s| &s.id)));

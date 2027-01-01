@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.local {color:var(--mint);font-weight:620;margin-bottom:10px}
+.panel {background:var(--card);border-radius:23px;padding:var(--space);margin-top:18px}
+input,textarea,select,pre {display:block;width:100%;min-width:0;max-width:100%;border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--page);color:var(--ink);font:inherit}
+label {display:block;margin:10px 0 6px;font-weight:560}
+textarea,pre {font:.9rem/1.5 Consolas,monospace;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;max-height:290px;overflow:auto}
+.file input {margin-top:7px}
+p:empty,pre:empty {display:none}
+#checks,#readout {width:100%}
+#checks label {display:grid;grid-template-columns:1fr minmax(105px,40%);gap:6px;align-items:center;font-weight:450}
+#checks select {padding:7px}
+#readout {padding:14px 0 0;font-size:.92rem;color:var(--mint);font-variant-numeric:tabular-nums}
+#save {margin-top:12px}
+input:read-only:not([type=file]),select:disabled,button:disabled {opacity:.65}
+button:disabled {cursor:default}
+#error,#status {color:var(--warn)}
+.wide {overflow-x:auto}
+table {width:100%;margin-top:14px;font-size:.91rem;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td {text-align:left;padding:9px 8px;border-bottom:1px solid var(--line)}
+td:nth-child(7) {color:var(--mint)}
+td:nth-child(9) {color:var(--warn)}
+@media (max-width:650px) {#checks label {grid-template-columns:1fr}}

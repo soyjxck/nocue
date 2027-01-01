@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use nocue_core::{config::CoolingConfig, import::IcueImport, state::AlertLevel};
 use nocue_window::{MainWindow, MessageCard, Mood as MoodLook, Page, QuestionData, ShellData, TickRow};
-use slint::{ComponentHandle, SharedString};
 
 use crate::{
     app::{App, Core},
@@ -100,7 +99,7 @@ pub struct Shell {
     pub wants_to_quit: bool,
     profiles: Rows<TickRow>,
     pictures: Rows<TickRow>,
-    notes: Rows<SharedString>,
+    notes: Rows<String>,
 }
 
 impl Default for Shell {
@@ -164,10 +163,10 @@ impl Shell {
         let coolant = session.coolant();
         let limit = session.cooling().map_or(CoolingConfig::default().critical_coolant, |c| c.critical_coolant);
         let fahrenheit = session.fahrenheit();
-        data.set_coolant(coolant.map(|c| format!("{}°", units::number(units::from_celsius(c, fahrenheit), 1))).unwrap_or_default().into());
+        data.set_coolant(coolant.map(|c| format!("{}°", units::number(units::from_celsius(c, fahrenheit), 1))).unwrap_or_default());
         data.set_coolant_mood(mood(coolant.map_or(Mood::Good, |c| advice::closeness(c, limit))));
         let spoken = coolant.map(|c| format!("Coolant {}", units::temperature(c, fahrenheit, 1))).unwrap_or_default();
-        data.set_coolant_spoken(spoken.into());
+        data.set_coolant_spoken(spoken);
         // The home page says so itself.
         let banner = advice::banner(session.situation());
         data.set_has_banner(banner.is_some());

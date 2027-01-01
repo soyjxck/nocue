@@ -68,6 +68,11 @@ Both programs are linked statically. The installer puts `licenses.txt` beside th
 | [zune-jpeg](https://crates.io/crates/zune-jpeg), Caleb Etemesi | MIT OR Apache-2.0 OR Zlib | Pictures for the pump screen |
 | [jpeg-encoder](https://crates.io/crates/jpeg-encoder), Volker Ströbel | (MIT OR Apache-2.0) AND IJG | What is sent to the pump screen |
 | [skrifa](https://crates.io/crates/skrifa), Google | MIT OR Apache-2.0 | Text on the pump screen, from the fonts of Windows |
-| [Slint](https://slint.dev), SixtyFPS GmbH | GPL-3.0-only, among others | The window and the tray icon |
+| [GPUI and gpui_platform_windows](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1), Zed Industries and contributors | Apache-2.0 | Desktop views, D3D11 rendering and the Windows event loop |
+| [async-channel](https://crates.io/crates/async-channel) | MIT OR Apache-2.0 | Event delivery |
+| [raw-window-handle](https://crates.io/crates/raw-window-handle) | MIT OR Apache-2.0 OR Zlib | Window handles |
+| [svgtypes](https://crates.io/crates/svgtypes) | Apache-2.0 OR MIT | Parsing icons for GPUI |
+| [unicode-segmentation](https://crates.io/crates/unicode-segmentation) | MIT OR Apache-2.0 | Editing text by grapheme |
+| [bytemuck](https://crates.io/crates/bytemuck) | Zlib OR Apache-2.0 OR MIT | Access to pixel bytes |
 
-noCUE uses Slint under version 3 of the GPL, so that is the version that applies to `noCUE.exe` as a whole. The jpeg-encoder library is based in part on the work of the Independent JPEG Group.
+The jpeg-encoder library is based in part on the work of the Independent JPEG Group.

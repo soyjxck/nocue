@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opt-in public views shared by the local API and nocuectl. Do not return
 //! raw device paths, serial numbers, macros, private media or process names.
+pub mod community;
 pub mod controls;
 
 use nocue_core::{

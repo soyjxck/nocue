@@ -11,7 +11,7 @@ mod demo;
 #[allow(unsafe_code)]
 mod desktop;
 mod firmware;
-#[cfg(any(test, debug_assertions, feature = "demo"))]
+#[cfg(any(test, feature = "demo"))]
 mod headless;
 mod icons;
 mod integrations;
@@ -22,6 +22,7 @@ mod pages;
 mod parts;
 mod preview;
 mod rows;
+mod runner;
 mod runtime;
 mod shell;
 mod stage;
@@ -46,7 +47,6 @@ use logic::{
     alarms::Order,
 };
 use parts::{AppParts, Companion, Desk};
-use slint::PlatformError;
 use toasts::Toasts;
 
 /// Start with only the tray icon, as at sign-in.
@@ -62,11 +62,13 @@ const SERVICE: &str = "noCUE";
 /// In debug builds, or with the feature "demo":
 /// noCUE.exe --demo                   the same app with a pretend cooler, for trying things without hardware
 /// noCUE.exe --demo --full            the same with a PC full of devices
+///
+/// With the feature "demo":
 /// noCUE.exe --render-demo FOLDER     draws the pages to PNG files and exits, without showing a window. A word after the folder
 ///                                    draws only the pictures with that word in their name
 fn main() -> ExitCode {
     let options: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(any(test, debug_assertions, feature = "demo"))]
+    #[cfg(any(test, feature = "demo"))]
     if let [option, folder, rest @ ..] = options.as_slice()
         && option == "--render-demo"
     {
@@ -94,7 +96,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformError> {
+fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
     let name = if is_demo { "noCUE.App.Demo" } else { "noCUE.App" };
     let Some(_claim) = desktop::claim(name) else {
         if !tray_only {
@@ -107,16 +109,8 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     desktop::introduce(toasts::APP_ID);
     logic::units::use_separators(desktop::separators());
     desktop::allow_dark_menus();
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .renderer_name("software".into())
-        .with_winit_window_attributes_hook(icons::with_taskbar_icon)
-        .select()?;
-
-    let mail = mail::Mail::new(|| {
-        // Only fails when the app is ending.
-        let _ = slint::invoke_from_event_loop(runtime::collect_mail);
-    });
+    let event_loop = runner::EventLoop::new()?;
+    let mail = mail::Mail::new(runner::mail_ready);
     let (parts, desk) = outside(is_demo, is_full);
     let service = parts.service.clone();
     let clock = app::Clock { now, wall: desktop::local_time };
@@ -136,16 +130,14 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     let ui = runtime::Ui::new(application);
 
     // Without it, colours don't follow Windows and a second launch does nothing. No reason not to start.
-    let looks_again = slint::Timer::default();
+    let looks_again = runtime::Timer::default();
     let link = std::rc::Rc::downgrade(&ui);
     let _listener = desktop::Listener::new(name, move |news| {
         let Some(ui) = link.upgrade() else { return };
         match news {
-            News::ShowWindow => {
-                let _ = ui.open_window();
-            }
+            News::ShowWindow => runner::post(runner::Event::Show),
             // Windows says so many times for one change. Once it is quiet is early enough.
-            News::LooksChanged => looks_again.start(slint::TimerMode::SingleShot, Duration::from_millis(80), move || ui.looks_changed()),
+            News::LooksChanged => looks_again.start(Duration::from_millis(80), move || ui.looks_changed()),
             News::End => ui.end(),
         }
     });
@@ -168,15 +160,11 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
             });
         }
     }));
-    if !tray_only {
-        ui.open_window()?;
-        #[cfg(any(test, debug_assertions, feature = "demo"))]
-        if let Some(page) = demo::first_page().filter(|_| is_demo) {
-            ui.act(move |app| app.go_to(page));
-        }
-    }
-    ui.add_tray_icon()?;
-    let ended = slint::run_event_loop_until_quit();
+    #[cfg(any(test, debug_assertions, feature = "demo"))]
+    let first_page = demo::first_page().filter(|_| is_demo);
+    #[cfg(not(any(test, debug_assertions, feature = "demo")))]
+    let first_page = None;
+    let ended = event_loop.run(ui.clone(), tray_only, first_page);
     if let Some(user) = user {
         user.close();
     }
@@ -200,9 +188,7 @@ fn outside(is_demo: bool, is_full: bool) -> (AppParts, Arc<dyn Desk>) {
 
 /// A notification was clicked. Windows says so on a thread of its own.
 fn on_click(target: &str) {
-    let target = target.to_string();
-    // Only fails when the app is ending.
-    let _ = slint::invoke_from_event_loop(move || runtime::follow(target));
+    runner::post(runner::Event::Follow(target.to_owned()));
 }
 
 /// Since the program started.

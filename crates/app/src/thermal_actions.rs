@@ -152,7 +152,7 @@ fn reserved(core: &Core) -> bool {
     crate::firmware::install_block(core).is_some() || core.updates.starting_setup || core.backups.writing()
 }
 
-pub fn show(core: &Core, data: &SettingsData<'_>, sources: &mut Rows<Choice>) {
+pub fn show(core: &Core, data: &SettingsData, sources: &mut Rows<Choice>) {
     let thermal = &core.thermal;
     let Rule { source, limit } = thermal.rule;
     let fahrenheit = core.session.fahrenheit();
@@ -175,7 +175,7 @@ pub fn show(core: &Core, data: &SettingsData<'_>, sources: &mut Rows<Choice>) {
         None if !thermal.enabled => "Use the installed release without administrator rights.".into(),
         None => "No live reading. Choose an available sensor.".into(),
     };
-    data.set_thermal_reading(reading.into());
+    data.set_thermal_reading(reading);
     let status = if let Some(action) = &thermal.action {
         format!("Armed. {} once. Keep noCUE running.", action.label())
     } else if thermal.choosing {
@@ -187,7 +187,7 @@ pub fn show(core: &Core, data: &SettingsData<'_>, sources: &mut Rows<Choice>) {
     } else {
         "Off. Choose a local app or a Windows shutdown. You will confirm first.".into()
     };
-    data.set_thermal_status(status.into());
+    data.set_thermal_status(status);
 }
 
 pub fn arm(app: &mut App, owner: Option<WindowId>, shutdown: bool) {
@@ -345,7 +345,6 @@ pub fn poll(app: &mut App) {
 }
 
 fn poll_with(app: &mut App, focused: bool, run: impl FnOnce(&mut App, Action, Duration)) {
-    use slint::ComponentHandle;
     let thermal = &app.core.thermal;
     let Some(action) = &thermal.action else { return };
     let now = app.core.now();
@@ -362,7 +361,7 @@ fn poll_with(app: &mut App, focused: bool, run: impl FnOnce(&mut App, Action, Du
         cancel(app);
         return;
     };
-    let visible = open.window.window().is_visible() && !open.window.window().is_minimized() && !open.shell.wants_to_quit;
+    let visible = open.window.is_visible() && !open.window.is_minimized() && !open.shell.wants_to_quit;
     let Some(dialog) = open.shell.question().filter(|q| matches!(q.body, Body::Countdown) && visible) else {
         cancel(app);
         return;

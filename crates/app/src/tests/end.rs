@@ -13,7 +13,6 @@ use nocue_core::{
     option::OptionValue,
 };
 use nocue_window::{DevicesData, LightingData, MainWindow, Page, ShellData};
-use slint::{ComponentHandle, Model};
 
 use crate::{
     app::{App, Clock},

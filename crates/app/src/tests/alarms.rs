@@ -153,7 +153,7 @@ fn try_out(desk: DemoDesk) -> (Vec<Order>, String) {
         settings.invoke_test_warning();
         s.catch_up();
         assert!(settings.get_can_test(), "it can be tried again");
-        (told(&desk), settings.get_test_result().into())
+        (told(&desk), settings.get_test_result())
     };
     std::thread::spawn(press).join().expect("nobody panics here")
 }

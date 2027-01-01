@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![deny(unsafe_code)]
 mod commands;
+mod community;
 mod firmware;
 mod mcp;
 mod monitor;
@@ -20,6 +21,8 @@ const HELP: &str = "noCUE command line
   nocuectl [--demo] [--json] status|diagnose|devices|channels|sensors|alerts|controls|scenes|history
   nocuectl [--demo] [--json] profiles|settings|lcd|zones
   nocuectl [--demo] [--json] firmware
+  nocuectl [--demo] [--json] community       (redacted readings for the local reviewer)
+  nocuectl [--json] replay FILE [status|channels|sensors|devices|zones]
   nocuectl [--json] firmware PID [version]    (offline Corsair USB lookup)
   nocuectl [--demo] [--json] pairing         (receiver status)
   nocuectl [--json] pairing watch PID        (live Fn + Delete guide for 2B02, 2B0F or 2B21)
@@ -62,9 +65,18 @@ fn run() -> Result<(), String> {
         }
         args.remove(0);
     }
+    if let [action, tail @ ..] = args.as_slice()
+        && action == "replay"
+    {
+        if demo {
+            return Err("Replay already uses offline data. Omit --demo.".into());
+        }
+        return output(community::replay(tail)?, compact);
+    }
     let mut backend: Box<dyn Backend + Send> = if demo { Box::<Demo>::default() } else { Box::<Live>::default() };
     #[cfg(debug_assertions)]
     if !demo && args.first().is_some_and(|a| a == "--simulated") {
+        demo = true;
         args.remove(0);
         backend = Box::new(Live::simulated()?);
     }
@@ -76,7 +88,10 @@ fn run() -> Result<(), String> {
         };
         return mcp::serve(backend, access).map_err(|e| e.to_string());
     }
-    let result = if let [command, mode, tail @ ..] = args.as_slice()
+    let result = if matches!(args.as_slice(), [action] if action == "community") {
+        let report = nocue_engine::public::community::capture(&backend.snapshot()?.state, demo)?;
+        serde_json::from_str(&report).map_err(|_| "Could not prepare the observation list.")?
+    } else if let [command, mode, tail @ ..] = args.as_slice()
         && command == "pairing"
         && mode == "watch"
     {
@@ -90,6 +105,10 @@ fn run() -> Result<(), String> {
         let (key, fields) = commands::parse(&args)?;
         commands::run(&mut *backend, &Access::Console, &key, &fields)?
     };
+    output(result, compact)
+}
+
+fn output(result: serde_json::Value, compact: bool) -> Result<(), String> {
     let mut out = io::stdout().lock();
     (if compact { serde_json::to_writer(&mut out, &result) } else { serde_json::to_writer_pretty(&mut out, &result) })
         .map_err(|e| e.to_string())?;

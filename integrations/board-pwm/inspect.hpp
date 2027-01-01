@@ -21,8 +21,8 @@ constexpr uint32_t known_auto = SUSI_FC_FLAG_SUPPORT_AUTO_PWM | SUSI_FC_FLAG_SUP
                                 SUSI_FC_FLAG_SUPPORT_AUTO_LOW_STOP | SUSI_FC_FLAG_SUPPORT_AUTO_LOW_LIMIT |
                                 SUSI_FC_FLAG_SUPPORT_AUTO_HIGH_LIMIT;
 constexpr char usage[] =
-    "nocue-susi (inspect|inventory) AIMB-788 --read-only [--compare-rpm CPUFAN1 SYSFAN1 SYSFAN2 SYSFAN3]\n"
-    "Inspect the system fan settings or inventory the board's fan sensors.\n"
+    "nocue-susi (inspect|inventory|diagnose) AIMB-788 --read-only [--compare-rpm CPUFAN1 SYSFAN1 SYSFAN2 SYSFAN3]\n"
+    "Inspect system fan settings, list fan sensors or cross-check both reports.\n"
     "Supply four independent RPM readings in header order. Fan writes are unavailable.\n";
 
 inline bool success(std::ostream& out, string_view operation, uint32_t status) {
@@ -116,7 +116,14 @@ constexpr std::array<BoardValue, 10> channels{{
     {SUSI_ID_HWM_FAN_OEM6, "OEM 6"},
 }};
 
-inline bool inventory(std::ostream& out, const Readings* readings) {
+// A label is a claim made by firmware. Compare the same logical fan across
+// two reports without ever using that label to choose a new SDK selector.
+struct SystemFan {
+    uint32_t rpm = 0;
+    std::size_t header = 0;
+};
+
+inline bool inventory(std::ostream& out, const Readings* readings, SystemFan* system = nullptr) {
     for (const auto& version : versions) {
         uint32_t value = 0;
         const auto status = SusiBoardGetValue(version.id, &value);
@@ -156,19 +163,20 @@ inline bool inventory(std::ostream& out, const Readings* readings) {
 #endif
         out << "  Sensor label  " << (sensor.empty() ? "unavailable" : sensor) << '\n'
             << "  Control label  " << (control.empty() ? "unavailable" : control) << '\n';
-        if (!readings) continue;
+        if (!readings && !system) continue;
 
         // Never let a label resolve overlapping speeds, a second logical CPU, or aliases.
         std::size_t match = headers.size();
         unsigned matches = 0;
-        for (std::size_t i = 0; i < readings->size(); ++i) {
-            if (close_rpm(rpm, (*readings)[i])) {
+        for (std::size_t i = 0; i < headers.size(); ++i) {
+            if (readings ? close_rpm(rpm, (*readings)[i]) : sensor == headers[i]) {
                 match = i;
                 ++matches;
             }
         }
         if (matches != 1) {
-            out << "  No unique speed match. Check the independent readings.\n";
+            out << (readings ? "  No unique speed match. Check the independent readings.\n"
+                             : "  No recognized sensor label. Check the board and SDK.\n");
             complete = false;
         } else if (seen[match] || channel.id == SUSI_ID_HWM_FAN_CPU2 ||
                    (channel.id == SUSI_ID_HWM_FAN_CPU) != (match == 0) ||
@@ -177,18 +185,21 @@ inline bool inventory(std::ostream& out, const Readings* readings) {
             complete = false;
         } else {
             seen[match] = true;
+            if (system && channel.id == fan) *system = {rpm, match};
         }
     }
     if (!count) {
         out << "No usable fan speeds. Check the board and SDK.\n";
         return false;
     }
-    if (readings) {
-        if (!complete || count != headers.size()) {
+    if (readings || system) {
+        if (!complete || count != headers.size() || (system && !system->rpm)) {
             out << "Could not match all four headers. Discard the comparison.\n";
             return false;
         }
-        out << "All four labels and speeds agree. This cannot verify the wiring.\n";
+        if (readings) out << "All four labels and speeds agree. This cannot verify the wiring.\n";
+        else out << "Four distinct label pairs agree. No independent speeds supplied. Wiring unverified.\n";
+        if (system) out << "Logical system fan label  " << headers[system->header] << '\n';
     }
     return complete;
 }
@@ -275,7 +286,7 @@ inline bool same_config(const SusiFanControl& a, const SusiFanControl& b, uint32
                                                      : x.MinRPM == y.MinRPM && x.MaxRPM == y.MaxRPM);
 }
 
-inline bool inspect(std::ostream& out, const Readings* readings) {
+inline bool inspect(std::ostream& out, const Readings* readings, const SystemFan* system = nullptr) {
     out << "SUSI system fan ID  0x" << std::hex << fan << std::dec << ". Physical header unverified.\n";
     uint32_t modes = 0, flags = 0;
     if (!success(out, "read fan capabilities", SusiFanControlGetCaps(fan, SUSI_ID_FC_CONTROL_SUPPORT_FLAGS, &modes))) {
@@ -331,7 +342,25 @@ inline bool inspect(std::ostream& out, const Readings* readings) {
         out << "No usable system fan speed. Check the fan and tachometer.\n";
         return false;
     }
-    return !readings || compare(out, rpm, *readings);
+    if (readings && !compare(out, rpm, *readings)) return false;
+    if (system) {
+        if (!close_rpm(rpm, system->rpm) || (readings && !close_rpm(rpm, (*readings)[system->header]))) {
+            out << "System fan speed disagrees with the inventory. Repeat at steady speed.\n";
+            return false;
+        }
+        out << "System fan speed stayed within 5% of the inventory.\n";
+        if (config.Mode != SUSI_FAN_CTRL_MODE_AUTO) {
+            out << "Automatic control is inactive. Check the firmware cooling policy.\n";
+        } else {
+            const auto& curve = config.AutoControl;
+            const auto minimum = curve.OpMode == SUSI_FAN_AUTO_CTRL_OPMODE_PWM ? curve.MinPWM : curve.MinRPM;
+            if (!minimum || (flags & SUSI_FC_FLAG_SUPPORT_AUTO_LOW_STOP)) {
+                out << "Possible fan stop. Check the minimum and low stop settings in firmware.\n";
+            }
+        }
+        out << "Firmware recovery and physical header unverified. Keep essential cooling independent.\n";
+    }
+    return true;
 }
 
 inline int run(int argc, const char* const* argv, std::ostream& out) {
@@ -339,7 +368,8 @@ inline int run(int argc, const char* const* argv, std::ostream& out) {
         out << usage;
         return 0;
     }
-    if ((argc != 4 && argc != 9) || (string_view(argv[1]) != "inspect" && string_view(argv[1]) != "inventory") ||
+    if ((argc != 4 && argc != 9) || (string_view(argv[1]) != "inspect" && string_view(argv[1]) != "inventory" &&
+                                    string_view(argv[1]) != "diagnose") ||
         string_view(argv[2]) != "AIMB-788" ||
         string_view(argv[3]) != "--read-only" || (argc == 9 && string_view(argv[4]) != "--compare-rpm")) {
         out << usage;
@@ -362,7 +392,12 @@ inline int run(int argc, const char* const* argv, std::ostream& out) {
     bool complete = false;
     if (identify(out)) {
         const auto* comparison = argc == 9 ? &readings : nullptr;
-        complete = string_view(argv[1]) == "inventory" ? inventory(out, comparison) : inspect(out, comparison);
+        if (string_view(argv[1]) == "diagnose") {
+            SystemFan system;
+            complete = inventory(out, comparison, &system) && inspect(out, comparison, &system);
+        } else {
+            complete = string_view(argv[1]) == "inventory" ? inventory(out, comparison) : inspect(out, comparison);
+        }
     } else {
         out << "Could not verify the Advantech AIMB-788 and BIOS identity. Skipping fan queries.\n";
     }

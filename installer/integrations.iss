@@ -1,5 +1,32 @@
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ; Explicit inputs shared by Inno Setup and tools/source.ps1. Do not ship local bridge settings.
+Source: "..\integrations\community\index.html"; DestDir: "{app}\integrations\community"; Flags: ignoreversion
+Source: "..\integrations\community\review.css"; DestDir: "{app}\integrations\community"; Flags: ignoreversion
+Source: "..\integrations\community\review.js"; DestDir: "{app}\integrations\community"; Flags: ignoreversion
+Source: "..\integrations\community\report.js"; DestDir: "{app}\integrations\community"; Flags: ignoreversion
+Source: "..\integrations\community\README.md"; DestDir: "{app}\integrations\community"; Flags: ignoreversion
+Source: "..\integrations\fan-control\build.ps1"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
+Source: "..\integrations\fan-control\setup.ps1"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
+Source: "..\integrations\firmware\fwupdtool.py"; DestDir: "{app}\integrations\firmware"; Flags: ignoreversion
+Source: "..\integrations\keyboard\legacy.js"; DestDir: "{app}\integrations\keyboard"; Flags: ignoreversion
+Source: "..\integrations\platinum\index.html"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\style.css"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\model.js"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\editor.js"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\draft.py"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\profile_xml.py"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\slot_files.py"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\inspect_slot.py"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\platinum\README.md"; DestDir: "{app}\integrations\platinum"; Flags: ignoreversion
+Source: "..\integrations\psu\index.html"; DestDir: "{app}\integrations\psu"; Flags: ignoreversion
+Source: "..\integrations\psu\editor.js"; DestDir: "{app}\integrations\psu"; Flags: ignoreversion
+Source: "..\integrations\psu\simulation.js"; DestDir: "{app}\integrations\psu"; Flags: ignoreversion
+Source: "..\integrations\psu\style.css"; DestDir: "{app}\integrations\psu"; Flags: ignoreversion
+Source: "..\integrations\psu\README.md"; DestDir: "{app}\integrations\psu"; Flags: ignoreversion
+Source: "..\integrations\slipstream\index.html"; DestDir: "{app}\integrations\slipstream"; Flags: ignoreversion
+Source: "..\integrations\slipstream\pairing.css"; DestDir: "{app}\integrations\slipstream"; Flags: ignoreversion
+Source: "..\integrations\slipstream\pairing.js"; DestDir: "{app}\integrations\slipstream"; Flags: ignoreversion
+Source: "..\integrations\slipstream\wizard.js"; DestDir: "{app}\integrations\slipstream"; Flags: ignoreversion
 Source: "..\integrations\audio\index.html"; DestDir: "{app}\integrations\audio"; Flags: ignoreversion
 Source: "..\integrations\audio\noCUE-Dialogue.txt"; DestDir: "{app}\integrations\audio"; Flags: ignoreversion
 Source: "..\integrations\audio\noCUE-Surround-51.txt"; DestDir: "{app}\integrations\audio"; Flags: ignoreversion

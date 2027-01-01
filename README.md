@@ -8,7 +8,7 @@
 
 Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
-<a href="https://github.com/soyjxck/nocue/releases/download/v0.4.0/noCUE-0.4.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.4.0 preview for Windows x64"></a>
+<a href="https://github.com/soyjxck/nocue/releases/download/v0.5.0/noCUE-0.5.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.5.0 preview for Windows x64"></a>
 &nbsp;
 <a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
 
@@ -21,7 +21,7 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)](#get-started)
 [![Rust 1.95 or newer](https://img.shields.io/badge/Rust-1.95%2B-B7410E?logo=rust&logoColor=white)](#build-from-source)
-[![Native UI using Slint](https://img.shields.io/badge/native%20UI-Slint-6E57CF)](docs/ARCHITECTURE.md)
+[![Native UI using GPUI](https://img.shields.io/badge/native%20UI-GPUI-007654)](https://github.com/soyjxck/gpui)
 [![Optional PawnIO driver](https://img.shields.io/badge/PawnIO-optional-178272)](crates/board/README.md)
 
 [![Cooling with four built-in profiles](https://img.shields.io/badge/cooling-4%20profiles-2383C4)](#set-up-your-fans)
@@ -30,19 +30,19 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 [![Five minutes of sensor history](https://img.shields.io/badge/sensor%20history-5%20min-16836C)](#lighting-and-lcd)
 [![Scenes with app and time triggers](https://img.shields.io/badge/scenes-apps%20%2B%20schedules-446CB3)](#scenes-and-preview-limits)
 [![Optional in-app updates](https://img.shields.io/badge/app%20updates-optional-247A60)](#updates-data-and-feedback)
-[![Browser firmware checks for 16 wired models](https://img.shields.io/badge/firmware-16%20wired%20models-9153B2)](docs/FIRMWARE.md)
+[![Browser firmware checks for 25 wired USB IDs](https://img.shields.io/badge/firmware-25%20wired%20USB%20IDs-9153B2)](docs/FIRMWARE.md)
 
 ### [Get started](#get-started) · [Supported hardware](docs/COMPATIBILITY.md) · [Cooling and recovery](#cooling-and-recovery)
 
-[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.4.0) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.4.0/SHA256SUMS.txt) · [Known limitations](docs/BLOCKERS.md) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
+[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.5.0) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.5.0/SHA256SUMS.txt) · [Known limitations](docs/BLOCKERS.md) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
 
 </div>
 
 ## About
 
-**Upgrading from 0.3.0?** Read the [upgrade guide](docs/DEVELOPMENT.md) and [known limitations](docs/BLOCKERS.md). [Set up case and radiator fans](docs/DEVELOPMENT.md#set-up-three-radiator-fans-and-three-case-fans), measure a fan, choose a target RPM or check [wireless pairing options](docs/CONTROL.md#wireless-pairing). Use matching builds of the service, desktop, CLI and Fan Control plugin.
+**Upgrading?** Read the [upgrade guide](docs/DEVELOPMENT.md) and [known limitations](docs/BLOCKERS.md). [Set up case and radiator fans](docs/DEVELOPMENT.md#set-up-three-radiator-fans-and-three-case-fans), measure a fan, choose a target RPM or check [wireless pairing options](docs/CONTROL.md#wireless-pairing). Use matching builds of the service, desktop, CLI and Fan Control plugin.
 
-**New in 0.4.0** · [Single-output Windows EQ](integrations/audio/README.md#single-output-eq-on-windows), [Bluetooth pairing and live receiver checks](docs/CONTROL.md#wireless-pairing), [experimental IRONCLAW link repair](integrations/slipstream/README.md), [onboard profiles for 13 keyboard IDs and seven mouse IDs](integrations/keyboard/README.md#onboard-lighting) and [PSU fan curves and boosts](crates/psu/README.md). See the [feature guide](docs/DEVELOPMENT.md#device-control-and-recovery) for firmware preparation, motherboard fans and exact limits. Tested with simulated devices.
+**Also available** · [Single-output Windows EQ](integrations/audio/README.md#single-output-eq-on-windows), [Bluetooth pairing and live receiver checks](docs/CONTROL.md#wireless-pairing), [experimental IRONCLAW link repair](integrations/slipstream/README.md), [onboard profiles for 13 keyboard IDs and seven mouse IDs](integrations/keyboard/README.md#onboard-lighting) and [PSU fan curves and boosts](crates/psu/README.md). See the [feature guide](docs/DEVELOPMENT.md#device-control-and-recovery) for firmware preparation, motherboard fans and exact limits. Tested with simulated devices.
 
 Give your radiator fans a curve based on coolant temperature, let your case fans follow your GPU and put both readings on the pump screen. A Windows service keeps the settings active when you close the app or sign out. No account or internet connection is needed for everyday use.
 
@@ -57,9 +57,19 @@ Give your radiator fans a curve based on coolant temperature, let your case fans
 | :---: | :---: | :---: |
 | [![Custom fan curve at 40 degrees](docs/images/cooling.png)](docs/images/cooling.png) | [![LED effect previews and colour controls](docs/images/lighting.png)](docs/images/lighting.png) | [![Coolant gauge and LCD face choices](docs/images/screen.png)](docs/images/screen.png) |
 
-## What’s new in 0.4.0
+## What’s new in 0.5.0
 
-Create a profile that runs radiator fans from coolant temperature and case fans from the hotter of the CPU and GPU. You can measure a single fan and set a target RPM. Setup updates the app, service and [CLI and MCP server](docs/CONTROL.md) together. Rebuild the optional Fan Control plugin for protocol 4. The [release notes](docs/releases/0.4.0.md) cover the upgrade and testing limits.
+The desktop app now runs on [our GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1) with Direct3D 11. The compact sidebar keeps the fan curve and point editor together, and the Lighting page fits all 29 effects at the smallest supported size. Use **Ctrl+1** through **Ctrl+8** to switch pages. Closing the window returns the app to the tray and releases the graphics session.
+
+The [release notes](docs/releases/0.5.0.md) cover upgrading from 0.4.0 and the limits of the new tools.
+
+The [local tools guide](integrations/index.html) now includes a [pairing wizard](integrations/slipstream/README.md), [PSU curve simulator](integrations/psu/README.md), [K95 Platinum editor](integrations/platinum/README.md) and [legacy keyboard drafts](integrations/keyboard/README.md#offline-keyboard-drafts). The [Fan Control plugin](integrations/fan-control/README.md) can combine heat and fan requests for supplemental case airflow. The [Windows firmware checker](integrations/firmware/README.md#review-saved-windows-fwupdtool-reports) works from saved files. The [native audio effect](integrations/audio/README.md#native-windows-apo-prototype) runs in a synthetic test host.
+
+**Help test a device.** Open **Settings → Copy readings → Open reviewer**. Choose one device, check the file and decide whether to share it. The [community guide](integrations/community/README.md) explains how to compare reports and replay them without a service. Nothing is uploaded automatically. See [what still needs hardware](docs/BLOCKERS.md).
+
+## Cooling profiles and integrations
+
+Create a profile that runs radiator fans from coolant temperature and case fans from the hotter of the CPU and GPU. You can measure a single fan and set a target RPM. Setup updates the app, service and [CLI and MCP server](docs/CONTROL.md) together. Rebuild the optional Fan Control plugin for protocol 4. The [0.4.0 release notes](docs/releases/0.4.0.md) cover the upgrade and testing limits.
 
 | Want to… | Start here |
 | --- | --- |
@@ -80,7 +90,7 @@ See the [device additions and remaining limits](docs/COMPATIBILITY.md#additions-
 
 1. **Check your hardware.** You need 64-bit Windows 10 build 19041 or newer, or Windows 11, on x64. For USB devices, look for `VID_1B1C` and the four digits after `PID_` in Device Manager → Properties → Details → Hardware Ids. Compare them with the [compatibility tables](docs/COMPATIBILITY.md).
 2. **Quit iCUE from its tray menu** and close other tools controlling the same channels. You can keep iCUE installed. While iCUE is running, noCUE suspends normal control.
-3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.4.0/noCUE-0.4.0-x64.exe).** It installs the desktop app and an automatic Windows service. The installer has a detached noCUE signature. Windows may show “Unknown publisher” because the preview has no Authenticode certificate. The service installation needs administrator approval.
+3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.5.0/noCUE-0.5.0-x64.exe).** It installs the desktop app and an automatic Windows service. The installer has a detached noCUE signature. Windows may show “Unknown publisher” because the preview has no Authenticode certificate. The service installation needs administrator approval.
 4. **Choose the optional components.** Setup can disable iCUE at sign-in. It also offers [PawnIO](https://pawnio.eu/), a separate driver for supported CPU temperature, package power, memory sensors and memory lighting. Installing it requires an internet connection. You can skip it for USB cooling, supported LCDs and USB lighting.
 5. **Open Home and Devices.** Check the coolant reading and the RPM of each connected motor. Commander Core `0C32` is enabled by default. Other supported cooler models ask for permission. Choose **Not now** if you're unsure. You can change this under **Devices → your controller → Who controls it**.
 6. **Keep warnings visible.** In **Settings**, enable **Start with Windows** and **Warnings**, then select **Show a test**. The service can run without the tray app, but the tray app delivers notifications.
@@ -88,16 +98,16 @@ See the [device additions and remaining limits](docs/COMPATIBILITY.md#additions-
 <details>
 <summary>Check the installer download in PowerShell</summary>
 
-For a manual signature check, download the [installer signature](https://github.com/soyjxck/nocue/releases/download/v0.4.0/noCUE-0.4.0-x64.exe.sig) beside the installer. From a trusted copy of the source, run the following in PowerShell using your download path.
+For a manual signature check, download the [installer signature](https://github.com/soyjxck/nocue/releases/download/v0.5.0/noCUE-0.5.0-x64.exe.sig) beside the installer. From a trusted copy of the source, run the following in PowerShell using your download path.
 
 ```powershell
-.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.4.0-x64.exe"
+.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.5.0-x64.exe"
 ```
 
-Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.4.0/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
+Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.5.0/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
 
 ```powershell
-$file = 'noCUE-0.4.0-x64.exe'
+$file = 'noCUE-0.5.0-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
     throw 'The installer does not match this release.'
@@ -196,6 +206,7 @@ cargo build --locked -p nocue-app
 cargo run --locked -p nocuectl -- --demo diagnose
 cargo run --locked -p nocue-app -- --demo
 cargo run --locked -p nocue-app -- --demo --full
+cargo run --locked -p nocue-app --features demo -- --render-demo artifacts/screens
 ```
 
 The demo uses simulated devices. Close it before starting the next demo. The packaged release omits the demo switches. To exercise the desktop app, cooling logic and service without connecting to hardware, run the focused test suites below.
@@ -211,4 +222,4 @@ The unsigned installer, corresponding source and checksums go to `artifacts\pack
 
 noCUE is an independent project and has no affiliation with Corsair. Thanks to [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub), [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) and [liquidctl](https://github.com/liquidctl/liquidctl) for their protocol research.
 
-The project source is [GPL-3.0-or-later](LICENSE). The desktop executable as a whole uses GPLv3 because it includes Slint. See [third-party licences and source references](THIRD-PARTY.md) for the complete breakdown. [Support development on Ko-fi](https://ko-fi.com/soyjack).
+The project source is [GPL-3.0-or-later](LICENSE). The desktop app uses [our GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1). See [third-party licences and source references](THIRD-PARTY.md) for the complete breakdown. [Support development on Ko-fi](https://ko-fi.com/soyjack).

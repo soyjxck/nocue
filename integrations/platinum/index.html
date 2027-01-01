@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>K95 RGB Platinum · noCUE</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="model.js"></script>
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header>
+    <div><strong>noCUE</strong> <span>Offline profiles</span></div>
+    <div class="row">
+      <button id="sample">Load sample</button>
+      <button id="open">Open draft…</button>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+      <button id="save" class="primary">Download draft</button>
+    </div>
+  </header>
+  <main>
+    <h1>K95 RGB Platinum</h1>
+    <p>USB 1B2D · Firmware 3.29 · Bootloader 3.03 · UK / ISO</p>
+    <p class="warning">This page only edits draft files. It never opens a device or runs a macro. Keep originals and downloads private.</p>
+    <details>
+      <summary>Open a copy of an iCUE hardware profile or slot</summary>
+      <p>Use Python 3.10 or later in this folder to convert a copy. For example, in PowerShell run</p>
+      <pre>python -B inspect_slot.py ".\copy.cueprofiledata" --output ".\desk.json"</pre>
+      <p>Then choose <b>Open draft</b> and select desk.json. You can also convert a copied PROFILE.ZIP or a folder containing one slot. Add <code>--slot 1</code>, <code>--slot 2</code> or <code>--slot 3</code> for a numbered dump. See <a href="README.md">the format guide</a>.</p>
+      <p>Drafts omit data needed to restore a slot. Keep the source files. Changes stay in this tab until downloaded.</p>
+    </details>
+    <div id="status" role="status" aria-live="polite"></div>
+    <section id="identity">
+      <div class="row">
+        <label class="wide">Draft name<input id="name" maxlength="160" autocomplete="off"></label>
+        <label>Slot label<select id="slot">
+          <option value="">Unknown</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
+        </select></label>
+        <div class="source"><small>Source</small><b id="source"></b></div>
+        <button id="reset">Revert changes</button>
+      </div>
+      <div id="notes"></div>
+      <details>
+        <summary>Indicators and Win Lock</summary>
+        <div class="row" id="indicators"></div>
+        <div class="row" id="flags"></div>
+      </details>
+    </section>
+    <div class="grid">
+      <section>
+        <div class="row"><h2>Lighting</h2><button id="newLayer">Add static layer</button></div>
+        <p>Top layer first. Select a layer to edit its colours.</p>
+        <div id="layers" class="list"></div>
+        <div id="lightEdit">
+          <div class="row">
+            <label class="wide">Layer name<input id="layerName" maxlength="160"></label>
+            <label class="check"><input id="enabled" type="checkbox">Enabled</label>
+          </div>
+          <label>LED selection<textarea rows="2" id="selection" maxlength="4096" spellcheck="false"></textarea></label>
+          <div id="palette"></div>
+          <div class="row" id="paint">
+            <label>Colour<input id="color" type="color"></label>
+            <label class="wide">Opacity<input id="opacity" type="range" min="0" max="255"></label>
+            <output id="hex"></output>
+          </div>
+          <div class="row">
+            <button id="up">Move up</button><button id="down">Move down</button>
+            <button id="removeLight" class="remove">Remove layer</button>
+          </div>
+        </div>
+      </section>
+      <section>
+        <div class="row"><h2>Key assignments</h2><button id="newMacro">Add macro</button></div>
+        <p>Steps are editable notes. Each line describes one event.</p>
+        <div id="bindings" class="list"></div>
+        <div id="keyEdit">
+          <div class="row">
+            <label class="key">Button<input id="key" maxlength="80"></label>
+            <label class="wide">Assignment name<input id="bindingName" maxlength="160"></label>
+          </div>
+          <label>Playback label<input id="mode" maxlength="160"></label>
+          <label>Sequence<textarea id="steps" rows="7" spellcheck="false" maxlength="131072"></textarea></label>
+          <div class="row">
+            <button id="note">Download one-pass note</button>
+            <button id="removeBinding" class="remove">Remove assignment</button>
+          </div>
+          <p>For a supported G1–G6 sequence, import this single note into <b>Keyboard profiles</b> for review. It plays once if assigned manually. Repeats, hold and release triggers are dropped.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+  <noscript>Enable JavaScript to edit a local draft.</noscript>
+</body>
+</html>

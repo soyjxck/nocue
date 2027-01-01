@@ -4,7 +4,10 @@
 //!
 //! ```text
 //! fake-pc <folder> [seconds]
+//! fake-pc --replay <report.json> [seconds]
 //! ```
+//! The second form is debug-only. Set NOCUE_PIPE to an isolated name such as noCUE.Fake.Replay1.
+//! It serves the saved observations read-only and never starts the simulated PC.
 //!
 //! Settings, pictures and log are kept in that folder, and `screen.jpg` there is what the pump screen shows. The pipe is called `noCUE.Fake`, or
 //! whatever `NOCUE_PIPE` says. A debug build of the app goes to that pipe as well. Lines on the standard input are what happens to the PC: see `HELP`.
@@ -12,6 +15,8 @@
 
 mod devices;
 mod physics;
+#[cfg(debug_assertions)]
+mod replay;
 
 use std::{
     env,
@@ -55,9 +60,24 @@ quit";
 fn main() {
     let mut arguments = env::args_os().skip(1);
     let Some(folder) = arguments.next().map(PathBuf::from) else {
-        eprintln!("fake-pc <folder> [seconds]\n\n{HELP}");
+        eprintln!("fake-pc <folder> [seconds]\nfake-pc --replay <report.json> [seconds] (debug only)\n\n{HELP}");
         process::exit(2);
     };
+    if folder == Path::new("--replay") {
+        #[cfg(debug_assertions)]
+        let result = replay::run(arguments);
+        #[cfg(not(debug_assertions))]
+        let result: Result<(), &str> = Err("Replay requires a debug build of fake-pc.");
+        if let Err(problem) = result {
+            eprintln!("{problem}");
+            process::exit(1);
+        }
+        return;
+    }
+    if env::args_os().skip(2).any(|arg| arg == "--replay") {
+        eprintln!("Use fake-pc --replay <report.json> [seconds] without a settings folder.");
+        process::exit(2);
+    }
     let seconds = arguments.next().and_then(|text| text.to_str()?.parse().ok());
     if let Err(problem) = std::fs::create_dir_all(&folder) {
         eprintln!("{problem}");

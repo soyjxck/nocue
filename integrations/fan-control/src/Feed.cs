@@ -11,12 +11,13 @@ internal sealed class Feed(Func<CancellationToken, Task<Stream>> connect, Func<l
         : this(connect, now, AirflowProfile.Default) { }
 
     internal const int LifetimeMs = 3000;
-    private sealed record Sample(long At, Temperatures Values, Requests Requests);
+    private sealed record Sample(long At, Temperatures Values, Requests Requests, Detected Detected, string? Problem);
     private readonly Airflow airflow = new(profile);
     public bool InvalidProfile { get; } = profile == null;
     private readonly Sources sources = new();
     private readonly CancellationTokenSource stop = new();
     private Sample? latest;
+    private string unavailable = "Waiting for a verified noCUE service report.";
     private bool closed;
 
     internal Task? Worker { get; private set; }
@@ -33,6 +34,23 @@ internal sealed class Feed(Func<CancellationToken, Task<Stream>> connect, Func<l
     }
 
     public Temperatures Current => Latest?.Values ?? default;
+
+    public float? Automatic()
+    {
+        var sample = Latest;
+        if (Volatile.Read(ref closed)) return null;
+        return sample?.Detected.Maximum(sample.Requests) ?? 100;
+    }
+
+    // No exception text, serial numbers, USB paths or profile data in the host log.
+    public string Diagnostic()
+    {
+        if (InvalidProfile) return "Invalid FanControl.NoCue.json. Fix or remove it and restart Fan Control.";
+        var sample = Latest;
+        if (sample != null) return sample.Problem ?? sample.Detected.Describe(sample.Values);
+        return Volatile.Read(ref latest) == null ? Volatile.Read(ref unavailable) :
+            "No fresh noCUE report for three seconds. All requests at 100%.";
+    }
 
     public float? Demand(Func<Requests, int> select)
     {
@@ -83,7 +101,14 @@ internal sealed class Feed(Func<CancellationToken, Task<Stream>> connect, Func<l
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException
                                       or OperationCanceledException or InvalidDataException or JsonException)
             {
-                // Unavailable until a new verified connection delivers a complete state.
+                Volatile.Write(ref unavailable, e switch
+                {
+                    UnauthorizedAccessException => "Cannot verify or access the noCUE service. Check service permissions.",
+                    InvalidDataException => "Incompatible noCUE protocol or message. Update the plugin and service together.",
+                    JsonException => "Invalid noCUE report. Check the service version.",
+                    OperationCanceledException => "No fresh noCUE report for three seconds. All requests at 100%.",
+                    _ => "Connection unavailable. Check that the installed noCUE service is running."
+                });
             }
             if (token.IsCancellationRequested) return;
             try { await Task.Delay(1000, token).ConfigureAwait(false); }
@@ -109,7 +134,8 @@ internal sealed class Feed(Func<CancellationToken, Task<Stream>> connect, Func<l
                 long received = now();
                 deadline.Token.ThrowIfCancellationRequested();
                 if (received - started is < 0 or >= LifetimeMs) throw new TimeoutException();
-                Volatile.Write(ref latest, new Sample(received, temperatures, airflow.Next(temperatures, received)));
+                Volatile.Write(ref latest, new Sample(received, temperatures, airflow.Next(temperatures, received),
+                    sources.Detected, sources.Problem));
                 started = received;
                 deadline.CancelAfter(LifetimeMs);
             }

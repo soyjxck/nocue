@@ -33,6 +33,7 @@ pub enum Companion {
     Audio,
     Presets,
     Onboard,
+    Community,
 }
 
 impl Companion {
@@ -42,6 +43,7 @@ impl Companion {
             Self::Audio => "nocue-audio.exe",
             Self::Presets => r"integrations\audio\index.html",
             Self::Onboard => r"integrations\keyboard\onboard.html",
+            Self::Community => r"integrations\community\index.html",
         }
     }
 }

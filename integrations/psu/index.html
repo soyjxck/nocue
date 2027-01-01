@@ -1,0 +1,144 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>PSU fan curves · noCUE</title>
+  <link rel="stylesheet" href="../hub.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="simulation.js" defer></script>
+  <script src="editor.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="bar"><a href="../index.html">← noCUE tools</a><span class="badge">Offline simulation</span></div>
+      <h1>PSU fan curves</h1>
+      <p>Test a power supply curve and plan extra case airflow. All readings here are simulated. This page never connects to noCUE or a device.</p>
+    </header>
+    <noscript>Turn on JavaScript to edit and simulate curves.</noscript>
+
+    <div class="workspace">
+      <section aria-labelledby="preview-title">
+        <div class="bar">
+          <h2 id="preview-title">Temperature preview</h2>
+          <button id="reset" type="button">Reset readings</button>
+        </div>
+        <dl class="metrics" aria-live="polite">
+          <div><dt>Hotter probe</dt><dd id="hot">—</dd></div>
+          <div><dt>PSU target</dt><dd id="target">—</dd></div>
+          <div><dt>Case fan target</dt><dd id="case-target">—</dd></div>
+        </dl>
+        <svg id="plot" viewBox="0 0 540 244" role="img" aria-label="Duty by temperature in degrees Celsius"></svg>
+        <div class="legend"><span>PSU curve</span><span>Case fan curve</span></div>
+        <div class="probe">
+          <label for="vrm">VRM (°C)</label>
+          <input id="vrm-slider" type="range" min="1" max="150" step="0.25" aria-label="VRM temperature in °C">
+          <input id="vrm" type="number" min="1" max="150" step="any" required>
+        </div>
+        <div class="probe">
+          <label for="air">PSU case (°C)</label>
+          <input id="air-slider" type="range" min="1" max="125" step="0.25" aria-label="PSU case temperature in °C">
+          <input id="air" type="number" min="1" max="125" step="any" required>
+        </div>
+        <label class="line" for="fault">Test condition
+          <select id="fault">
+            <option value="none">Normal readings</option>
+            <option value="vrm">Missing VRM probe</option>
+            <option value="case">Missing case probe</option>
+            <option value="lost">PSU disconnected</option>
+            <option value="critical">Critical alert in Fan Control</option>
+            <optgroup label="Boost checks">
+              <option value="identity">Duplicate ID or wrong product</option>
+              <option value="rpm">RPM check missing</option>
+              <option value="changed">Mode or request changed</option>
+              <option value="short">Less than 270 ms left</option>
+              <option value="gap">Gap over 5 seconds</option>
+              <option value="check">Second check failed</option>
+              <option value="readback">Increase unconfirmed</option>
+            </optgroup>
+          </select>
+        </label>
+        <p id="probe-note" role="status"></p>
+      </section>
+
+      <section aria-labelledby="points-title">
+        <div class="bar"><h2 id="points-title">Curve points</h2><button id="example" type="button">Load example</button></div>
+        <p>Set 2–8 increasing temperatures from 1 to 125 °C. Keep duty level or rising from 30 to 100%. End at 100%.</p>
+        <div class="point headings" aria-hidden="true"><span>#</span><span>Temp (°C)</span><span>Duty (%)</span></div>
+        <div id="points"></div>
+        <button id="add" type="button">+ Add point</button>
+        <label for="text">noCUE curve text</label>
+        <input id="text" type="text" spellcheck="false" autocomplete="off" aria-describedby="curve-error">
+        <p class="warning" id="curve-error" role="alert"></p>
+        <div class="actions">
+          <button id="copy" type="button" class="launch" disabled>Copy curve</button>
+          <button id="save" type="button" disabled>Save curve</button>
+          <button id="open" type="button">Open JSON</button>
+          <input id="file" type="file" hidden accept=".json,application/json">
+        </div>
+        <p id="file-status" role="status"></p>
+        <p>Paste into <strong>Devices → Power supply fan → Fan curve</strong> in noCUE. Save to preview. Leave it blank there to clear the curve.</p>
+        <p>Open a saved curve or a Fan Control profile. Opening a profile also keeps its other fan settings for export.</p>
+      </section>
+    </div>
+
+    <div class="workspace lower">
+      <section aria-labelledby="boost-title">
+        <div class="bar"><h2 id="boost-title">Simulate a boost</h2><strong id="tracking">Off</strong></div>
+        <p>Choose a supply that already has a manual request. Starting checks the readings. Advance one poll at a time to see how a rise becomes the new minimum.</p>
+        <label class="line" for="model">Power supply <select id="model"></select></label>
+        <label class="line" id="mode-field" for="mode">Current mode
+          <select id="mode"><option value="auto">Automatic</option><option value="manual">Already manual</option></select>
+        </label>
+        <div id="manual" hidden>
+          <div class="fields">
+            <label>Request (%) <input id="fixed" type="number" min="0" max="100" step="any"></label>
+            <label>Fan RPM <input id="rpm" type="number" min="0" max="10000" step="any"></label>
+          </div>
+          <label class="toggle"><input id="recheck" type="checkbox"> Test different readings on the second check</label>
+          <div class="fields" id="second" hidden>
+            <label>VRM (°C) <input id="vrm2" type="number" min="1" max="150" step="any"></label>
+            <label>PSU case (°C) <input id="air2" type="number" min="1" max="125" step="any"></label>
+          </div>
+        </div>
+        <div class="bar outcome"><strong id="result-label">Existing request</strong><output id="next">—</output></div>
+        <p id="reason" role="status"></p>
+        <div class="actions">
+          <button id="start" type="button" disabled>Start simulation</button>
+          <button id="step" type="button" hidden>Next poll</button>
+          <button id="stop" type="button" hidden>Stop simulation</button>
+        </div>
+        <ol id="history" aria-label="Recent simulated polls" aria-live="polite"></ol>
+        <p class="notice"><strong>Prefer automatic PSU control.</strong> A real manual request can persist after stopping, crashing or disconnecting. A model match alone cannot verify a supply.</p>
+      </section>
+      <section aria-labelledby="case-title">
+        <h2 id="case-title">Extra case airflow</h2>
+        <p>Let a separate case fan respond to PSU heat through the optional Fan Control plugin. The preview assumes one supply and shows demand before the slowdown delay.</p>
+        <p id="fit"></p>
+        <code id="case-points"></code>
+        <p id="base"></p>
+        <button id="import-base" type="button">Keep settings from a profile</button>
+        <input id="base-file" type="file" hidden accept=".json,application/json">
+        <p class="notice"><strong>Only use supplemental case fans.</strong> Keep essential cooling independent. Use a local baseline and a header with verified automatic firmware recovery.</p>
+        <div class="actions">
+          <button id="export" type="button" class="launch" disabled>Save Fan Control profile</button>
+          <a href="../fan-control/index.html">Case fan editor</a>
+        </div>
+        <p id="export-status" role="status"></p>
+        <details>
+          <summary>Set up automatic case airflow</summary>
+          <ol>
+            <li>Follow the <a href="../fan-control/README.md">plugin guide</a>. With Fan Control closed, put <code>FanControl.NoCue.json</code> beside the plugin DLL. Keep a copy of any existing profile.</li>
+            <li>Choose <strong>noCUE PSU request</strong> for PSU heat alone or <strong>noCUE automatic request</strong> for the highest demand across detected sources. In a Linear curve, map 30 °C to 30% and 100 °C to 100%.</li>
+            <li>Mix it with the local baseline using <strong>Max</strong>. Allow immediate rises to 100%. Missing probes or a lost feed request full case airflow.</li>
+          </ol>
+        </details>
+      </section>
+    </div>
+    <footer><a href="README.md">Curve guide and limits</a></footer>
+  </main>
+</body>
+</html>

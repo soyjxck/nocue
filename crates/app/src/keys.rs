@@ -76,7 +76,7 @@ impl Editor {
         self.chosen = key;
     }
 
-    pub fn show(&mut self, core: &Core, data: &DevicesData<'_>, device: Option<&DeviceState>) {
+    pub fn show(&mut self, core: &Core, data: &DevicesData, device: Option<&DeviceState>) {
         let connected = device.filter(|d| d.connected);
         let keys = connected.map_or(&[][..], |d| d.keys.as_slice());
         let keyboard = connected.is_some_and(|d| d.kind == DeviceKind::Keyboard);
@@ -125,10 +125,10 @@ impl Editor {
         } else {
             "Use the pencil to enter a shortcut or a sequence.".into()
         };
-        data.set_key_detail(detail.into());
+        data.set_key_detail(detail);
     }
 
-    fn show_typing(&self, core: &Core, data: &DevicesData<'_>) {
+    fn show_typing(&self, core: &Core, data: &DevicesData) {
         let hands = core.keys.user.as_ref().and_then(|user| user.hands().ok());
         let map = match hands {
             Some(hands) => hands.typing_map(),
@@ -156,7 +156,7 @@ impl Editor {
             Ok(None) => "Use the pencil to choose the app and keys.".into(),
             Err(error) => error.into(),
         };
-        data.set_key_detail(detail.into());
+        data.set_key_detail(detail);
     }
 }
 
@@ -324,7 +324,6 @@ fn save(app: &mut App, device: String, key: String, job: Option<Job>) {
 #[cfg(test)]
 mod tests {
     use nocue_window::{DevicesData, Page, QuestionData, ShellData};
-    use slint::ComponentHandle;
 
     use crate::demo::{
         full::KEYBOARD,

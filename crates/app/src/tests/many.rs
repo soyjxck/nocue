@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use i_slint_backend_testing::AccessibleRole;
+use gpui::Role;
 use nocue_core::{
     config::{DeviceConfig, EffectKind, RuleKind, ScreenFace, channel_key},
     ipc::Request,
@@ -16,11 +16,10 @@ use nocue_window::{
     Choices, ColorData, CoolingData, DeviceRow, DevicesData, HomeData, LightingData, Mood, OptionLook, OptionRow, Page, QuestionData,
     ScreenData, SensorsData, ShellData, SpeedRow, StageData, StageGroup,
 };
-use slint::{Model, platform::Key};
 
 use super::{
     scene, scene_on,
-    window::{find, press},
+    window::{activate, find, press, tab_to},
 };
 use crate::demo::{
     data::OWN_PROFILE,
@@ -37,7 +36,7 @@ fn on(case: Case, page: Page) -> Scene {
 }
 
 fn names(choices: &Choices) -> Vec<String> {
-    choices.items.iter().map(|c| c.name.into()).collect()
+    choices.items.iter().map(|c| c.name).collect()
 }
 
 /// What stands on the stage of the page on show, by device.
@@ -51,7 +50,7 @@ fn turning(s: &Scene) -> usize {
 }
 
 fn chosen(choices: &Choices) -> Option<String> {
-    choices.items.row_data(usize::try_from(choices.current).ok()?).map(|c| c.name.into())
+    choices.items.row_data(usize::try_from(choices.current).ok()?).map(|c| c.name)
 }
 
 // Home
@@ -211,12 +210,12 @@ fn all_lights_are_never_more_than_two_clicks_away() {
     assert_eq!((lighting.get_shows_devices(), stage.get_parts().row_count(), stage.get_pictures().row_count()), (false, 11, 11));
     // The device is in the list, so only everything and a single part stand beside it.
     assert_eq!((names(&lighting.get_targets()), chosen(&lighting.get_targets())), (vec!["Everything".into()], None));
-    lighting.invoke_choose_part(format!("{HUB}/chain-07").into());
+    lighting.invoke_choose_part(format!("{HUB}/chain-07"));
     s.catch_up();
     assert_eq!(names(&lighting.get_targets()), ["Everything", "QX RGB 7"]);
     assert_eq!((lighting.get_selected_part(), lighting.get_has_light()), (7, true));
     // Clicking it again goes back to its device.
-    lighting.invoke_choose_part(format!("{HUB}/chain-07").into());
+    lighting.invoke_choose_part(format!("{HUB}/chain-07"));
     assert_eq!(chosen(&lighting.get_devices()).as_deref(), Some("iCUE LINK System Hub"));
     assert_eq!((lighting.get_selected_part(), chosen(&lighting.get_targets())), (-1, None));
 }
@@ -230,7 +229,7 @@ fn a_device_and_its_parts_can_have_effects_of_their_own() {
     lighting.invoke_choose_part(HUB.into());
     assert_eq!((lighting.get_effect(), lighting.get_can_follow()), (-1, false));
     lighting.invoke_choose_effect(EffectKind::Breathing.name().into());
-    lighting.invoke_choose_part(format!("{HUB}/chain-00").into());
+    lighting.invoke_choose_part(format!("{HUB}/chain-00"));
     assert!(lighting.get_note().starts_with("H150i does the same as the rest of iCUE LINK System Hub."), "{}", lighting.get_note());
     lighting.invoke_choose_effect(EffectKind::Spinner.name().into());
     assert_eq!((own()[HUB].kind, own()[&format!("{HUB}/chain-00")].kind), (EffectKind::Breathing, EffectKind::Spinner));
@@ -390,7 +389,7 @@ fn what_nocue_cannot_control_yet_is_named_at_the_end() {
     assert_eq!(data.get_strangers(), "noCUE has also found this, but can't control it yet: MM700 RGB.");
     assert_eq!(data.get_nothing(), "");
     s.scroll_to_end();
-    find(&s, AccessibleRole::Text, "noCUE has also found this");
+    find(&s, Role::Label, "noCUE has also found this");
     let small = std::thread::spawn(|| {
         let s = scene(Case::Normal);
         s.open(Page::Devices);
@@ -453,19 +452,15 @@ fn the_page_of_a_device_says_everything_about_it() {
 fn a_device_can_be_opened_and_left_with_the_keyboard() {
     let s = on(Case::Normal, Page::Devices);
     let data = s.data::<DevicesData>();
-    // Pairing guide and Fan groups precede the individual devices.
-    press(&s, Key::Tab);
-    press(&s, Key::Tab);
-    press(&s, Key::Tab);
-    press(&s, Key::Tab);
-    press(&s, Key::Return);
+    tab_to(&s, Role::Button, "iCUE LINK LCD");
+    press(&s, "enter");
     assert_eq!((data.get_is_open(), data.get_name().as_str()), (true, "iCUE LINK LCD"));
     // The focus is on the way back, and after that where it was before.
-    press(&s, " ");
+    press(&s, "space");
     assert!(!data.get_is_open());
-    press(&s, Key::Return);
+    press(&s, "enter");
     assert_eq!((data.get_is_open(), data.get_name().as_str()), (true, "iCUE LINK LCD"));
-    press(&s, Key::Escape);
+    press(&s, "escape");
     assert!(!data.get_is_open());
     assert_eq!(s.data::<ShellData>().get_page(), Page::Devices);
 }
@@ -474,10 +469,10 @@ fn a_device_can_be_opened_and_left_with_the_keyboard() {
 fn the_pairing_guide_is_reachable_with_the_keyboard() {
     let s = on(Case::Normal, Page::Devices);
     let data = s.data::<DevicesData>();
-    press(&s, Key::Tab);
-    press(&s, Key::Return);
+    tab_to(&s, Role::Button, "Pairing guide");
+    press(&s, "enter");
     assert!(data.get_pairing());
-    press(&s, Key::Escape);
+    press(&s, "escape");
     assert!(!data.get_pairing());
     assert_eq!(s.data::<ShellData>().get_page(), Page::Devices);
 }
@@ -602,7 +597,7 @@ fn a_device_and_its_fans_can_be_renamed() {
     };
     data.invoke_rename();
     assert!(question.get_text().contains("iCUE LINK System Hub"), "{}", question.get_text());
-    question.invoke_entry_edited("x".repeat(61).into());
+    question.invoke_entry_edited("x".repeat(61));
     assert!(!question.get_can_accept());
     rename("  Radiators ");
     assert_eq!((data.get_name().as_str(), stored(&s, HUB).name.as_deref()), ("Radiators", Some("Radiators")));
@@ -799,9 +794,8 @@ fn a_cooler_that_nobody_has_tried_is_asked_about_first() {
     assert!(s.data::<ShellData>().get_attention());
 
     // "Not now" is an answer as well, and says where it can be changed.
-    find(&s, AccessibleRole::Button, "Let noCUE control it");
-    find(&s, AccessibleRole::Button, "Not now").invoke_accessible_default_action();
-    s.catch_up();
+    find(&s, Role::Button, "Let noCUE control it");
+    activate(&s, Role::Button, "Not now");
     assert_eq!(stored(&s, COOLER).control, Some(false));
     assert!(s.notice().contains("under Devices"), "{}", s.notice());
     s.pass(1);

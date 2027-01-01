@@ -2,7 +2,7 @@
 
 In the Windows 0.4.0 preview, open **Devices** to find eligible wired devices, check a model with Corsair or review a pending firmware pause. **Settings > Updates** is for noCUE itself. The [read-only command](../../docs/CONTROL.md#firmware-checks) `nocuectl firmware` shows the service’s handoff state. Use `nocuectl firmware 1BAC 1.6.26` for an offline lookup.
 
-The Python checker (`integrations.firmware.check`) can review saved reports, compare firmware with signed LVFS records and find [pairing steps for your model](#pair-a-wireless-device). It cannot open a device, contact a service, launch a browser, modify a pause, install firmware or change pairings. A separate [SABRE PRO CS updater](#sabre-pro-cs-updater) can ask Linux fwupd to install one reviewed upgrade.
+The Python checker (`integrations.firmware.check`) can review saved reports, compare firmware with signed LVFS records and find [pairing steps for your model](#pair-a-wireless-device). It cannot open a device, contact a service, launch a browser, modify a pause, install firmware or change pairings. You can also [review saved Windows fwupdtool reports](#review-saved-windows-fwupdtool-reports) offline. A separate [SABRE PRO CS updater](#sabre-pro-cs-updater) can ask Linux fwupd to install one reviewed upgrade.
 
 Run the Python commands from the repository root or installation folder with Python 3.11 or newer. The basic check needs only the standard library.
 
@@ -36,6 +36,26 @@ Use the four hexadecimal digits following `PID_` in a Corsair `VID_1B1C` hardwar
 
 The second group includes K70 RGB PRO `1BC6` with overlapping driver paths, MAKR 75, selected wireless keyboards and mice on USB, and selected receivers. A receiver ID never selects its radio child. The [local inventory](../../crates/known/devices.csv) supplies the product names for this cross-reference. Corsair must confirm each individual variant. Never run another updater alongside a noCUE session controlling the same device.
 
+For a Commander CORE cooler, record the controller and ELITE LCD versions separately. [Corsair’s error icon guide](https://help.corsair.com/hc/en-us/articles/4418659064077) distinguishes a missing pump speed signal from a general LCD fault. Never reseat a pump cap while powered. Keep cooling active and contact support before attempting recovery.
+
+### Wired Web Hub keyboards
+
+These keyboards require a login that noCUE’s firmware readback does not support. **Guide only.** Resolve any previous update or pause first. Use a PC free of noCUE and competing device tools. Have another input device ready and connect one matching keyboard directly by USB. In [Web Hub](https://www.corsair.com/web-hub/index.html), confirm the exact keyboard before allowing access.
+
+| Keyboard and local USB ID | Corsair’s instructions |
+| --- | --- |
+| [GALLEON 100 SD](https://www.corsair.com/us/en/explorer/gamer/keyboards/galleon-100-sd/) `2B0C` | Check for keyboard firmware under **Device Settings**. The guide lists a separate Stream Deck update step and a recovery procedure specific to GALLEON. |
+| [CLIPPER PRO MINI 60](https://www.corsair.com/us/en/explorer/gamer/keyboards/clipper-pro-mini-60/) `2B31` | Select the keyboard and look for a firmware update. Follow only the prompts for this model. |
+
+Keep the tab open, the PC awake and the keyboard connected until the process finishes. If interrupted, keep power connected and [contact Corsair](https://help.corsair.com/hc/en-us) with the model, version and last Web Hub step. noCUE cannot verify the result.
+
+~~~powershell
+python -B -m integrations.firmware.check --pid 2B0C
+python -B -m integrations.firmware.check --pid 2B31 --json
+~~~
+
+### Wireless Web Hub models
+
 For an independent Web Hub check, charge the device, use direct USB connections and confirm the selected target in the browser. Follow only instructions shown for the exact product. Leave the tab open, the PC awake and the devices connected until complete. If interrupted, keep power connected and [contact Corsair](https://help.corsair.com/hc/en-us).
 
 | Product and local USB ID | Where to check in Web Hub |
@@ -45,8 +65,6 @@ For an independent Web Hub check, charge the device, use direct USB connections 
 | SABRE v2 PRO WIRELESS [CF](https://www.corsair.com/us/en/explorer/gamer/mice/sabre-v2-pro-wireless-cf/) `2B25` or [MG](https://www.corsair.com/us/en/explorer/gamer/mice/sabre-v2-pro-wireless-mg/) `2B29` | Select the matching receiver and use **Device Setting > Check for Updates**. |
 | [SABRE v3 PRO PureVector](https://www.corsair.com/us/en/explorer/gamer/mice/sabre-v3-pro-purevector-ultralight/) family, mouse `2B43` or receiver `2B42` | Verify the variant first. Check the cabled mouse and its receiver separately via **Add Device > Device Settings > Check for Updates**. Finish each check before changing connections. |
 | [VANGUARD 96 WIRELESS](https://www.corsair.com/us/en/p/keyboards/ch-91f901e-na/vanguard-96-wireless-mechanical-gaming-keyboard-ch-91f901e-na) `2B0F` | Look under **Device Settings**. |
-
-For a Commander CORE cooler, record the controller and ELITE LCD versions separately. [Corsair’s error icon guide](https://help.corsair.com/hc/en-us/articles/4418659064077) distinguishes a missing pump speed signal from a general LCD fault. Never reseat a pump cap while powered. Keep cooling active and contact support before attempting recovery.
 
 ## Handle an interrupted or completed check
 
@@ -148,6 +166,30 @@ The example cabinet and device export are placeholders for your own local files.
 
 The [fwupd Corsair driver](https://github.com/fwupd/fwupd/blob/2.1.10/plugins/corsair/fu-corsair-device.c#L832-L848) marks device payloads unsigned. [LVFS archive signing](https://fwupd.github.io/libfwupdplugin/only-trusted.html) and the [plugin's normal update sequence](https://fwupd.github.io/libfwupdplugin/corsair-README.html) do not prove a Corsair device signature or recovery after power loss. The Windows app continues to use Corsair’s updater.
 
+## Review saved Windows fwupdtool reports
+
+The [offline checker](fwupdtool.py) reads existing [fwupdtool `get-devices --json` exports](https://github.com/fwupd/fwupd/blob/2.1.10/src/fu-tool.c#L862-L893) for KATAR PRO XT `1BAC`, SABRE PRO CS `1B7A` and SABRE RGB PRO `1B79`. It never runs fwupdtool, contacts a service, opens a device, downloads firmware or starts an install. You can run it on a PC without the mouse. The [offline tests](#offline-tests) also work without any saved files.
+
+Use complete, unfiltered inventories so the checker can see other devices in the same group. The input is a JSON object with a `Devices` array. Each file can be up to 4 MiB. **Keep the originals private.** They can contain serial numbers and USB identifiers. The summary omits these and any file paths.
+
+~~~powershell
+python -B -m integrations.firmware.fwupdtool --pid 1BAC --inventory before.json --json
+python -B -m integrations.firmware.fwupdtool --pid 1B79 --inventory before.json --nocue firmware.json
+python -B -m integrations.firmware.fwupdtool --pid 1B7A --inventory before.json --snapshot artifacts/firmware --cab mouse.cab --recheck ready.json
+python -B -m integrations.firmware.fwupdtool --pid 1B7A --inventory before.json --prepared sabre.nocupd --recheck ready.json --outcome completed --after returned.json readback.json --json
+~~~
+
+Replace the sample paths with your existing local files. Each observation needs its own file. For a local package check, use a [signed snapshot and matching cabinet](#audit-the-firmware-image-inside-a-cabinet) or a [prepared SABRE PRO CS package](#prepare-a-package-and-verify-the-return-on-windows). Both require OpenSSL with CMS code signing.
+
+| Result | What the files establish |
+| --- | --- |
+| `comparison` | One matching runtime mouse in the inventory. The checker rejects duplicate IDs, shared composite groups, receiver children, conflicting USB identifiers, inconsistent version fields and unexpected device states. Optional `--nocue` requires the same model and version in a saved noCUE report with no pending pause or problem. An optional package check validates the signed catalogue, archive and image. |
+| `rehearsal` | Only SABRE PRO CS from 1.9.23 to 1.15.25 qualifies. Add a local package and a second pre-update inventory with `--recheck`. Both inventories must show the same device ID, group, serial and bootloader version, with one matching stable LVFS upgrade in the mouse’s `Releases` list. |
+| `readback-match` | For a reported completion, add `--outcome completed --after` and two later inventories. Both must show the same recorded identity and 1.15.25. |
+| `hold` | Evidence is missing or conflicting, or the reported outcome is `interrupted`, `failed` or `unknown`. For an uncertain update, keep power connected, leave any pause in place and contact Corsair. Do not retry. |
+
+Add `--json` to see the completed stages. Exit code **0** means the requested checks passed, **3** means hold and **2** means invalid arguments. These reports cannot establish freshness, prove the order of events or confirm a physical USB reconnection, board revision, installed image or recovery after interruption. A match never permits a write. This flow has been tested with simulated exports only.
+
 ## Audit the firmware image inside a cabinet
 
 The separate [update companion](update.py) checks three specific releases against signed LVFS metadata. The audit can run without a connected mouse. It never downloads firmware, prepares an update, changes a pause or starts an installer.
@@ -217,6 +259,8 @@ Verification works without a network connection. It rechecks the stored signed c
 
 **Why the Windows companion stops before flashing.** In [fwupd 2.1.10 for Windows](https://github.com/fwupd/fwupd/blob/2.1.10/docs/win32.md), the [device-specific install path](https://github.com/fwupd/fwupd/blob/2.1.10/src/fu-tool.c#L1437-L1451) appends the requested device after [collecting its composite group](https://github.com/fwupd/fwupd/blob/2.1.10/src/fu-engine.c#L5122-L5134). The same device can appear twice in the list of candidates. The separate [daemon transport](https://github.com/fwupd/fwupd/blob/2.1.10/src/fu-dbus-daemon.c#L2944-L2955) permits anonymous connections. The companion uses neither Windows route for installation.
 
+The development branch [removed that extra insertion](https://github.com/fwupd/fwupd/commit/ff61dea78a645a33731d8a035e66b033d93cb6f9). Its [Windows guide](https://github.com/fwupd/fwupd/blob/main/docs/win32.md) now lists only the standalone tool. These changes leave the physical mouse’s bootloader behavior, exact board compatibility and recovery unverified.
+
 The [Corsair firmware entry in Microsoft Update Catalog](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=0e0a609b-3153-4a53-a0b9-b22f31b69bce) targets System Firmware 3.07 on a UEFI resource. None of the three mouse IDs matched a verified [Windows Update firmware driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/updating-device-firmware-using-windows-update). Microsoft’s [Component Firmware Update](https://learn.microsoft.com/en-us/windows-hardware/drivers/cfu/cfu-inf-configuration) also requires compatible firmware, a matching HID collection and a device-specific INF. The [fwupd Corsair device list](https://github.com/fwupd/fwupd/blob/main/plugins/corsair/corsair.quirk) supplies no evidence of that support. Do not install a system firmware package or replace a USB driver to update a mouse.
 
 ### Check and install on Linux
@@ -251,6 +295,7 @@ The cabinet’s SHA-256 must match both the catalogue and the reviewed value `fe
 
 ~~~powershell
 python -B tools/test_firmware_report.py
+python -B -m unittest integrations.firmware.test_fwupdtool
 ~~~
 
 The tests use synthetic metadata, cabinets and saved fwupd and noCUE reports. They exercise matching, invalid input, ambiguous identities, rollback warnings, interrupted handoffs, resume comparisons, pairing combinations and consistency with the Rust handoff list. The simulated updater also tests Windows USB status, package preparation and Linux consumption, interrupted installs, swapped devices, package mismatches and readback. No device, daemon, browser, installer or network access is needed.

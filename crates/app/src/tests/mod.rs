@@ -9,6 +9,7 @@ mod alarms;
 mod backups;
 mod end;
 mod firmware;
+mod gpui;
 mod groups;
 mod many;
 mod pages;
@@ -19,8 +20,7 @@ mod window;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use nocue_window::{Page, ShellData};
-use slint::{ComponentHandle, Global};
+use nocue_window::{Global, Page, ShellData};
 
 use crate::{
     demo::{
@@ -51,11 +51,15 @@ fn scene_on(pc: Pc, case: Case, desk: Arc<DemoDesk>) -> Scene {
 impl Scene {
     fn open(&self, page: Page) {
         self.window.global::<ShellData>().invoke_open(page);
+        if matches!(page, Page::Lighting | Page::Screen) {
+            // Their preview images are generated at the size reported by GPUI layout.
+            self.screen.with(|_| ());
+        }
         self.catch_up();
     }
 
     /// What the window shows, or does, about one thing.
-    fn data<'a, T: Global<'a, nocue_window::MainWindow>>(&'a self) -> T {
+    fn data<T: Global>(&self) -> T {
         self.window.global::<T>()
     }
 
@@ -65,10 +69,11 @@ impl Scene {
             headless::pass(Duration::from_millis(20));
             self.ui.settle();
         }
+        self.screen.refresh();
     }
 
     fn notice(&self) -> String {
-        self.data::<ShellData>().get_notice().into()
+        self.data::<ShellData>().get_notice()
     }
 }
 

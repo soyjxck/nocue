@@ -3,6 +3,7 @@ body {display:block; max-width:1140px; font-variant-numeric:tabular-nums}
 h1 {margin-top:20px}
 header p,.pair article p {max-width:none}
 .bar {display:flex; align-items:center; gap:10px; justify-content:space-between; width:100%; flex-wrap:wrap}
+.sources {display:flex; gap:10px 20px; flex-wrap:wrap; margin-top:18px}
 label {display:flex; align-items:center; gap:10px; font-weight:550}
 label:has(input[type=number]) {width:100%; justify-content:space-between}
 input {font:inherit; accent-color:var(--mint)}
