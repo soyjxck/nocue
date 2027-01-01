@@ -23,33 +23,36 @@ While the service is running, use a second terminal.
 ./artifacts/linux/nocuectl --json sensors
 ```
 
-For a separate foreground monitor, run `./artifacts/linux/nocue-service --no-hardware` and launch the client with `./artifacts/linux/noCUE`. Omit the flag to allow read-only discovery. Stop the service with Ctrl+C or SIGTERM. The in-app demo is self-contained and does not start a CLI server.
+For a separate foreground monitor, run `./artifacts/linux/nocue-service --no-hardware` and launch the client with `./artifacts/linux/noCUE`. Omit the flag to allow read-only discovery. Stop the service with Ctrl+C or SIGTERM. It also stops when its terminal closes, unless you start it with `nohup`. The in-app demo is self-contained and does not start a CLI server.
 
 ## Build and test
 
-Use a recent stable Rust toolchain (tested with Rust 1.100.1), Git, a C/C++ toolchain, pkg-config, and development libraries for X11/XCB, Wayland, xkbcommon and xkbcommon-x11. The pinned soyjxck/gpui fork uses Vulkan. Run with a working desktop Vulkan driver, fontconfig and installed sans-serif and monospace fonts. KDE's kdialog and xdg-open support desktop actions. A rootless Ubuntu 24.04 build environment works on SteamOS. Run the resulting binaries on the host.
+Use a recent stable Rust toolchain (tested with Rust 1.100.1), Git, a C/C++ toolchain, pkg-config, and development libraries for X11/XCB, Wayland, xkbcommon and xkbcommon-x11. The pinned soyjxck/gpui fork uses Vulkan. Run with a working desktop Vulkan driver, fontconfig and installed sans-serif and monospace fonts. The app uses KDE's kdialog to choose pictures and backups, and xdg-open to open files. A rootless Ubuntu 24.04 build environment works on SteamOS. Run the resulting binaries on the host.
 
 ```sh
 cargo build --locked --workspace --profile deck -j2
 ./installer/linux/package.sh
 python3 installer/linux/smoke.py
-cargo test --locked --profile deck -j2 --no-fail-fast \
-  -p nocue-app -p nocuectl -p nocue-core -p nocue-engine -p nocue-host \
-  -p nocue-ipc -p nocue-store -p nocue-hid -p nocue-cooler -p nocue-link \
-  -p nocue-user -p nocue-hands -p nocue-custody -p nocue-board -p nocue-known \
-  -p nocue-bragi -p nocue-legacy -p nocue-hydro -p nocue-headset -p nocue-peripheral \
-  -p nocue-nodes -p nocue-psu -p nocue-screen -p nocue-lcd -- --test-threads=2
+python3 installer/linux/test_launcher.py
+cargo test --locked --workspace --profile deck -j2 --no-fail-fast -- --test-threads=2
 ```
 
-The package is the entire `artifacts/linux` directory. The deck profile keeps debug assertions and the demo, without debug symbols or incremental builds. The smoke test needs Python 3 and a stopped noCUE service. It checks empty inventory, competing startup, restart, seven simulated channels, pump failure and recovery, disconnect and reconnect, sensor values, JPEG output and simulated shutdown handback. For a visual check at 1280×800, start each mode on a private desktop of that size and verify the sidebar, fan groups, LCD digits and empty inventory. The demo should open at 1000×700.
+The offline checks of the command line and the companion tools need Python 3.11 and Node.js 22 or newer.
+
+```sh
+cargo build --locked -p nocuectl -p fake-pc -j2
+python3 -B tools/check_offline.py
+```
+
+The package is the entire `artifacts/linux` directory. The deck profile keeps debug assertions and the demo, without debug symbols or incremental builds. The smoke test needs Python 3 and a stopped noCUE service. It checks empty inventory, competing startup, Ctrl+C, a closed terminal, a restart after a crash, seven simulated channels, pump failure and recovery, disconnect and reconnect, sensor values, JPEG output and simulated shutdown handback. For a visual check at 1280×800, start each mode on a private desktop of that size and verify the sidebar, fan groups, LCD digits and empty inventory. The demo should open at 1000×700.
 
 ## Device scope and permissions
 
 * The service filters Linux HID entries to USB vendor 1b1c. It reads only matching kernel hwmon attributes for Commander PRO (0c10, corsaircpro) and recognized Corsair power supplies (corsairpsu). Kernel sensor reads can cause the kernel driver to query the device. Other products appear as unmanaged. No generic hwmon scan, EC access, USB claims or driver unbinding.
 * Optional diagnostics on a hardware test machine only. `hardware-check list` checks interface zero, vendor usage and report lengths for Commander CORE (0c32/0c1c), XT (0c2a) and LINK (0c3f). `hardware-check listen 5` listens passively for supported Commander CORE reports. Unknown descriptors are skipped. The raw transport rejects output and feature commands. Use existing read access or ask the administrator for a read-only ACL on the specific verified interface. Never grant blanket hidraw access. The desktop app needs no raw permissions.
-* State lives in `$XDG_STATE_HOME/nocue` (default `~/.local/state/nocue`, private mode 0700). Preferences use `$XDG_CONFIG_HOME/noCUE` (default `~/.config/noCUE`). Both ends of the abstract Unix socket check the peer UID. Other processes running as the same user share that trust. A lock and socket exclude competing noCUE services for the same session. They cannot exclude unrelated software.
+* State lives in `$XDG_STATE_HOME/nocue` (default `~/.local/state/nocue`, private mode 0700). Preferences use `$XDG_CONFIG_HOME/noCUE` (default `~/.config/noCUE`). Only you can read the key assignments and backups that noCUE writes. Both ends of the abstract Unix socket check the peer UID. Other processes running as the same user share that trust. A lock and socket exclude competing noCUE services for the same session. They cannot exclude unrelated software.
 * The physical service registers no writable cooler, lighting or screen families. Stored consent cannot enable them. Before enabling any, verify device identity, individual opt-in, exclusive ownership, emergency cooling, watchdog, disconnect and confirmed handback on a hardware bench. The Deck tests use fixtures and simulated handback only.
-* Windows tray behavior, global shortcuts and input injection, firmware updates, automatic app updates, Windows notifications, program tracking, motherboard and audio integrations and OS thermal actions are unavailable. Linux uses a foreground window. No system service or udev rule is installed.
+* Windows tray behavior, global shortcuts and input injection, firmware updates, automatic app updates, Windows notifications, scenes that follow programs, a locked screen or monitors that are off, motherboard and audio integrations and OS thermal actions are unavailable. Linux uses a foreground window. No system service or udev rule is installed.
 
 ## References
 
