@@ -18,7 +18,8 @@ sys.path.insert(0, str(ROOT))
 from integrations.firmware import check
 
 DEBUG = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
-ARGS = [DEBUG / "nocuectl.exe", "--json", "--simulated"]
+CTL, FAKE_PC = (DEBUG / (name + (".exe" if os.name == "nt" else "")) for name in ("nocuectl", "fake-pc"))
+ARGS = [CTL, "--json", "--simulated"]
 PIPE = "noCUE.Fake." + uuid4().hex
 ENV = dict(os.environ, NOCUE_PIPE=PIPE)
 
@@ -71,7 +72,7 @@ def pairing_guides(read):
         ("receiver", ["1B98", "1B5E"], "hold"),
         ("bluetooth", ["1B6E", "1B98"], "hold"),
     ]:
-        args = [DEBUG / "nocuectl.exe", "--demo", "--json", "pairing", mode, *pids]
+        args = [CTL, "--demo", "--json", "pairing", mode, *pids]
         cli = json.loads(sp.check_output(args, env=ENV, timeout=15))
         assert cli == read("pairing", mode=mode, pids=pids)
         assert cli["pairing"]["action"] == expected
@@ -111,7 +112,7 @@ def pairing_watch(pc, read):
 
     assert read("pairing")["pairing"]["receivers"] == [], "Receiver must be opt-in"
     command = ["pairing", "watch", "2B02"]
-    refuse([DEBUG / "nocuectl.exe", "--demo", "--json", *command], "requires a live service")
+    refuse([CTL, "--demo", "--json", *command], "requires a live service")
     send(pc, "receiver empty")
     wait_slot(None)
     with sp.Popen([*ARGS, *command], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE,
@@ -260,7 +261,7 @@ def main():
     assert rejected.returncode and b"isolated" in rejected.stderr, "Build the current debug nocuectl first"
     opts = dict(stdin=sp.PIPE, stdout=sp.PIPE, encoding="utf-8", env=ENV)
     with TemporaryDirectory(dir=DEBUG) as folder:
-        with sp.Popen([DEBUG / "fake-pc.exe", folder, "90"], **opts) as pc:
+        with sp.Popen([FAKE_PC, folder, "90"], **opts) as pc:
             try:
                 # The host prints its console shutdown warning before starting IPC.
                 output = lines(pc.stdout)

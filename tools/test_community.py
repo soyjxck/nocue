@@ -6,9 +6,8 @@ import subprocess as sp
 from tempfile import TemporaryDirectory
 import unittest
 
-from test_control import ARGS, DEBUG, ENV, PIPE, ROOT, lines, send
+from test_control import ARGS, CTL, DEBUG, ENV, FAKE_PC, PIPE, ROOT, lines, send
 
-CTL = DEBUG / "nocuectl.exe"
 REVIEW = """
 const api = require('./integrations/community/report.js');
 const readings = api.parse(require('fs').readFileSync(0, 'utf8'));
@@ -38,7 +37,7 @@ class Community(unittest.TestCase):
                     self.assertEqual([c["rpm"] for c in replay["view"]["channels"]], [2350, 1100, 1100, 1100, 850, 850, 850])
                 if key == "zones":
                     self.assertEqual(replay["view"]["zones"], [{"name":"Ring 0", "shape":"ring", "leds":12}])
-            with sp.Popen([DEBUG / "fake-pc.exe", "--replay", path, "60"], env=ENV,
+            with sp.Popen([FAKE_PC, "--replay", path, "60"], env=ENV,
                           stdin=sp.PIPE, stdout=sp.PIPE, encoding="utf-8") as pc:
                 try:
                     self.assertEqual(lines(pc.stdout)(), PIPE)

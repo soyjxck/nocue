@@ -38,8 +38,9 @@ def suites():
 
 def main():
     target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
-    for binary in ("nocuectl.exe", "fake-pc.exe"):
-        if not (target / "debug" / binary).is_file():
+    suffix = ".exe" if os.name == "nt" else ""
+    for binary in ("nocuectl", "fake-pc"):
+        if not (target / "debug" / (binary + suffix)).is_file():
             raise SystemExit("First run cargo build --locked -p nocuectl -p fake-pc.")
     temp = (target / "offline-tests").resolve()
     temp.mkdir(parents=True, exist_ok=True)
