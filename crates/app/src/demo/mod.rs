@@ -9,7 +9,6 @@ pub mod builds;
 pub mod data;
 pub mod full;
 #[cfg(any(test, feature = "demo"))]
-#[cfg(windows)]
 pub mod render;
 pub mod service;
 

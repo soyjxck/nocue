@@ -2698,6 +2698,7 @@ dependencies = [
  "gpui",
  "gpui_platform_linux",
  "gpui_platform_windows",
+ "gpui_renderer_wgpu",
  "nocue-core",
  "nocue-engine",
  "nocue-hands",

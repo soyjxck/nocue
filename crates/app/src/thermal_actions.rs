@@ -4,7 +4,7 @@
 #[cfg_attr(target_os = "linux", path = "thermal_actions/unavailable.rs")]
 mod action;
 mod gate;
-#[cfg(all(windows, test))]
+#[cfg(test)]
 mod tests;
 
 use std::time::Duration;

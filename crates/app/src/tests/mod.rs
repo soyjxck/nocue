@@ -11,6 +11,8 @@ mod end;
 mod firmware;
 mod gpui;
 mod groups;
+#[cfg(windows)]
+mod import;
 mod many;
 mod pages;
 mod pipe;

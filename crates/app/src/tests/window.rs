@@ -260,7 +260,7 @@ fn the_main_controls_fit_without_scrolling_at_both_window_sizes() {
 fn the_scrollbar_and_page_keys_share_the_page_offset() {
     let s = scene(Case::Normal);
     s.open(Page::Settings);
-    let y = || middle(&s, &find(&s, Role::Button, "Show a test")).y;
+    let y = || middle(&s, &find(&s, Role::Tab, "°C")).y;
     let start = y();
     press(&s, "pagedown");
     assert!(y() < start);
@@ -501,6 +501,8 @@ fn a_screen_reader_hears_that_no_picture_is_chosen() {
     assert!(!find(&s, Role::Button, "Add pictures").is_disabled());
 }
 
+/// The warnings are notifications of Windows. Linux has none yet and no button to try them.
+#[cfg(windows)]
 #[test]
 fn a_test_warning_has_an_accessible_action_and_confirmation() {
     let s = scene(Case::Normal);

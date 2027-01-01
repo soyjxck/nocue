@@ -321,7 +321,7 @@ fn save(app: &mut App, device: String, key: String, job: Option<Job>) {
     );
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use nocue_window::{DevicesData, Page, QuestionData, ShellData};
 

@@ -8,10 +8,14 @@ use std::{
     fs::File,
     io::BufWriter,
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
-use gpui::{AppContext as _, BgraImage, MouseButton, MouseExitEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    AppContext as _, BgraImage, MouseButton, MouseExitEvent, Pixels, PlatformHeadlessRenderer, PlatformTextSystem, Point, TestAppContext,
+    VisualTestContext, point, px, size,
+};
 use nocue_window::{MainWindow, Root};
 
 thread_local! {
@@ -39,6 +43,34 @@ pub fn pass(time: Duration) {
     }
 }
 
+/// The letters of the real window, and what draws it into memory.
+#[cfg(windows)]
+mod platform {
+    use super::*;
+
+    pub fn text_system() -> Result<Arc<dyn PlatformTextSystem>, String> {
+        gpui_platform_windows::text_system().map_err(|error| format!("Could not start DirectWrite. {error}"))
+    }
+
+    pub fn renderer() -> gpui::Result<Box<dyn PlatformHeadlessRenderer>> {
+        Ok(Box::new(gpui_platform_windows::D3D11HeadlessRenderer::new()?))
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+
+    pub fn text_system() -> Result<Arc<dyn PlatformTextSystem>, String> {
+        // The same last resort as in the real window.
+        Ok(Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans")))
+    }
+
+    pub fn renderer() -> gpui::Result<Box<dyn PlatformHeadlessRenderer>> {
+        Ok(Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?))
+    }
+}
+
 pub struct Screen {
     main: MainWindow,
     view: OnceCell<RefCell<VisualTestContext>>,
@@ -59,10 +91,9 @@ impl Screen {
         // Opening can draw the first frame at the test platform's default DPI.
         // Keep the requested scale before Root writes those measurements back.
         let scale = self.main.scale_factor();
-        let text = gpui_platform_windows::text_system().map_err(|error| format!("Could not start DirectWrite. {error}"))?;
-        let mut builder = TestAppContext::builder().with_seed(0).with_text_system(text);
+        let mut builder = TestAppContext::builder().with_seed(0).with_text_system(platform::text_system()?);
         if render {
-            builder = builder.with_renderer_factory(|| Ok(Some(Box::new(gpui_platform_windows::D3D11HeadlessRenderer::new()?))));
+            builder = builder.with_renderer_factory(|| platform::renderer().map(Some));
         }
         let app = builder.build();
         let view = app

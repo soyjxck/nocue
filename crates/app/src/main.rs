@@ -13,7 +13,6 @@ mod demo;
 mod desktop;
 mod firmware;
 #[cfg(any(test, feature = "demo"))]
-#[cfg(windows)]
 mod headless;
 mod icons;
 mod integrations;
@@ -29,12 +28,11 @@ mod runtime;
 mod shell;
 mod stage;
 #[cfg(test)]
-#[cfg(windows)]
 mod tests;
 mod thermal_actions;
 #[cfg_attr(target_os = "linux", path = "linux_toasts.rs")]
 mod toasts;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod tray;
 mod troubles;
 #[cfg_attr(target_os = "linux", path = "linux_updates.rs")]
@@ -77,7 +75,6 @@ const SERVICE: &str = "noCUE";
 fn main() -> ExitCode {
     let options: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(any(test, feature = "demo"))]
-    #[cfg(windows)]
     if let [option, folder, rest @ ..] = options.as_slice()
         && option == "--render-demo"
     {

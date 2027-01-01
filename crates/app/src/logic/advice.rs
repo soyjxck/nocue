@@ -175,27 +175,20 @@ const CONSENT: &str = "consent";
 /// Stands for a warning that the user asked for, to see whether warnings arrive.
 pub const TEST: &str = "test-warning";
 
+/// What to do about it. The service starts with Windows. On Linux the user starts it.
+#[cfg(windows)]
+const NO_SERVICE: &str = "The pump and fans keep running, but nothing can be shown or changed until the service is back. noCUE keeps trying. \
+                          If this doesn't clear within a minute, restart your PC.";
+#[cfg(target_os = "linux")]
+const NO_SERVICE: &str = "Start nocue-service in this desktop session. noCUE will reconnect automatically.";
+
 /// Why nothing can be shown or changed, or `None` while all is well with the connection.
 pub fn connection(link: Link) -> Option<Message> {
     Some(match link {
         Link::Connected => return None,
         Link::Connecting => Message::new(Mood::Busy, "Connecting…", "Waiting for the noCUE service."),
         Link::Reconnecting => Message::new(Mood::Busy, "Reconnecting…", "The noCUE service is restarting. The pump and fans keep running."),
-        #[cfg(target_os = "linux")]
-        Link::Unreachable => Message::new(
-            Mood::Warning,
-            "The noCUE service is offline",
-            "Start nocue-service in this desktop session. noCUE will reconnect automatically.",
-        )
-        .about(SERVICE, Fix::None),
-        #[cfg(windows)]
-        Link::Unreachable => Message::new(
-            Mood::Warning,
-            "The noCUE service isn't answering",
-            "The pump and fans keep running, but nothing can be shown or changed until the service is back. noCUE keeps trying. \
-             If this doesn't clear within a minute, restart your PC.",
-        )
-        .about(SERVICE, Fix::None),
+        Link::Unreachable => Message::new(Mood::Warning, "The noCUE service isn't answering", NO_SERVICE).about(SERVICE, Fix::None),
         Link::WrongVersion => Message::new(
             Mood::Warning,
             "The app and the service don't match",
