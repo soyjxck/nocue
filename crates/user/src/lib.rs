@@ -4,8 +4,10 @@
 
 mod backup;
 mod cues;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod look;
 #[allow(unsafe_code)]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod native;
 mod programs;
 mod record;
@@ -26,3 +28,6 @@ pub use user::User;
 fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+#[cfg(target_os = "linux")]
+pub use native::clock;

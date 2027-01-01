@@ -4,6 +4,7 @@
 
 mod job;
 #[allow(unsafe_code)]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod native;
 mod output;
 mod player;
@@ -80,7 +81,7 @@ impl Hands {
 
     /// The folder contains keys.json. Start before forwarding Connected.
     pub fn start(client: Arc<dyn ServiceClient>, folder: impl Into<PathBuf>) -> io::Result<Self> {
-        Self::with_desktop(client, folder.into(), Arc::new(native::Windows))
+        Self::with_desktop(client, folder.into(), Arc::new(native::Platform))
     }
 
     fn with_desktop(client: Arc<dyn ServiceClient>, folder: PathBuf, desktop: Arc<dyn Desktop>) -> io::Result<Self> {

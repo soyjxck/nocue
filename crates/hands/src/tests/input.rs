@@ -16,6 +16,7 @@ use nocue_core::{
 use std::{sync::atomic::Ordering, thread};
 
 #[test]
+#[cfg(windows)]
 fn windows_records_have_the_correct_scan_virtual_and_unicode_flags() {
     use crate::output::Stroke;
     use windows::Win32::UI::Input::KeyboardAndMouse::{

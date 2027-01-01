@@ -22,6 +22,11 @@ use crate::{
     tests::fake::{Rig, picture},
 };
 
+#[cfg(windows)]
+const GAME: &str = r"C:\Games\game.exe";
+#[cfg(target_os = "linux")]
+const GAME: &str = "/games/game.exe";
+
 const NONE: Parts =
     Parts { cooling: false, lighting: false, screens: false, devices: false, scenes: false, general: false, pictures: false, keys: false };
 
@@ -85,9 +90,9 @@ fn full() -> (Rig, Vec<String>) {
     let open = |target: &str| Job::Open(target.into());
     *lock(&rig.keys.jobs) = Arc::new(keys(&[
         ("", "g1", Job::Press(Press::Mute)),
-        ("", "g2", open(r"C:\Games\game.exe")),
+        ("", "g2", open(GAME)),
         ("racing", "g1", open("https://example.org")),
-        ("racing", "g3", open(r"C:\Games\game.exe")),
+        ("racing", "g3", open(GAME)),
     ]));
     (rig, ids)
 }
@@ -392,7 +397,7 @@ fn everything_comes_back_on_another_pc() {
     assert_eq!((contents.made.as_str(), contents.program.as_str()), ("2026-12-30 09:05", env!("CARGO_PKG_VERSION")));
     let Contents { profiles, groups, scenes, pictures, devices, keys, .. } = *contents;
     assert_eq!((profiles, groups, scenes, pictures, devices, keys), (2, 1, 1, 4, 1, 4));
-    assert_eq!(contents.opens, [r"C:\Games\game.exe", "https://example.org"]);
+    assert_eq!(contents.opens, [GAME, "https://example.org"]);
     assert!(contents.problems.is_empty());
 
     let new = other();
@@ -738,11 +743,16 @@ fn nothing_in_a_file_from_somebody_else_is_trusted() {
     let odd = [r"..\..\a:b?.png", "...", " \n ", &"ü".repeat(500)].map(|name| picture_section(&"b".repeat(32), name, b"1"));
     let odd: Vec<_> = odd.iter().map(|section| (Kind::Picture, &section[..])).collect();
     let jobs = br#"{"usual":{"kb":{"g1":{"open":"C:\\Windows\\x.exe"},"g2":{"open":"calc"},"g3":{"future":1},"":"nothing"}},"scenes":{"s":{"kb":{"g1":"nothing","g2":5}}}}"#;
+    #[cfg(target_os = "linux")]
+    let jobs = std::str::from_utf8(jobs).unwrap().replace(r"C:\\Windows\\x.exe", "/apps/x.exe").into_bytes();
     let sections: Vec<_> = [head, (Kind::Keys, &jobs[..]), settings].into_iter().chain(odd).chain([end]).collect();
     let backup = made_by_hand(&rig, &sections).unwrap();
     let contents = backup.contents();
     assert_eq!((contents.made.as_str(), contents.keys, contents.pictures), ("2026-01-01", 2, 4));
+    #[cfg(windows)]
     assert_eq!(contents.opens, [r"C:\Windows\x.exe"]);
+    #[cfg(target_os = "linux")]
+    assert_eq!(contents.opens, ["/apps/x.exe"]);
     assert_eq!(contents.problems, ["4 of its keys have a job that this version of noCUE does not know."]);
     let new = Rig::new();
     bring_back(&new, &backup, Parts::ALL).unwrap();

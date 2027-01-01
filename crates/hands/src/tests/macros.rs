@@ -26,9 +26,12 @@ fn counted_passes_move_relatively_and_release_at_the_end_of_each_pass() {
     thread::sleep(Duration::from_millis(60));
     let pass = [down(Key(0xe1)), Action::Move(23, -6), up(Key(0xe1))];
     assert_eq!(rig.actions(), pass.into_iter().cycle().take(9).collect::<Vec<_>>());
-    let record = crate::native::movement(23, -6);
-    assert_eq!((record.dx, record.dy, record.mouseData), (23, -6, 0));
-    assert_eq!(record.dwFlags, windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE);
+    #[cfg(windows)]
+    {
+        let record = crate::native::movement(23, -6);
+        assert_eq!((record.dx, record.dy, record.mouseData), (23, -6, 0));
+        assert_eq!(record.dwFlags, windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE);
+    }
 }
 
 #[test]

@@ -43,6 +43,7 @@ impl Folder {
         static NUMBER: AtomicUsize = AtomicUsize::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/user");
+        fs::create_dir_all(&root).unwrap();
         let path = root.canonicalize().unwrap().join(format!("test-{}-{number}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)

@@ -122,6 +122,12 @@ impl User {
     /// Before `ServiceClient::listen`, so that no event is missed. What the user has assigned to keys, and what they want to have recorded, is
     /// in their own folder.
     pub fn start(client: Arc<dyn ServiceClient>) -> Self {
+        #[cfg(target_os = "linux")]
+        let folder = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|p| p.join(".config")));
+        #[cfg(windows)]
         let folder = std::env::var_os("APPDATA").map(PathBuf::from).filter(|folder| folder.is_absolute());
         Self::with(client, folder.map(|folder| folder.join("noCUE")))
     }

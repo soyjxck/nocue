@@ -284,3 +284,4 @@ impl Desktop for Windows {
         }
     }
 }
+pub(crate) use Windows as Platform;

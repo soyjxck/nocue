@@ -103,12 +103,24 @@ fn a_blocked_service_does_not_delay_keys_or_releases_and_old_changes_die_with_th
 #[test]
 fn a_program_never_takes_the_document_association_route() {
     use crate::job::{Target, target_kind};
+    #[cfg(windows)]
     assert_eq!(target_kind(r"C:\apps\Example.EXE"), Some(Target::Program));
+    #[cfg(windows)]
     assert_eq!(target_kind(r"C:\apps\Example.com"), Some(Target::Program));
+    #[cfg(windows)]
     assert_eq!(target_kind(r"C:\book.v1\A file.txt"), Some(Target::File(".txt")));
+    #[cfg(windows)]
     assert_eq!(target_kind(r"C:\book.v1\README"), Some(Target::File("")));
     assert_eq!(target_kind("https://example.org/download.exe"), Some(Target::Web));
+    #[cfg(windows)]
     assert_eq!(target_kind(r"C:\apps\Example.exe. "), None);
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(target_kind("/apps/Example.EXE"), Some(Target::Program));
+        assert_eq!(target_kind("/book.v1/A file.txt"), Some(Target::File(".txt")));
+        assert_eq!(target_kind("/book.v1/README"), Some(Target::File("")));
+        assert_eq!(target_kind("/apps/Example.exe. "), None);
+    }
     assert_eq!(target_kind("relative.exe"), None);
     assert_eq!(target_kind("file:///C:/apps/Example.exe"), None);
 }
@@ -116,6 +128,9 @@ fn a_program_never_takes_the_document_association_route() {
 #[test]
 fn opening_passes_one_target_to_the_users_session_and_never_to_the_service() {
     let rig = Rig::new();
+    #[cfg(target_os = "linux")]
+    let targets = ["/apps/Example.exe", "/home/test/A file.txt", "https://example.org/?a=b#part"];
+    #[cfg(windows)]
     let targets = [r"C:\Program Files\Example\Example.exe", r"C:\Users\Me\A file.txt", "https://example.org/?a=b#part"];
     for (i, target) in targets.iter().enumerate() {
         rig.set(&format!("g{i}"), Job::Open(target.to_string()));
@@ -132,6 +147,9 @@ fn opening_passes_one_target_to_the_users_session_and_never_to_the_service() {
 #[test]
 fn a_key_that_sticks_does_not_start_a_hundred_programs() {
     let rig = Rig::new();
+    #[cfg(target_os = "linux")]
+    let target = |i: usize| format!("/apps/{i}.exe");
+    #[cfg(windows)]
     let target = |i: usize| format!(r"C:\apps\{i}.exe");
     for i in 0..6 {
         rig.set(&format!("g{i}"), Job::Open(target(i)));
