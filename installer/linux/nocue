@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A foreground session, owned by the current user. Demo never starts a monitor.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$*" in
+  --demo|"--demo --full") exec "$here/noCUE" "$@" ;;
+  ""|--no-hardware) ;;
+  *) echo "Usage: nocue [--demo [--full] | --no-hardware]" >&2; exit 2 ;;
+esac
+if [ "$(id -u)" = 0 ]; then echo 'Launch noCUE as your desktop user.' >&2; exit 1; fi
+unset NOCUE_PIPE
+"$here/nocue-service" "$@" &
+service=$!
+stop_service() {
+    kill -TERM "$service" 2>/dev/null || :
+    wait "$service" || :
+}
+trap stop_service EXIT
+trap 'exit 1' HUP INT TERM
+# Never attach to an existing controller under the guise of --no-hardware.
+sleep 0.4
+if ! kill -0 "$service" 2>/dev/null; then
+    echo 'Could not start a private service. If one is already running, open noCUE directly.' >&2
+    exit 1
+fi
+"$here/noCUE"

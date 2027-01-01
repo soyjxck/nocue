@@ -6,6 +6,8 @@
 
 Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
+[Linux desktop preview and Steam Deck instructions](docs/LINUX.md) · Simulator and read-only monitoring
+
 <p align="center">
   <a href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.5.1 preview for Windows x64"></a>
   &nbsp;
