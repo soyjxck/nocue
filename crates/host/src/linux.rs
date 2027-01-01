@@ -21,14 +21,25 @@ pub fn callback(f: impl FnOnce(&Arc<Supervisor>)) {
 pub fn introduce(host: Arc<Supervisor>) -> Result<(), String> {
     HOST.set(host).map_err(|_| "Already running".into())
 }
+/// Whether whoever started this process has turned the signal off for it.
+fn is_ignored(signal: i32) -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    mask.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok()).is_some_and(|mask| mask & (1 << (signal - 1)) != 0)
+}
+
 pub struct Events(signal_hook::iterator::Handle);
 impl Events {
     pub fn register(_: bool) -> Result<Self, String> {
         use signal_hook::{
-            consts::{SIGINT, SIGTERM},
+            consts::{SIGHUP, SIGINT, SIGTERM},
             iterator::Signals,
         };
         let mut signals = Signals::new([SIGTERM, SIGINT]).map_err(|e| e.to_string())?;
+        // The terminal is gone. Whoever started this with `nohup` wants it to go on even then.
+        if !is_ignored(SIGHUP) {
+            signals.add_signal(SIGHUP).map_err(|e| e.to_string())?;
+        }
         let handle = signals.handle();
         crate::spawn("shutdown", move || {
             if signals.forever().next().is_some() {

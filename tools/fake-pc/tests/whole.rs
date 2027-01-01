@@ -62,7 +62,10 @@ impl Pc {
     }
 
     fn on(folder: PathBuf, pipe: String) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fake-pc"));
+        Self::started_by(Command::new(env!("CARGO_BIN_EXE_fake-pc")), folder, pipe)
+    }
+
+    fn started_by(mut command: Command, folder: PathBuf, pipe: String) -> Self {
         // In case a test ends without its end.
         command.arg(&folder).arg("90").env("NOCUE_PIPE", &pipe);
         let process = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("a process");
@@ -473,6 +476,45 @@ fn a_backup_brings_everything_back() {
     assert!(wanted.screen.media_id.is_some() && wanted.screen.media_id != before.screen.media_id);
     assert_eq!(settings(), wanted);
     pc.until("every fan has its speed again", |heard| runs(heard) && channels(heard, UNTRIED) == 7);
+}
+
+/// A terminal that is closed says so to what runs in it. `nohup` is there for whoever does not want that to be the end.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_closed_terminal_ends_it_in_order_but_not_after_nohup() {
+    let tell = |pc: &Pc, signal: &str| {
+        let id = pc.process.id().to_string();
+        assert!(Command::new("sh").args(["-c", "kill -$0 $1", signal, &id]).status().is_ok_and(|status| status.success()));
+    };
+    let ends = |pc: &mut Pc| {
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = pc.process.try_wait().expect("a process of this one") {
+                break status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "it goes on");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let log = std::fs::read_to_string(pc.folder.join("service.log")).expect("a log");
+        assert!(
+            status.success() && log.contains("Every cooler is in onboard mode now") && log.contains("Stopped noCUE."),
+            "{status} {log}"
+        );
+    };
+    for signal in ["HUP", "INT", "TERM"] {
+        let mut pc = Pc::new();
+        tell(&pc, signal);
+        ends(&mut pc);
+    }
+    let mut nohup = Command::new("sh");
+    nohup.args(["-c", "trap '' HUP; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_fake-pc")]);
+    let name = format!("noCUE.Fake.{}.nohup", std::process::id());
+    let mut pc = Pc::started_by(nohup, PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name), name);
+    tell(&pc, "HUP");
+    thread::sleep(Duration::from_secs(1));
+    assert!(pc.process.try_wait().expect("a process of this one").is_none());
+    tell(&pc, "TERM");
+    ends(&mut pc);
 }
 
 #[test]
