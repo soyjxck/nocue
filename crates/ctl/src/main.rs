@@ -4,6 +4,7 @@ mod commands;
 mod firmware;
 mod mcp;
 mod monitor;
+mod pairing;
 #[allow(unsafe_code)]
 mod permission;
 
@@ -17,15 +18,28 @@ use std::{
 const HELP: &str = "noCUE command line
 
   nocuectl [--demo] [--json] status|diagnose|devices|channels|sensors|alerts|controls|scenes|history
+  nocuectl [--demo] [--json] profiles|settings|lcd|zones
   nocuectl [--demo] [--json] firmware
   nocuectl [--json] firmware PID [version]    (offline Corsair USB lookup)
+  nocuectl [--demo] [--json] pairing         (receiver status)
+  nocuectl [--json] pairing watch PID        (live Fn + Delete guide for 2B02, 2B0F or 2B21)
+  nocuectl [--json] pairing [receiver] PID [PID [PID]]
+  nocuectl [--json] pairing bluetooth PID
   nocuectl set profile|scene|effect ID
-  nocuectl set brightness 0..100
-  nocuectl set lights on|off
+  nocuectl set brightness|speed|lcd-brightness 0..100
+  nocuectl set lights|reverse|fahrenheit|lcd|lcd-clock24 on|off
+  nocuectl set color \"#RRGGBB\"
+  nocuectl set lcd-face gauge|dual|clock
+  nocuectl set lcd-rotation 0|90|180|270
+  nocuectl identify ZONE_ID
+  nocuectl set zone ZONE_ID EFFECT_ID
+  nocuectl clear-zone ZONE_ID
   nocuectl clear-scene
   nocuectl [--demo] mcp [--allow-control]
 
 The default command is status. Use --json for compact machine-readable output.
+Pairing with peripheral cable IDs gives offline steps unless you choose watch.
+Two or three IDs check SLIPSTREAM Multipoint. No pairing command writes to a device.
 The stdio MCP server offers reads by default. Every enabled MCP change also
 needs confirmation on the Windows desktop. Demo mode never opens the service.";
 
@@ -62,7 +76,12 @@ fn run() -> Result<(), String> {
         };
         return mcp::serve(backend, access).map_err(|e| e.to_string());
     }
-    let result = if args.first().is_some_and(|a| a == "firmware") {
+    let result = if let [command, mode, tail @ ..] = args.as_slice()
+        && command == "pairing"
+        && mode == "watch"
+    {
+        pairing::watch::run(&mut *backend, tail, &mut io::stderr())?
+    } else if args.first().is_some_and(|a| a == "firmware") {
         match &args[1..] {
             [] => firmware::status(&backend.snapshot()?.state),
             lookup => firmware::offline(lookup)?,

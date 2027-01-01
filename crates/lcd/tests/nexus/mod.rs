@@ -585,3 +585,118 @@ fn malformed_custom_settings_are_ignored_on_open_and_rejected_live_without_a_par
     assert_eq!(dev.options(), before);
     assert!(screen.is_untouched());
 }
+
+#[test]
+fn saved_pages_round_trip_and_draw_specific_sensors_without_writing_device_settings() {
+    let (family, screen) = setup();
+    let code = "N1|Lab~2desk~1~0|#102030|2g,#0011ff,temp@block~2water,Flow~3 in|1l,#de1234,time,|";
+    let saved = Options::from([(LAYOUT.into(), pick("page3")), ("nexus.page3".into(), pick(code))]);
+    let dev = Family::<dyn ScreenDevice>::open(&family, "nexus:BAR", &saved, &soon()).unwrap().unwrap();
+    let options = dev.options();
+    let OptionKind::Choice(pages) = &options[2].kind else { panic!("page choices") };
+    assert!(pages.iter().any(|p| p.id == "page3" && p.name == "Page 3 · Lab/desk|~"));
+    for (id, value) in &saved {
+        let setting = options.iter().find(|o| &o.id == id).unwrap();
+        assert!(!setting.is_kept && !setting.reopens && setting.kind.fits(value));
+        assert_eq!(&setting.value, value);
+    }
+    draw(&*dev).unwrap();
+    assert!(screen.is_untouched());
+    dev.set_option(SWITCH, &OptionValue::Switch(true), &soon()).unwrap();
+    let mut sample = SensorSnapshot::default();
+    let paint = |s: &SensorSnapshot| dev.show_status(s, WallClock::default(), false, &soon()).unwrap();
+    paint(&sample);
+    sample.values.insert("other/water".into(), 25.);
+    paint(&sample);
+    sample.values.insert("block/water".into(), 0.);
+    paint(&sample);
+    let frames = screen.shown.lock().unwrap();
+    assert!(frames[0] == frames[1] && frames[1] != frames[2]);
+    let pixels = frames[2].as_chunks::<4>().0;
+    assert_eq!(pixels[0], [16, 32, 48, 255]);
+    assert_eq!(pixels[640 * 6 + 426], [40, 55, 76, 255]);
+    assert!(pixels.contains(&[0, 17, 255, 255]));
+    assert!(pixels.contains(&[222, 18, 52, 255]));
+    assert_eq!(screen.packets().len(), 3 * 121);
+    assert!(screen.commands().is_empty());
+}
+
+#[test]
+fn saved_pages_skip_empty_slots_and_navigation_never_runs_a_key_assignment() {
+    let (family, screen) = setup();
+    let dev = connect(&family, OptionValue::Switch(true));
+    let keys = listen(&family);
+    keys.take_keys(&BTreeSet::from(["tile1".into(), "tile2".into()]), &soon()).unwrap();
+    dev.set_option(TOUCH, &OptionValue::Switch(true), &soon()).unwrap();
+    dev.set_option("nexus.page2", &pick("N1|Home|#080808|1n,#00ff33,text,PLAY|1n,#fffaaa,page5,Studio|"), &soon()).unwrap();
+    dev.set_option("nexus.page5", &pick("N1|Studio|#000011|1n,#001111,prev,Back|"), &soon()).unwrap();
+    dev.set_option(LAYOUT, &pick("page2"), &soon()).unwrap();
+    let paint = || {
+        draw(&*dev).unwrap();
+        prime(&*keys);
+        screen.shown.lock().unwrap().last().unwrap().clone()
+    };
+    let tap_page = |x| {
+        tap(&screen, x);
+        assert_eq!(keys.next_key(&Limit::time_only(Duration::from_millis(200))).unwrap(), None);
+    };
+    let home = paint();
+    tap_page(0);
+    assert!(paint() == home);
+    tap_page(640);
+    // This contact was queued before the new frame. It cannot navigate back.
+    tap(&screen, 0);
+    let studio = paint();
+    assert!(studio != home && screen.inputs.lock().unwrap().is_empty());
+    tap_page(0);
+    assert!(paint() == home);
+    assert_eq!(dev.options()[2].value, pick("page2"));
+    dev.set_option("nexus.page5", &pick(""), &soon()).unwrap();
+    assert!(paint() == home);
+    tap_page(640);
+    assert!(paint() == home);
+    dev.set_option("nexus.page2", &pick(""), &soon()).unwrap();
+    assert!(paint() != home);
+    tap(&screen, 0);
+    prime(&*keys);
+    assert!(screen.commands().is_empty());
+}
+
+#[test]
+fn bad_page_codes_cannot_partially_replace_the_active_screen_or_enable_touch() {
+    let (family, screen) = setup();
+    let dev = connect(&family, OptionValue::Switch(false));
+    let id = "nexus.page1";
+    let code = "N1|Workstation|#090f1a|2n,#4be2ce,cpu.temp,CPU|2n,#bfa0ff,gpu.temp,GPU|1n,#65bfff,time,|";
+    dev.set_option(id, &pick(code), &soon()).unwrap();
+    let before = dev.options();
+    for bad in [
+        "N1|Empty|#090f1a|".to_owned(),
+        format!("N1|Many|#090f1a|{}", "1g,#ffffff,time,|".repeat(7)),
+        code.replace("CPU", &"A".repeat(33)),
+        code.replace("CPU", "A~5"),
+        code.replace("CPU", "test/desk"),
+        code.replace("CPU", "CPU\n"),
+        code.replace("CPU", "🚀"),
+        code.replace("cpu.temp", "temp@"),
+        code.replace("cpu.temp", "button"),
+        code.replace("cpu.temp", "media"),
+        code.replace("cpu.temp", "macro"),
+        code.replace("2n", "0n"),
+        code.replace("2n", "4n"),
+        code.replace("2n", "2?"),
+        code.replace("N1", "N2"),
+        code.replace("#090f1a", "#FFF"),
+        code.replace("#65bfff", "#gggggg"),
+        code.repeat(3),
+    ] {
+        assert_eq!(fault(dev.set_option(id, &pick(&bad), &soon())), Fault::NotAllowed, "{bad}");
+    }
+    assert_eq!(dev.options(), before);
+    dev.close();
+    let saved = Options::from([(id.into(), pick("broken")), (LAYOUT.into(), pick("page1"))]);
+    let next = Family::<dyn ScreenDevice>::open(&family, "nexus:BAR", &saved, &soon()).unwrap().unwrap();
+    assert_eq!(next.options().iter().find(|o| o.id == id).unwrap().value, pick(""));
+    draw(&*next).unwrap();
+    assert!(screen.is_untouched());
+}

@@ -369,6 +369,26 @@ fn writes_the_documented_bytes() {
 }
 
 #[test]
+fn elite_startup_media_and_storage_options_never_reach_the_device() {
+    use nocue_core::option::OptionValue;
+    for product in [ELITE, 0x0C33] {
+        let (device, screen) = connect(product);
+        assert!(device.options().is_empty());
+        for id in ["lcd.startup", "lcd.store", "lcd.bootImage", "nexus.page1"] {
+            assert_eq!(fault(device.set_option(id, &OptionValue::Switch(true), &soon())), Fault::NotAllowed);
+        }
+        assert_eq!(fault(device.show_jpeg(b"GIF89a", &soon())), Fault::NotAllowed);
+        assert!(screen.is_untouched());
+        for frame in 0..3 {
+            device.show_jpeg(&jpeg(CHUNK + 1, frame), &soon()).unwrap();
+        }
+        device.release(&soon()).unwrap();
+        assert_eq!(screen.commands(), ELITE_BYE);
+        assert!(screen.packets().iter().all(|packet| packet.starts_with(&[0x02, 0x05])));
+    }
+}
+
+#[test]
 fn refuses_what_the_screen_cannot_take() {
     let (device, screen) = connect(ELITE);
     let long = jpeg(CHUNK * 256 + 1, 0);

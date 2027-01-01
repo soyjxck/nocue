@@ -140,11 +140,18 @@ pub fn measure(second: f64, case: Case, config: &NoCueConfig, duty: &mut [f64]) 
         );
     }
     let output = (412.0 + 20.0 * wave(61.0, 0.0)).round();
+    let vrm = 46.0;
+    if let Some(OptionValue::Choice(curve)) = config.devices.get(POWER).and_then(|d| d.options.get("psu.fanCurve"))
+        && let Some(points) = nocue_core::option::psu_curve(curve)
+        && let Some(target) = nocue_core::option::psu_curve_duty(&points, vrm)
+    {
+        add(format!("{POWER}/fan.curveDuty"), "Fan curve target", SensorKind::Load, Some(f64::from(target)));
+    }
     let rail = 12.06 + 0.01 * wave(7.0, 0.0);
     for (id, name, kind, value) in [
         ("voltage.in", "Input voltage", SensorKind::Voltage, 230.0),
         ("current.in", "Input current", SensorKind::Current, output / 0.92 / 230.0),
-        ("temperature.vrm", "VRM temperature", SensorKind::Temperature, 46.0),
+        ("temperature.vrm", "VRM temperature", SensorKind::Temperature, vrm),
         ("temperature.case", "PSU case temperature", SensorKind::Temperature, 38.0),
         ("fan.rpm", "Fan speed", SensorKind::Speed, 0.0),
         ("fan.manual", "Manual fan control", SensorKind::Switch, 0.0),
@@ -177,6 +184,7 @@ pub fn measure(second: f64, case: Case, config: &NoCueConfig, duty: &mut [f64]) 
     };
     let catalog = Catalog::new();
     let profile = catalog.resolve(&config.clone().with_group_rules().cooling);
+    nocue_core::sensor::add_chip_max(&mut sensors, &mut values);
     let mut channels = Vec::new();
     // The hub calls its fans by their model, so they all have the same name.
     let pump = (HUB, 0, ChannelKind::Pump, "H150i".to_string());
@@ -193,6 +201,7 @@ pub fn measure(second: f64, case: Case, config: &NoCueConfig, duty: &mut [f64]) 
         let (wanted, follows) = match rule.kind {
             _ if is_full => (100, None),
             RuleKind::Fixed => (rule.fixed_percent, None),
+            RuleKind::Rpm => (super::rpm_duty(rule.target_rpm, 290.0, 17.0), None),
             RuleKind::Curve => (values.get(sensor).map_or(100, |t| catalog.evaluate(&rule.points, *t)), Some(sensor.to_string())),
         };
         let wanted = if kind == ChannelKind::Pump { wanted.max(MIN_PUMP_PERCENT) } else { wanted };
@@ -397,7 +406,14 @@ fn devices(case: Case, config: &NoCueConfig, status: CoolingStatus) -> Vec<Devic
         },
         device(DeviceKind::Mouse, MOUSE, "Dark Core RGB PRO", "4.7.23", mouse.0, mouse_options()),
         device(DeviceKind::Headset, HEADSET, "Virtuoso RGB Wireless XT", "5.12.112", headset.0, headset_options()),
-        device(DeviceKind::PowerSupply, POWER, "HX1000i", "", vec![], vec![]),
+        device(
+            DeviceKind::PowerSupply,
+            POWER,
+            "HX1000i",
+            "",
+            vec![],
+            vec![option("psu.fanCurve", "Power supply fan", "Fan curve preview (°C:duty %)", OptionKind::Text { max: 80 }, choice(""))],
+        ),
     ];
     if case == Case::NewCooler {
         all.push(device(DeviceKind::Cooler, NEW, "H100i RGB PRO XT", "", vec![], vec![]));

@@ -30,7 +30,7 @@ fn pair(len: usize) -> (File, Arc<Connection>) {
         feature_len: 32,
         serial: None,
     };
-    (server, Arc::new(Connection::open(info).unwrap()))
+    (server, Arc::new(Connection::open(info, false).unwrap()))
 }
 
 fn until_reading(client: &Connection, count: usize) {
@@ -147,6 +147,7 @@ fn close_ends_in_flight_reads_and_rejects_further_calls() {
     assert!(client.get_feature(&mut [0; 32], &limit()).unwrap_err().is_lost());
     assert!(client.set_feature(&[0; 32], &limit()).unwrap_err().is_lost());
     assert!(client.discard_input().unwrap_err().is_lost());
+    assert_eq!(client.consumer_usages(&[0; 65]), None);
 }
 
 #[test]
@@ -235,4 +236,47 @@ fn interface_numbers_are_hex_and_optional() {
     assert_eq!(hex(r"\\?\hid#vid_1b1c&pid_0c39#x", "&mi_", 2), None);
     assert_eq!(hex("dev&mi_Fa", "&mi_", 2), Some(250));
     assert_eq!(hex("dev&mi_€", "&mi_", 2), None);
+}
+
+#[test]
+fn only_input_only_consumer_controls_use_read_only_access() {
+    let (_server, client) = pair(3);
+    assert_eq!(client.consumer_usages(&[0; 3]), None);
+    let info = HidInfo { usage_page: 12, usage: 1, output_len: 0, feature_len: 0, ..client.info.clone() };
+    assert!(consumer_input(&info));
+    for other in [
+        HidInfo { usage_page: 1, ..info.clone() },
+        HidInfo { usage: 2, ..info.clone() },
+        HidInfo { input_len: 0, ..info.clone() },
+        HidInfo { output_len: 1, ..info.clone() },
+        HidInfo { feature_len: 1, ..info },
+    ] {
+        assert!(!consumer_input(&other));
+    }
+}
+
+#[test]
+fn consumer_input_must_match_the_open_handle_including_any_serial() {
+    let (_server, client) = pair(3);
+    let info =
+        HidInfo { vendor_id: 0x1b1c, product_id: 0x0a06, usage_page: 12, usage: 1, output_len: 0, feature_len: 0, ..client.info.clone() };
+    let ids = (0x1b1c, 0x0a06, 0x0100);
+    let caps = HIDP_CAPS { UsagePage: 12, Usage: 1, InputReportByteLength: 3, ..Default::default() };
+    assert!(same_device(&info, ids, &caps, None));
+    assert!(!same_device(&info, (1, 0x0a06, 0), &caps, None));
+    assert!(!same_device(&info, (0x1b1c, 0x0a87, 0), &caps, None));
+    assert!(!same_device(&info, ids, &caps, Some("new".into())));
+    for other in [
+        HIDP_CAPS { UsagePage: 1, ..caps },
+        HIDP_CAPS { Usage: 2, ..caps },
+        HIDP_CAPS { InputReportByteLength: 4, ..caps },
+        HIDP_CAPS { OutputReportByteLength: 1, ..caps },
+        HIDP_CAPS { FeatureReportByteLength: 1, ..caps },
+    ] {
+        assert!(!same_device(&info, ids, &other, None));
+    }
+    let serial = HidInfo { serial: Some("first".into()), ..info };
+    assert!(same_device(&serial, ids, &caps, Some("first".into())));
+    assert!(!same_device(&serial, ids, &caps, None));
+    assert!(!same_device(&serial, ids, &caps, Some("second".into())));
 }

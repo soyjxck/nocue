@@ -184,7 +184,7 @@ component RuleEditor inherits VerticalLayout {
                 width: min(520px, root.room);
                 spacing: 12px;
                 Words {
-                    text: CoolingData.fixed.value + "%";
+                    text: CoolingData.fixed.value + (CoolingData.fixed.unit == "RPM" ? " RPM" : "%");
                     font-size: Theme.hero;
                     font-weight: 500;
                     letter-spacing: Theme.hero * -0.045;
@@ -192,14 +192,24 @@ component RuleEditor inherits VerticalLayout {
                     horizontal-alignment: center;
                     accessible-role: none;
                 }
-                Slider {
-                    label: "Fixed speed in percent";
-                    unit: "%";
-                    value: CoolingData.fixed.value;
-                    least: CoolingData.fixed.least;
-                    most: CoolingData.fixed.most;
-                    enabled: root.enabled;
-                    changed-to(value) => { CoolingData.set-fixed(value); }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Slider {
+                        label: CoolingData.fixed.unit == "RPM" ? "Target fan speed in RPM" : "Fixed speed in percent";
+                        unit: CoolingData.fixed.unit;
+                        value: CoolingData.fixed.value;
+                        least: CoolingData.fixed.least;
+                        most: CoolingData.fixed.most;
+                        enabled: root.enabled;
+                        changed-to(value) => { CoolingData.set-fixed(value); }
+                    }
+                    if CoolingData.fixed.unit == "RPM": NumberField {
+                        width: 140px;
+                        label: "Exact target RPM";
+                        number: CoolingData.fixed;
+                        enabled: root.enabled;
+                        changed-to(value) => { CoolingData.set-fixed(value); }
+                    }
                 }
                 Soft {
                     text: CoolingData.fixed-note;
@@ -386,10 +396,16 @@ component CalibrationPanel inherits Dock {
                 horizontal-stretch: 0;
             }
             Soft {
-                text: CoolingData.calibration-note;
+                text: CoolingData.calibrating-fan == "" ? CoolingData.calibration-note : "Measuring fan speeds. Your cooling profile stays active.";
                 font-size: Theme.label-size;
                 horizontal-stretch: 1;
                 wrap: word-wrap;
+            }
+            if CoolingData.calibrating-fan != "": Middle {
+                Button {
+                    text: "Stop test";
+                    clicked => { CoolingData.calibrate-fan(""); }
+                }
             }
             Middle {
                 Button {
@@ -422,6 +438,14 @@ component CalibrationPanel inherits Dock {
                     horizontal-alignment: right;
                     wrap: word-wrap;
                 }
+                Middle {
+                    Button {
+                        text: fan.id == CoolingData.calibrating-fan ? "Measuring" : "Measure";
+                        label: "Measure " + fan.name;
+                        enabled: fan.can-measure && CoolingData.calibrating-fan == "";
+                        clicked => { CoolingData.calibrate-fan(fan.id); }
+                    }
+                }
             }
             Rule { height: 1px; }
             HorizontalLayout {
@@ -429,7 +453,7 @@ component CalibrationPanel inherits Dock {
                 Caption {
                     horizontal-stretch: 1;
                     wrap: word-wrap;
-                    text: "noCUE learns from steady speeds during normal use, even in the tray. Readings expire after 30 minutes. The lowest observed speed does not establish a safe minimum.";
+                    text: "Use a curve or fixed percentage to measure one fan at a time. Readings expire after 30 minutes. The lowest measured speed may be above the stall point.";
                 }
                 Middle {
                     Button {

@@ -12,7 +12,7 @@ use nocue_core::{
 use crate::{
     board::{self, Layout},
     keys::{Slot, slots},
-    model::{Body, Model, Paint, StepLight, Zone},
+    model::{Body, Key, Model, Paint, StepLight, Zone},
 };
 
 pub(crate) struct Face {
@@ -50,6 +50,15 @@ impl Face {
         }
         (face.keys, face.slots) = slots(model, &places);
         face
+    }
+
+    /// The receiver reports the dial in software mode. Retain its usual actions, but no typing or profile keys.
+    pub fn wireless_keys(&mut self, allowed: nocue_bragi::WirelessKeys) {
+        (self.keys, self.slots) = std::mem::take(&mut self.keys)
+            .into_iter()
+            .zip(std::mem::take(&mut self.slots))
+            .filter(|(key, slot)| key.is_dial || key.id == "dial.press" || matches!(slot.key, Key::Alone(n) if allowed.contains(n)))
+            .unzip();
     }
 
     fn add_all(&mut self, zones: &[Zone]) {

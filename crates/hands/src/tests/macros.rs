@@ -15,6 +15,72 @@ fn job(play: Play, steps: Vec<Step>) -> Job {
 }
 
 #[test]
+fn counted_passes_move_relatively_and_release_at_the_end_of_each_pass() {
+    let rig = Rig::new();
+    let assignment = crate::parse_shortcut("3x: Down Shift, Move 23 -6, 5ms").unwrap();
+    rig.set("g1", assignment.clone());
+    assert!(crate::storage::read(&rig.folder.0).unwrap().usual["kb"]["g1"] == assignment);
+    rig.connect();
+    rig.key("g1", Clicked);
+    until(|| lock(&rig.desk.actions).len() >= 9);
+    thread::sleep(Duration::from_millis(60));
+    let pass = [down(Key(0xe1)), Action::Move(23, -6), up(Key(0xe1))];
+    assert_eq!(rig.actions(), pass.into_iter().cycle().take(9).collect::<Vec<_>>());
+    let record = crate::native::movement(23, -6);
+    assert_eq!((record.dx, record.dy, record.mouseData), (23, -6, 0));
+    assert_eq!(record.dwFlags, windows::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_MOVE);
+}
+
+#[test]
+fn a_second_press_stops_a_counted_macro_even_during_a_pause() {
+    let rig = Rig::new();
+    rig.set("g1", crate::parse_shortcut("4x: Down A, 60000ms, Move 10 0").unwrap());
+    rig.connect();
+    rig.key("g1", Clicked);
+    until(|| !lock(&rig.desk.actions).is_empty());
+    rig.key("g1", Clicked);
+    assert_eq!(rig.actions(), [down(Key(4)), up(Key(4))]);
+}
+
+#[test]
+fn explicit_stop_releases_only_macros_and_cancels_pending_moves() {
+    let rig = Rig::new();
+    rig.set("ordinary", Job::Press(Key(4)));
+    rig.set("g1", crate::parse_shortcut("hold: Down Ctrl, 60000ms, Move -6 3").unwrap());
+    rig.set("g2", crate::parse_shortcut("3x: Down Ctrl, 60000ms, Move 0 8").unwrap());
+    rig.connect();
+    rig.key("ordinary", Down);
+    rig.key("g1", Down);
+    rig.key("g2", Clicked);
+    rig.drain();
+    rig.hands.stop_macros();
+    assert_eq!(rig.actions(), [down(Key(4)), down(Key(0xe0)), up(Key(0xe0))]);
+    rig.key("ordinary", Up);
+    assert_eq!(rig.actions().last(), Some(&up(Key(4))));
+}
+
+#[test]
+fn movement_and_repeat_limits_also_apply_to_files_and_direct_jobs() {
+    for (play, step) in [
+        (Play::Repeat(0), Step::Press(Key(4))),
+        (Play::Repeat(1), Step::Press(Key(4))),
+        (Play::Repeat(101), Step::Press(Key(4))),
+        (Play::Repeat(6), Step::Pause(60000)),
+        (Play::Once, Step::Move { x: i16::MIN, y: 1 }),
+        (Play::Once, Step::Move { x: 0, y: 2049 }),
+        (Play::Once, Step::Move { x: 0, y: 0 }),
+    ] {
+        let invalid = job(play, vec![step]);
+        assert!(invalid.validate().is_err());
+        let doc = serde_json::json!({"usual":{"kb":{"g1":invalid,"g2":"nothing"}}});
+        let loaded = crate::Bindings::from_json(doc.to_string().as_bytes());
+        assert_eq!(loaded.usual["kb"].len(), 1);
+        assert!(loaded.usual["kb"]["g2"] == Job::Nothing);
+    }
+    assert!(job(Play::Repeat(100), vec![Step::Move { x: -2048, y: 2048 }, Step::Pause(3000)]).validate().is_ok());
+}
+
+#[test]
 fn one_pass_types_each_step_and_releases_any_remaining_keys() {
     let rig = Rig::new();
     rig.set(

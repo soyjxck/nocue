@@ -10,15 +10,25 @@ Monitor a Windows PC and optionally activate its saved scenes or adjust cooling 
 
 **Same network namespace.** Use port `6744` if Home Assistant can already reach the Windows loopback address. A VM or container on the same physical PC can have a separate loopback address.
 
-**Another host.** Use an authenticated, private tunnel. For example, if the PC already accepts trusted SSH connections, run this [OpenSSH local forward](https://man.openbsd.org/ssh.1#L) in the same network namespace as Home Assistant Core. Replace `user@windows-pc` with the existing SSH account and host. Verify the server identity before connecting.
+**Another host.** If the PC already accepts trusted SSH connections, use an authenticated [OpenSSH local forward](https://man.openbsd.org/ssh.1#L) in the same network namespace as Home Assistant Core. Replace `user@windows-pc` with the existing account and host. Verify the PC's host key independently and add it to your known hosts first. [Strict host checking](https://man.openbsd.org/ssh_config.5#StrictHostKeyChecking) refuses unknown or changed keys.
 
 ```sh
-ssh -N -T -o ExitOnForwardFailure=yes -L 127.0.0.1:16744:127.0.0.1:6744 user@windows-pc
+ssh -N -T -a -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:16744:127.0.0.1:6744 user@windows-pc
 ```
 
 Keep the session running and set **Local port** to `16744`. For example, a Linux host with Home Assistant Container using host networking can run the SSH client on that host. A separate Home Assistant OS add-on or a bridge-networked container can have its own loopback. If the tunnel cannot share Core's loopback, this setup will not work there. The integration does not start or maintain SSH. For several PCs, use a different local port and entry for each.
 
 **The dashboard has no password.** Everyone with access to either loopback endpoint can send changes, even with Home Assistant in read-only mode. Trust both hosts and local users. Never publish the port, bind the tunnel to a LAN interface or set up router forwarding. HTTP Host and Origin stay fixed at the Windows dashboard address, including when the tunnel uses a different port. The client rejects redirects.
+
+## Open the remote dashboard in a browser
+
+On a trusted viewing computer with the same SSH prerequisites, keep local port `6744` free. A browser needs exactly that port to pass the dashboard's Host and Origin checks. Use this command instead of the Home Assistant example above.
+
+```sh
+ssh -N -T -a -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:6744:127.0.0.1:6744 user@windows-pc
+```
+
+After SSH connects, open [the dashboard](http://127.0.0.1:6744/) on the viewing computer. If the forward fails, stop and check for a local port conflict. Keep both ends on loopback. Avoid public reverse proxies, shared computers and browser extensions you don't trust. Anyone who can access the tunnel locally can also change settings. SSH provides transport encryption and authentication between computers. noCUE does not manage the SSH session or open a LAN listener. Close the tab and press Ctrl+C in the SSH session when finished. Disable **Dashboard and API** on Windows when no longer needed.
 
 ## Install
 
@@ -38,12 +48,16 @@ Keep the session running and set **Local port** to `16744`. For example, a Linux
 | Effective cooling profile and Active scenes | The effective profile ID can differ from its `base_profile` attribute. The scene count has `ids` and `names` for all active scenes. The API does not identify which are automatic. |
 | XENEON EDGE preset | Reports the layout chosen in noCUE or `none` when absent. The attributes include dashboard columns, brightness, contrast and charts when supplied. Change these in the Windows app. |
 | Lights | In read-only mode a binary sensor shows the saved switch with `effect` and `brightness` attributes. |
+| Default LCD face | When supported, reports the saved face with enabled state, brightness, rotation and 24-hour clock preference. |
+| Zone base effect | Reports each connected lighting zone's default effect. The `inherited` attribute indicates when the device or global setting applies. |
 
 New readings and scenes appear after polling. Removed entries become unavailable. Sensor IDs use the dashboard's public keys. Channels and devices have no public IDs, so the integration uses kind, name and occurrence. Renaming one may create a new entity. Identically named channels may trade places on reconnect.
 
 **Allow changes** adds a Home Assistant scene for each saved scene, **Clear scene**, **Base cooling profile**, **Lighting effect**, **Lights** and **Lighting brightness**. A scene's `active` attribute comes from noCUE. Home Assistant's scene state is an activation time. Clearing sends `{"id":null}`, and future automatic triggers can still apply. The selectors follow the current built-in and custom choices. Duplicate labels include the ID.
 
-Each action sends one change. Brightness takes whole percentages from 0 to 100. Changing effect loads its usual colours and speed. These settings persist on the PC. Scenes can override them. The integration cannot directly change fan or pump duty, keyboards, firmware or EDGE settings. Home Assistant polls periodically and can miss short events. Keep the PC's cooling protections and local warnings enabled.
+When the dashboard supports them, **Allow changes** also offers LCD power, brightness, clock format, rotation and face (gauge, dual reading or clock). Screens with individual settings keep them. A face using pictures or a custom design is shown by the sensor. Select it again in the Windows app. Each zone has an effect selector with **Inherit** to clear the zone override. Effect speed and reverse direction appear only for compatible effects. Unplugged zones and unsupported settings become unavailable.
+
+Each action sends one change. Brightness and speed take whole percentages from 0 to 100. Changing effect loads its usual colours and speed. These settings persist on the PC. Scenes can override them. The integration cannot directly set fan or pump duty, assign keys, flash firmware or change EDGE settings. Home Assistant polls periodically and can miss short events. Keep the PC's cooling protections and local warnings enabled.
 
 ## Example automation
 

@@ -22,11 +22,12 @@ use windows::{
                 CR_SUCCESS,
             },
             HumanInterfaceDevice::{
-                HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid,
-                HidD_GetPreparsedData, HidD_GetSerialNumberString, HidP_GetCaps, PHIDP_PREPARSED_DATA,
+                HID_USAGE_PAGE_CONSUMER, HIDD_ATTRIBUTES, HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
+                HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetSerialNumberString, HidP_GetButtonCaps, HidP_GetCaps,
+                HidP_GetUsages, HidP_Input, HidP_MaxUsageListLength, PHIDP_PREPARSED_DATA,
             },
         },
-        Foundation::{ERROR_IO_PENDING, HANDLE, HLOCAL, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::{ERROR_IO_PENDING, HANDLE, HLOCAL, LocalFree, NTSTATUS, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Security::{
             Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
@@ -87,26 +88,104 @@ pub(super) fn attributes(file: &File) -> Option<(u16, u16, u16)> {
     ))
 }
 
-pub(super) fn details(file: &File) -> (HIDP_CAPS, Option<String>) {
+pub(super) struct Descriptor {
+    data: PHIDP_PREPARSED_DATA,
+    pub(super) caps: HIDP_CAPS,
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: only a successful HidD_GetPreparsedData constructs this owner.
+        unsafe { HidD_FreePreparsedData(self.data) };
+    }
+}
+
+pub(super) fn details(file: &File) -> (Option<Descriptor>, Option<String>) {
     let h = HANDLE(file.as_raw_handle());
     let mut data = PHIDP_PREPARSED_DATA::default();
-    let mut caps = HIDP_CAPS::default();
-    let mut serial = [0u16; 128];
-    // SAFETY: h stays open. Only successful GetPreparsedData results reach HidP_GetCaps and are freed exactly once.
-    // The UTF-16 output is writable for the supplied byte length.
-    let serial_ok = unsafe {
-        if HidD_GetPreparsedData(h, &mut data) != 0 {
-            let status = HidP_GetCaps(data, &mut caps);
-            HidD_FreePreparsedData(data);
-            if status != HIDP_STATUS_SUCCESS {
-                caps = HIDP_CAPS::default();
-            }
+    // SAFETY: h stays open. The descriptor owns the returned data even if reading its caps fails.
+    let descriptor = unsafe {
+        if HidD_GetPreparsedData(h, &mut data) != 0 && data.0 != 0 {
+            let mut desc = Descriptor { data, caps: HIDP_CAPS::default() };
+            (HidP_GetCaps(data, &mut desc.caps) == HIDP_STATUS_SUCCESS).then_some(desc)
+        } else {
+            None
         }
-        HidD_GetSerialNumberString(h, serial.as_mut_ptr().cast(), size_of_val(&serial) as u32) != 0
     };
+    let mut serial = [0u16; 128];
+    // SAFETY: h stays open and the UTF-16 output is writable for the supplied byte length.
+    let serial_ok = unsafe { HidD_GetSerialNumberString(h, serial.as_mut_ptr().cast(), size_of_val(&serial) as u32) != 0 };
     let number = serial_ok.then(|| String::from_utf16_lossy(&serial).trim_end_matches('\0').trim().to_owned());
-    (caps, number.filter(|s| !s.is_empty()))
+    (descriptor, number.filter(|s| !s.is_empty()))
 }
+
+pub(super) struct Consumer {
+    descriptor: Descriptor,
+    report_ids: Vec<u8>,
+    capacity: u32,
+}
+
+impl Descriptor {
+    pub(super) fn consumer(self) -> Option<Consumer> {
+        let report_ids = consumer_report_ids(self.caps.NumberInputButtonCaps, |buttons, count| {
+            // SAFETY: self owns the descriptor. count starts at the number of writable entries.
+            unsafe { HidP_GetButtonCaps(HidP_Input, buttons.as_mut_ptr(), count, self.data) }
+        })?;
+        // SAFETY: self owns the descriptor for the duration of this query.
+        let capacity = unsafe { HidP_MaxUsageListLength(HidP_Input, Some(HID_USAGE_PAGE_CONSUMER), self.data) };
+        Some(Consumer { descriptor: self, report_ids, capacity })
+    }
+}
+
+impl Consumer {
+    pub(super) fn usages(&self, report: &[u8]) -> Option<Vec<u16>> {
+        decode_consumer(report, self.descriptor.caps.InputReportByteLength, &self.report_ids, self.capacity, |input, usages, count| {
+            // SAFETY: the descriptor is live, count is the writable capacity, and the private
+            // report copy has exactly the descriptor's input length, including its report ID.
+            unsafe { HidP_GetUsages(HidP_Input, HID_USAGE_PAGE_CONSUMER, None, usages.as_mut_ptr(), count, self.descriptor.data, input) }
+        })
+    }
+}
+
+// A collection can multiplex buttons and unrelated reports. Only a report that actually
+// describes Consumer buttons can signal their release.
+fn consumer_report_ids(count: u16, get: impl FnOnce(&mut [HIDP_BUTTON_CAPS], &mut u16) -> NTSTATUS) -> Option<Vec<u8>> {
+    if !(1..=1024).contains(&count) {
+        return None;
+    }
+    let mut buttons = vec![HIDP_BUTTON_CAPS::default(); usize::from(count)];
+    let mut used = count;
+    if get(&mut buttons, &mut used) != HIDP_STATUS_SUCCESS || used != count {
+        return None;
+    }
+    let ids: Vec<_> = buttons.iter().filter(|b| b.UsagePage == HID_USAGE_PAGE_CONSUMER).map(|b| b.ReportID).collect();
+    (!ids.is_empty()).then_some(ids)
+}
+
+fn decode_consumer(
+    report: &[u8],
+    input_len: u16,
+    report_ids: &[u8],
+    capacity: u32,
+    get: impl FnOnce(&mut [u8], &mut [u16], &mut u32) -> NTSTATUS,
+) -> Option<Vec<u16>> {
+    if !(2..=1024).contains(&input_len) || report.len() != usize::from(input_len) || !report_ids.contains(report.first()?) {
+        return None;
+    }
+    if !(1..=1024).contains(&capacity) {
+        return None;
+    }
+    let mut usages = vec![0; capacity as usize];
+    let mut count = capacity;
+    if get(&mut report.to_vec(), &mut usages, &mut count) != HIDP_STATUS_SUCCESS || count > capacity {
+        return None;
+    }
+    usages.truncate(count as usize);
+    Some(usages)
+}
+
+#[cfg(test)]
+mod consumer_tests;
 
 fn wait_ms(remaining: Duration) -> u32 {
     if remaining.is_zero() { 0 } else { remaining.as_millis().clamp(1, 10) as u32 }

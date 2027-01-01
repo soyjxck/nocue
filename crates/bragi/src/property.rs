@@ -5,7 +5,9 @@
 // nightswordv2W/nightswordv2W.go setSurfaceSelection, setMotionSync, setRippleControl (GPL-3.0-or-later).
 // OpenLinkHub src/devices/virtuosomaxW/virtuosomaxW.go setupMicIndicatorStatus (GPL-3.0-or-later).
 // OpenLinkHub src/devices/k70max/k70max.go setupFlashTap (GPL-3.0-or-later), one byte per selected key.
-use crate::{Call, Wire, WriteClass, wire::Check};
+// OpenLinkHub src/devices/{m65rgbultra,m65rgbultraWU,m65rgbultraW,darkstarWU,darkstarW}/*.go setGestures, setupKeyAssignment,
+// src/devices/{devices.go,slipstream/slipstream.go} and web/{m65rgbultra,m65rgbultraW,darkstarW}.html (GPL-3.0-or-later).
+use crate::{Call, Wire, Wrapping, WriteClass, wire::Check};
 use nocue_core::{
     device::{DeviceError, DeviceMode, DeviceResult},
     limit::Limit,
@@ -61,6 +63,18 @@ pub enum SoftwareMode {
 }
 
 impl Wire {
+    /// The product is from the USB descriptor or the receiver's live pairing list.
+    pub fn supports_tilt(&self, product: u16) -> bool {
+        let info = self.info();
+        (info.vendor_id, info.usage_page, info.usage, info.interface, info.input_len, info.output_len)
+            == (0x1b1c, 0xff42, 1, Some(1), 65, 65)
+            && match self.address {
+                Wrapping::V1(0) => info.product_id == product && matches!(product, 0x1b9e | 0x1bb5 | 0x1bd6 | 0x1bb2),
+                Wrapping::V1(1..=7) => matches!(info.product_id, 0x1bdc | 0x2b00) && matches!(product, 0x1bb5 | 0x1bd6 | 0x1bb2),
+                _ => false,
+            }
+    }
+
     pub(super) fn note_mode(&self, software: bool, force: bool) {
         if self.route.software.swap(software, Ordering::AcqRel) != software || force {
             self.route.generation.fetch_add(1, Ordering::AcqRel);
@@ -87,6 +101,34 @@ impl Wire {
 }
 
 impl Call<'_> {
+    /// A gesture is a user setting, even when it enables an event. Compare and verify in the same turn.
+    pub fn edit_tilt(&mut self, product: u16, address: u16, expected: u8, wanted: u8) -> DeviceResult<()> {
+        let valid = |value: u8| match address {
+            0xb7..=0xba => (10..=80).contains(&value) && value.is_multiple_of(10),
+            0xbb..=0xbf => value <= 1,
+            _ => false,
+        };
+        if !self.wire.supports_tilt(product) || !valid(expected) || !valid(wanted) {
+            return Err(DeviceError::not_allowed("Choose a supported mouse gesture setting."));
+        }
+        let _turn = self.acquire()?;
+        let invalid = || DeviceError::bad_reply("The mouse did not confirm its gesture setting.");
+        let property = Property::<1>::kept(address)?;
+        let [current] = self.read_property(property)?;
+        if current == wanted {
+            return Ok(());
+        }
+        if current != expected {
+            return Err(invalid());
+        }
+        let [lo, hi] = address.to_le_bytes();
+        self.write_once(&[1, lo, hi, wanted])?;
+        if self.read_property(property)? != [wanted] {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn read_property<const N: usize>(&self, prop: Property<N>) -> DeviceResult<[u8; N]> {
         let [lo, hi] = prop.id.to_le_bytes();
         let check = if prop.id == 3 { Check::Mode } else { Check::One };

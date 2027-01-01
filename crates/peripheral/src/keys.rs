@@ -56,7 +56,7 @@ pub(crate) fn slots(model: &Model, places: &[(u8, Place)]) -> (Vec<KeyInfo>, Vec
         is_dial: matches!(slot.key, Key::DialLeft | Key::DialRight),
         place: match slot.key {
             Key::Alone(number) | Key::WithFn(number) => places.iter().find(|(light, _)| *light == number).map(|(_, place)| *place),
-            Key::DialLeft | Key::DialRight => None,
+            Key::DialLeft | Key::DialRight | Key::Tilt(_) => None,
         },
     };
     (slots.iter().zip(names).map(info).collect(), slots)
@@ -92,6 +92,7 @@ fn button_name(button: Button) -> (String, String) {
 fn key_name(keyboard: &Keyboard, key: Key) -> (String, String) {
     let is_dial = |number| matches!(keyboard.dial, Dial::TurnsAndClicks(click) if click == number);
     let (id, name) = match key {
+        Key::Tilt(direction) => direction.key(),
         Key::DialLeft => ("dial.left", "Dial to the left"),
         Key::DialRight => ("dial.right", "Dial to the right"),
         Key::Alone(number) if is_dial(number) => ("dial.press", "Press on the dial"),

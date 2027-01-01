@@ -24,6 +24,90 @@ fn steady_curve() -> ChannelRule {
 
 // Following the profile
 
+fn rpm(target: u16) -> ChannelRule {
+    ChannelRule { kind: RuleKind::Rpm, target_rpm: Some(target), ..Default::default() }
+}
+
+#[test]
+fn shared_rpm_target_is_regulated_separately_for_different_fans() {
+    let mut rig = Rig::new(with(fixed(42), fixed(65), &[(1, rpm(1200)), (2, rpm(1200))]));
+    let (mut a, mut b) = (2_000.0, 3_000.0);
+    for _ in 0..100 {
+        let mut sample = coolant(32.0).and(&ids::fan_rpm(1), a);
+        sample.values.insert(ids::fan_rpm(2), b);
+        let decision = rig.pass_with(sample);
+        assert_eq!(decision.status, Normal);
+        assert_eq!((decision.duties[&0], decision.duties[&3]), (65, 42));
+        a += 0.5 * (f64::from(decision.duties[&1]) * 20.0 - a);
+        b += 0.5 * (f64::from(decision.duties[&2]) * 30.0 - b);
+    }
+    assert!((a - 1200.0).abs() < 30.0 && (b - 1200.0).abs() < 30.0, "{a}, {b}");
+    let hot = rig.pass_with(coolant(57.0).and(&ids::fan_rpm(1), 1700.0));
+    assert_eq!(hot.status, Critical);
+    assert!(hot.duties.values().all(|d| *d == 100));
+}
+
+#[test]
+fn rpm_never_controls_a_pump_or_uses_another_fans_reading() {
+    let mut rig = Rig::new(with(fixed(48), rpm(600), &[(1, rpm(800)), (2, rpm(100)), (3, rpm(6001))]));
+    for _ in 0..50 {
+        let mut sample = coolant(32.0).and(ids::PUMP_RPM, 2200.0);
+        for fan in 2..=3 {
+            sample.values.insert(ids::fan_rpm(fan), 2000.0);
+        }
+        let d = rig.pass_with(sample);
+        for index in 0..4 {
+            assert_eq!(d.duties[&index], 100);
+        }
+        assert_eq!(d.duties[&4], 48);
+        assert!(d.reason.contains("RPM"));
+    }
+}
+
+#[test]
+fn rpm_recovers_at_full_speed_and_remembers_a_stall() {
+    let mut rig = Rig::new(with(fixed(48), fixed(65), &[(1, rpm(350))]));
+    let mut fan = |v| rig.fan_with(coolant(31.0).and(&ids::fan_rpm(1), v));
+    let mut last = 100;
+    for _ in 0..100 {
+        let next = fan(1400.0);
+        assert!(next + 1 >= last);
+        last = next;
+    }
+    assert_eq!(fan(1400.0), 20);
+    assert_eq!(fan(0.0), 100);
+    for _ in 0..100 {
+        assert!(fan(1400.0) >= 30);
+    }
+    assert_eq!(fan(1400.0), 30);
+    for bad in [f64::INFINITY, -100.0, f64::NAN, 65535.0] {
+        assert_eq!(fan(bad), 100);
+        assert!(fan(1400.0) >= 99);
+    }
+}
+
+#[test]
+fn combined_source_tracks_cpu_and_all_gpu_cores_and_drops_stale_values() {
+    use nocue_core::sensor::{SensorInfo, SensorKind, add_chip_max};
+    let mut info = [ids::CPU_TEMPERATURE, ids::GPU_TEMPERATURE, "gpu.2.temperature", ids::GPU_HOTSPOT, "gpu.2.memory.temperature"]
+        .into_iter()
+        .map(|id| SensorInfo::new(id, id, SensorKind::Temperature))
+        .collect::<Vec<_>>();
+    let mut values = chips(43.0, 60.0).values();
+    values.insert("gpu.2.temperature".into(), 78.0);
+    values.insert("gpu.2.memory.temperature".into(), 92.0);
+    values.insert(ids::GPU_HOTSPOT.into(), 89.0);
+    add_chip_max(&mut info, &mut values);
+    assert_eq!(values[ids::CPU_GPU_TEMPERATURE], 78.0);
+    values.insert(ids::CPU_TEMPERATURE.into(), 81.0);
+    add_chip_max(&mut info, &mut values);
+    assert_eq!(values[ids::CPU_GPU_TEMPERATURE], 81.0);
+    values.remove("gpu.2.temperature");
+    add_chip_max(&mut info, &mut values);
+    assert!(!values.contains_key(ids::CPU_GPU_TEMPERATURE));
+    assert_eq!(info.iter().filter(|s| s.id == ids::CPU_GPU_TEMPERATURE).count(), 1);
+}
+
 #[test]
 fn the_first_pass_goes_straight_to_the_profile() {
     for profile in Catalog.built_in() {

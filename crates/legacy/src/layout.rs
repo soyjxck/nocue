@@ -2,7 +2,8 @@
 // OpenRGB, Controllers/CorsairPeripheralController (Adam Honse, GPL-2.0-or-later).
 // Addresses from CorsairPeripheralController.cpp keys*, st100 and RGBController_CorsairPeripheral.cpp matrix_map*.
 // Mouse zones from OpenLinkHub (GPL-3.0-or-later) src/devices/<model>/<model>.go saveDeviceProfile and writeColor.
-// K63 media and volume LED indices from ckb-next src/daemon/{keymap.c,keymap_patch.c,led.c} (GPL-2.0, facts only).
+// K63, SABRE and KATAR LED indices from ckb-next src/daemon/{keymap.c,keymap_patch.c,led.c}
+// and src/gui/keymap.cpp (GPL-2.0-only, facts only).
 use crate::model::{Block, Format, Keyboard, Layout, Model, MouseKind};
 use nocue_core::device::{LedShape, LedZone, Place};
 
@@ -18,6 +19,7 @@ impl Map {
         use LedShape::*;
         let mut map = Self::default();
         match model.format {
+            Unlit => {}
             Mat => map.add("edge", "Edge", Strip, (0..15).rev(), vec![]),
             Stand => {
                 map.add("base", "Base", Ring, [0, 1, 2, 3, 5, 6, 7, 8], vec![]);
@@ -46,8 +48,10 @@ impl Map {
             Nightsword => &[(1, "Front"), (2, "Logo"), (4, "Wheel"), (6, "Rear")],
             Ironclaw => &[(2, "Logo"), (4, "Wheel")],
             HarpoonPro => &[(3, "Logo")],
-            DarkCore { .. } => &[(1, "Logo"), (4, "Wheel"), (2, "Side")],
+            DarkCore { .. } => return,
+            EarlySabre => &[(1, "Front"), (2, "Logo"), (3, "DPI"), (4, "Wheel")],
             Sabre => &[(1, "Underglow"), (2, "Logo"), (3, "DPI"), (4, "Wheel")],
+            Katar => &[(1, "Logo")],
             Generic => {
                 self.add("lights", "Lights", LedShape::Strip, 0..15, vec![]);
                 return;
@@ -189,7 +193,7 @@ impl Map {
     }
 }
 
-const MACROS: [u8; 18] = [10, 22, 34, 46, 58, 70, 82, 94, 106, 118, 59, 71, 83, 95, 107, 119, 131, 143];
+pub(crate) const MACROS: [u8; 18] = [10, 22, 34, 46, 58, 70, 82, 94, 106, 118, 59, 71, 83, 95, 107, 119, 131, 143];
 const NONE: u8 = 255;
 const ROWS: [&[u8]; 6] = [
     &[0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 132, 6],

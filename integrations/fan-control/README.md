@@ -6,7 +6,7 @@ This optional Windows plugin lets [Fan Control](https://getfancontrol.com/) rais
 
 ## Build and load
 
-You need the installed noCUE Windows service with protocol 3, the Windows .NET 10 edition of Fan Control and the .NET 10 SDK to build. The noCUE installer includes the plugin source and editor. You install the plugin in Fan Control yourself. The dashboard and desktop window can stay closed. Demo and console mode do not provide a verified service.
+You need the installed noCUE Windows service with protocol 4, the Windows .NET 10 edition of Fan Control and the .NET 10 SDK to build. The noCUE installer includes the plugin source and editor. You install the plugin in Fan Control yourself. The dashboard and desktop window can stay closed. Demo and console mode do not provide a verified service.
 
 1. Find `FanControl.Plugins.dll` beside the Fan Control executable. Copy the installed `integrations\fan-control` directory somewhere writable, or use this directory in the source checkout. From that directory, set the path in this PowerShell example to your own copy.
 
@@ -63,9 +63,15 @@ On startup, an incompatible or blocked service, broken connection, malformed rep
 
 Windows leaves [Win32_Fan.SetSpeed unimplemented](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-fan). The [plugin API](https://github.com/Rem0o/FanControl.Releases/wiki/Plugins) gives this sensor provider no way to reset another provider's header. A sensor fault leaves the fan under Fan Control. If Fan Control itself hangs or exits, only the controller can guarantee recovery. The plugin cannot confirm a duty, restart a stopped fan or guarantee firmware handback.
 
+## Native motherboard control
+
+noCUE leaves motherboard PWM writes to Fan Control or the firmware. The [Windows cooling interface](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/thermal-management-implementation) connects the operating system to kernel drivers. It provides no service command for setting the duty of an individual case fan. [OpenLinkHub's motherboard setup](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/docs/motherboard-pwm.md) uses Linux hardware monitoring drivers and board-specific header mappings.
+
+For direct control on Windows, a board needs a verified mapping to the specific case header and a documented way to confirm the requested duty and the return to automatic cooling. A normal software exit cannot guarantee recovery after a crash or hang. No board has been verified for that path in noCUE.
+
 ## Implementation and simulated tests
 
-The plugin connects only to the local `noCUE.Service` pipe. It checks that the server process matches the installed, running noCUE service before sending the eight-byte version 3 greeting. It sends no requests. It skips configuration frames and accepts bounded state reports. Windows must let the host query service status. The plugin opens no listener and cannot start, stop or reconfigure the service.
+The plugin connects only to the local `noCUE.Service` pipe. It checks that the server process matches the installed, running noCUE service before sending the eight-byte version 4 greeting. It sends no requests. It skips configuration frames and accepts bounded state reports. Windows must let the host query service status. The plugin opens no listener and cannot start, stop or reconfigure the service.
 
 From the repository root, use the .NET 10 SDK for the plugin tests and Node.js for the editor tests.
 

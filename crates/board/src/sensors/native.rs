@@ -23,6 +23,41 @@ use windows::{
     core::{PCWSTR, s},
 };
 
+mod disk;
+mod display;
+mod wmi;
+pub(super) use disk::disks;
+pub(super) use display::adapters;
+pub(super) use wmi::fan_headers;
+
+pub(super) fn external_feed() -> Option<String> {
+    use windows::{
+        Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW},
+        core::w,
+    };
+
+    let mut data = [0u16; 1024];
+    let mut bytes = size_of_val(&data) as u32;
+    // SAFETY: Both names are fixed and terminated. RegGetValueW receives the actual buffer capacity in bytes.
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\noCUE\SensorFeed"),
+            w!("Temperatures"),
+            RRF_RT_REG_SZ | RRF_NOEXPAND | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    }
+    .ok()
+    .ok()?;
+    if !bytes.is_multiple_of(2) {
+        return None;
+    }
+    String::from_utf16(data.get(..bytes as usize / 2)?.strip_suffix(&[0])?).ok()
+}
+
 type Handle = *mut c_void;
 struct Dll(HMODULE);
 

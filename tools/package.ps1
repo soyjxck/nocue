@@ -28,11 +28,11 @@ try {
     [IO.File]::WriteAllText($options, "[target.$triple]`nrustflags = [$flags]`n")
     # One after the other. Built together, they would share the features of their libraries, and the service would get the unsafe code that
     # the window toolkit asks the JPEG decoder for.
-    foreach ($program in 'nocue-service', 'nocue-app', 'nocuectl') {
+    foreach ($program in 'nocue-service', 'nocue-app', 'nocuectl', 'nocue-headset', 'nocue-audio') {
         & cargo build --release --locked --config $options --target $triple -p $program
         if ($LASTEXITCODE) { throw "Building $program failed." }
     }
-    foreach ($file in 'nocue-service.exe', 'noCUE.exe', 'nocuectl.exe') {
+    foreach ($file in 'nocue-service.exe', 'noCUE.exe', 'nocuectl.exe', 'nocue-eq.exe', 'nocue-audio.exe') {
         $content = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$stage\$file"))
         if ($content -match "[\\/]$([regex]::Escape($env:USERNAME))[\\/]") { throw "$file contains the name of the user who built it." }
     }

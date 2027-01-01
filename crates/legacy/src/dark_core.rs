@@ -4,7 +4,8 @@
 // and darkcorergbsesongle/darkcorergbsesongle.go, by Nikola Jurkovic.
 // Numeric protocol facts only from ckb-next src/daemon/{usb.h,nxp_proto.h,device.c,structures.h}
 // (GPL-2.0): NXP product IDs, FIELD_BATTERY, level estimates and charging status. No code copied.
-//! No software mode, profile, lighting, pairing or button commands.
+//! A read-only battery port suffices unless a second, matched SE input collection is present.
+//! K66 has no lights, so the meter job owns its polling option.
 use std::{
     sync::{
         Arc, Mutex,
@@ -17,16 +18,17 @@ use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, Measured, MeterDevice},
     hid::{HidConnection, HidInfo},
     limit::Limit,
-    option::Options,
+    option::{DeviceOption, OptionValue, Options},
     sensor::SensorKind,
     state::DeviceKind,
 };
 
-use crate::{CORSAIR, LegacyFamily, bounded, key};
+use crate::{CORSAIR, Entry, Handle, LegacyFamily, SETTINGS, bounded, companion, key, lock, options, wire};
 
 const USB: u16 = 0x1b4b;
 const RECEIVER: u16 = 0x1b51;
-const PRODUCTS: &[u16] = &[USB, RECEIVER, 0x1b35, 0x1b64, 0x1b45, 0x1b50, 0x1b8c, 0x1b8f];
+const K66: u16 = 0x1b41;
+const PRODUCTS: &[u16] = &[USB, RECEIVER, 0x1b35, 0x1b64, 0x1b45, 0x1b50, 0x1b8c, 0x1b8f, K66];
 
 fn identity(pid: u16) -> Option<(&'static str, &'static str, DeviceKind)> {
     use DeviceKind::{Accessory, Keyboard, Mouse};
@@ -37,27 +39,31 @@ fn identity(pid: u16) -> Option<(&'static str, &'static str, DeviceKind)> {
         0x1b64 => ("dark-core", "DARK CORE RGB receiver", Accessory),
         0x1b45 | 0x1b8c => ("k63", "K63 WIRELESS", Keyboard),
         0x1b50 | 0x1b8f => ("k63", "K63 WIRELESS receiver", Accessory),
+        K66 => ("legacy", "K66", Keyboard),
         _ => return None,
     })
 }
 
-fn meters(family: &LegacyFamily) -> DeviceResult<Vec<(Found, HidInfo)>> {
-    let mut ports: Vec<_> = family
-        .hid
-        .enumerate(CORSAIR)?
-        .into_iter()
+pub(super) fn meters(all: &[HidInfo]) -> Vec<(Found, HidInfo)> {
+    let mut ports: Vec<_> = all
+        .iter()
         .filter(|d| {
             d.vendor_id == CORSAIR
                 && PRODUCTS.contains(&d.product_id)
                 && d.interface == Some(1)
                 && d.usage_page == 0xffc2
-                && if matches!(d.product_id, USB | RECEIVER) { d.feature_len == 65 } else { d.input_len == 65 && d.output_len == 65 }
+                && match d.product_id {
+                    USB | RECEIVER => d.feature_len == 65,
+                    K66 => wire::control_reports(d),
+                    _ => d.input_len == 65 && d.output_len == 65,
+                }
         })
         .collect();
     ports.sort_by(|a, b| a.path.cmp(&b.path));
     ports.dedup_by(|a, b| a.path == b.path);
-    Ok(ports
+    ports
         .iter()
+        .copied()
         .filter_map(|info| {
             let (prefix, model, _) = identity(info.product_id)?;
             let mut serial = key(info);
@@ -69,7 +75,20 @@ fn meters(family: &LegacyFamily) -> DeviceResult<Vec<(Found, HidInfo)>> {
             let id = format!("{prefix}:{:04X}:{serial}", info.product_id);
             Some((Found { id, name: model.into(), parent: None, is_tested: false }, info.clone()))
         })
-        .collect())
+        .collect()
+}
+
+pub(super) fn managed(all: &[HidInfo], found: &Found, info: &HidInfo) -> Option<Entry> {
+    let model = *SETTINGS.iter().find(|m| m.pid == info.product_id)?;
+    let input = if model.dark_core() {
+        if !wire::control_reports(info) {
+            return None;
+        }
+        Some(companion(all, info, model)?)
+    } else {
+        None
+    };
+    Some(Entry { found: found.clone(), info: info.clone(), model, input })
 }
 
 impl Family<dyn MeterDevice> for LegacyFamily {
@@ -77,94 +96,150 @@ impl Family<dyn MeterDevice> for LegacyFamily {
         PRODUCTS.to_vec()
     }
     fn name(&self) -> &str {
-        "DARK CORE or K63 battery"
+        "Corsair NXP batteries and settings"
     }
     fn find(&self) -> DeviceResult<Vec<Found>> {
-        Ok(meters(self)?.into_iter().map(|(device, _)| device).collect())
+        Ok(meters(&self.hid.enumerate(CORSAIR)?).into_iter().map(|(device, _)| device).collect())
     }
-    fn open(&self, id: &str, _: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
+    fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
         limit.check()?;
-        let Some((found, info)) = meters(self)?.into_iter().find(|(d, _)| d.id == id) else { return Ok(None) };
+        let all = self.hid.enumerate(CORSAIR)?;
+        let Some((found, info)) = meters(&all).into_iter().find(|(d, _)| d.id == id) else { return Ok(None) };
         limit.check()?;
+        if let Some(entry) = managed(&all, &found, &info) {
+            match self.acquire(entry, options, limit, false) {
+                Ok(Some(handle)) => {
+                    return Ok(Some(Arc::new(Meter {
+                        port: Port::Managed(handle),
+                        closed: AtomicBool::new(false),
+                        level: Mutex::default(),
+                    })));
+                }
+                Ok(None) => return Ok(None),
+                // The battery interface also works on firmware without a matching ID reply.
+                Err(e) if info.product_id != K66 && e.fault == nocue_core::device::Fault::BadReply => limit.check()?,
+                Err(e) => return Err(e),
+            }
+        }
         let hid = self.hid.open(&info)?;
         if hid.info() != &info {
             hid.close();
             return Err(DeviceError::lost("The battery connection changed."));
         }
-        Ok(Some(Arc::new(Battery {
-            identity: DeviceIdentity { id: found.id, name: found.name, firmware: None, is_tested: false },
-            hid,
+        Ok(Some(Arc::new(Meter {
+            port: Port::Battery { identity: DeviceIdentity { id: found.id, name: found.name, firmware: None, is_tested: false }, hid },
             closed: AtomicBool::new(false),
             level: Mutex::default(),
         })))
     }
 }
 
-struct Battery {
-    identity: DeviceIdentity,
-    hid: Box<dyn HidConnection>,
+enum Port {
+    Battery { identity: DeviceIdentity, hid: Box<dyn HidConnection> },
+    Managed(Arc<Handle>),
+}
+
+struct Meter {
+    port: Port,
     closed: AtomicBool,
     level: Mutex<Option<(Instant, [u8; 2])>>,
 }
 
-impl Battery {
-    // Passing. Only the SE has a documented link query and feature-report transport.
-    fn query(&self, property: u8, limit: &Limit) -> DeviceResult<[u8; 2]> {
-        let mut packet = [0; 65];
-        packet[..3].copy_from_slice(&[0, 0x0e, property]);
+// Passing. Only the SE has a documented link query and feature-report transport.
+pub(crate) fn query(hid: &dyn HidConnection, property: u8, limit: &Limit) -> DeviceResult<[u8; 2]> {
+    let mut packet = [0; 65];
+    packet[..3].copy_from_slice(&[0, 0x0e, property]);
+    limit.check()?;
+    if matches!(hid.info().product_id, USB | RECEIVER) {
+        hid.set_feature(&packet, limit)?;
+        packet.fill(0);
         limit.check()?;
-        if matches!(self.hid.info().product_id, USB | RECEIVER) {
-            self.hid.set_feature(&packet, limit)?;
-            packet.fill(0);
-            limit.check()?;
-            self.hid.get_feature(&mut packet, limit)?;
-        } else {
-            self.hid.discard_input()?;
-            limit.check()?;
-            self.hid.write(&packet, limit)?;
-            packet.fill(0);
-            limit.check()?;
-            if self.hid.read(&mut packet, limit)? != packet.len() {
-                return Err(DeviceError::bad_reply("The battery report was incomplete."));
-            }
+        hid.get_feature(&mut packet, limit)?;
+    } else {
+        hid.discard_input()?;
+        limit.check()?;
+        hid.write(&packet, limit)?;
+        packet.fill(0);
+        limit.check()?;
+        if hid.read(&mut packet, limit)? != packet.len() {
+            return Err(DeviceError::bad_reply("The battery report was incomplete."));
         }
-        if packet[..3] != [0, 0x0e, property] {
-            return Err(DeviceError::bad_reply("Unexpected battery report."));
-        }
-        Ok([packet[5], packet[6]])
     }
+    if packet[..3] != [0, 0x0e, property] {
+        return Err(DeviceError::bad_reply("Unexpected battery report."));
+    }
+    Ok([packet[5], packet[6]])
 }
 
-impl Device for Battery {
+impl Device for Meter {
     fn identity(&self) -> &DeviceIdentity {
-        &self.identity
+        match &self.port {
+            Port::Battery { identity, .. } => identity,
+            Port::Managed(handle) => handle.identity(),
+        }
     }
     fn kind(&self) -> Option<DeviceKind> {
-        identity(self.hid.info().product_id).map(|(_, _, kind)| kind)
+        let pid = match &self.port {
+            Port::Battery { hid, .. } => hid.info().product_id,
+            Port::Managed(handle) => handle.link.model.pid,
+        };
+        identity(pid).map(|(_, _, kind)| kind)
+    }
+    fn options(&self) -> Vec<DeviceOption> {
+        match &self.port {
+            Port::Managed(handle) => handle.options(),
+            Port::Battery { .. } => vec![],
+        }
+    }
+    fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
+        match &self.port {
+            Port::Managed(handle) => handle.set_option(id, value, limit),
+            Port::Battery { .. } => Err(options::invalid()),
+        }
     }
     fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
-            self.hid.close();
+            match &self.port {
+                Port::Battery { hid, .. } => hid.close(),
+                Port::Managed(handle) => handle.close(),
+            }
         }
     }
 }
 
-impl Drop for Battery {
+impl Drop for Meter {
     fn drop(&mut self) {
         self.close();
     }
 }
 
-impl MeterDevice for Battery {
+impl MeterDevice for Meter {
     fn read(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
         let mut cache = bounded(&self.level, limit)?;
         if self.closed.load(Ordering::Acquire) {
             return Err(DeviceError::lost("The battery connection is closed."));
         }
+        let mut managed = None;
+        let hid = match &self.port {
+            Port::Battery { hid, .. } => &**hid,
+            Port::Managed(handle) => {
+                let mut session = handle.session(limit)?;
+                if handle.link.model.pid == K66 {
+                    let status = session.info(limit)?;
+                    let current =
+                        options::polling_value(status.period).ok_or_else(|| DeviceError::bad_reply("Unknown keyboard polling rate."))?;
+                    if let Some(option) = lock(&handle.settings).iter_mut().find(|item| item.id == "polling") {
+                        option.value = current;
+                    }
+                    return Ok(vec![]);
+                }
+                managed.insert((handle, session)).1.connection()
+            }
+        };
         let mut readings = Vec::new();
-        let pid = self.hid.info().product_id;
+        let pid = hid.info().product_id;
         if pid == RECEIVER {
-            let linked = self.query(0x51, limit)?[0] == 2;
+            let linked = query(hid, 0x51, limit)?[0] == 2;
             readings.push(Measured {
                 id: "linked".into(),
                 name: "Mouse connected".into(),
@@ -173,13 +248,16 @@ impl MeterDevice for Battery {
             });
             if !linked {
                 *cache = None;
+                if let Some((handle, session)) = &mut managed {
+                    handle.give_back(session, limit)?;
+                }
                 return Ok(readings);
             }
         }
         let [level, status] = match *cache {
             Some((when, sample)) if when.elapsed() < Duration::from_secs(10) => sample,
             _ => {
-                let sample = self.query(0x50, limit)?;
+                let sample = query(hid, 0x50, limit)?;
                 if sample[0] > 4 {
                     return Err(DeviceError::bad_reply("Unknown battery level."));
                 }
@@ -192,6 +270,9 @@ impl MeterDevice for Battery {
                 sample
             }
         };
+        if let Some((handle, session)) = &mut managed {
+            handle.resume_mouse(session, limit)?;
+        }
         // The SE reference uses quarters. The other NXP devices use uneven level estimates.
         let value = if matches!(pid, USB | RECEIVER) {
             f64::from(level) * 25.0

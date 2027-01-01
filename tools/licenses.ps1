@@ -8,7 +8,7 @@ try {
     $json = & cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc
     if ($LASTEXITCODE) { throw 'Could not read the dependencies.' }
     # Only what ends up in the programs, not what helps to build or test them.
-    $tree = & cargo tree --locked -p nocue-service -p nocue-app -p nocuectl -e normal,no-proc-macro --target x86_64-pc-windows-msvc --prefix none --format '{p}'
+    $tree = & cargo tree --locked -p nocue-service -p nocue-app -p nocuectl -p nocue-headset -p nocue-audio -e normal,no-proc-macro --target x86_64-pc-windows-msvc --prefix none --format '{p}'
     if ($LASTEXITCODE) { throw 'Could not read the dependencies.' }
 } finally { Pop-Location }
 $packages = @{}

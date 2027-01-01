@@ -18,7 +18,34 @@ with fake_runtime():
     )
 
 
+ZONE = "z0123456789abcdef"
+
+
+def expanded():
+    data = fixture()
+    data["settings"] = {"speed": 35, "hasSpeed": True, "hasDirection": True, "reverse": False}
+    data["lcd"] = {"enabled": True, "face": "clock", "clock24": True, "brightness": 80, "rotation": 90}
+    data["zones"] = [{"id": ZONE, "name": "Case / Fan", "effect": None, "inherited": "static"}]
+    return data
+
+
 class SnapshotTests(unittest.TestCase):
+    def test_optional_controls_reject_wrong_types_and_untrusted_zone_keys(self):
+        for key, value in [("brightness", True), ("rotation", 360), ("clock24", "true")]:
+            data = expanded()
+            data["lcd"][key] = value
+            with self.assertRaises(ValueError):
+                model.parse_state(data)
+        for key, value in [("id", "usb/secret"), ("effect", "unsupported")]:
+            data = expanded()
+            data["zones"][0][key] = value
+            with self.assertRaises(ValueError):
+                model.parse_state(data)
+        data = expanded()
+        data["zones"] *= 2
+        with self.assertRaises(ValueError):
+            model.parse_state(data)
+
     def test_units_zero_null_and_switch(self):
         state = model.parse_state(fixture())
         units = [
@@ -137,6 +164,8 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             ("brightness", -1), ("brightness", 100.1), ("brightness", 35.5), ("brightness", "5"),
             ("brightness", float("nan")), ("brightness", float("inf")), ("preset", "system"),
             ("duty", 100), ("target", 10), ("control", {"lights": True, "brightness": 2}),
+            ("lcd", True), ("lcdBrightness", 25), ("lcdRotation", "90"), ("lcdFace", "gauge"),
+            ("speed", 50), ("reverse", True), ("zone:" + ZONE, "static"),
         ]:
             with self.assertRaises(api.NoCueError, msg=(key, value)):
                 await client.async_change(state, key, value)
@@ -271,6 +300,50 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         await refresh.async_press()
         with self.assertRaises(HomeAssistantError):
             await lights.async_turn_on()
+
+    async def test_optional_controls_are_discovered_then_retired(self):
+        data = expanded()
+        session = Session(Response(fixture()), Response(data))
+        entry, entities = await self._setup(session, allow_control=True)
+        await entry.runtime_data.async_request_refresh()
+        by_key = {e.key: e for platform in ("number", "switch", "select") for e in entities[platform]}
+        zone = by_key["zone:" + ZONE]
+        self.assertEqual(zone.current_option, "Inherit")
+        self.assertEqual(by_key["lcdRotation"].current_option, "90°")
+        for action, args, body in [
+            (by_key["lcd"].async_turn_off, (), {"lcd": False}),
+            (by_key["lcdClock24"].async_turn_off, (), {"lcdClock24": False}),
+            (by_key["lcdBrightness"].async_set_native_value, (30.0,), {"lcdBrightness": 30}),
+            (by_key["lcdFace"].async_select_option, ("Gauge",), {"lcdFace": "gauge"}),
+            (by_key["lcdRotation"].async_select_option, ("180°",), {"lcdRotation": 180}),
+            (by_key["speed"].async_set_native_value, (31.0,), {"speed": 31}),
+            (by_key["reverse"].async_turn_on, (), {"reverse": True}),
+            (zone.async_select_option, ("Rainbow wave",), {"action": "set", "id": ZONE, "effect": "rainbowWave"}),
+            (zone.async_select_option, ("Inherit",), {"action": "inherit", "id": ZONE}),
+        ]:
+            session.responses.extend([Response({"ok": True}), Response(data)])
+            await action(*args)
+            _, url, kwargs = session.calls[-2]
+            path = "zone" if "action" in body else "control"
+            self.assertTrue(url.endswith("/api/" + path))
+            self.assertEqual(kwargs["headers"]["X-noCUE"], path)
+            self.assertEqual(json.loads(kwargs["data"]), body)
+        session.responses.append(Response(fixture()))
+        await entry.runtime_data.async_request_refresh()
+        for control in (zone, by_key["speed"], by_key["reverse"], by_key["lcd"]):
+            self.assertFalse(control.available)
+        with self.assertRaises(HomeAssistantError):
+            await zone.async_select_option("Static")
+
+    async def test_display_and_zone_reports_are_available_without_changes(self):
+        session = Session(Response(expanded()))
+        entry, entities = await self._setup(session)
+        self.assertEqual(set(entities), {"sensor", "binary_sensor", "button"})
+        self.assertEqual(entry.runtime_data.data.sensors["display"].value, "clock")
+        self.assertEqual(entry.runtime_data.data.sensors["zone:" + ZONE].value, "static")
+        with self.assertRaises(HomeAssistantError):
+            await entry.runtime_data.async_change("lcd", False)
+        self.assertEqual(len(session.calls), 1)
 
 
 class PackageTests(unittest.TestCase):

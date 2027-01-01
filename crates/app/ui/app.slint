@@ -278,7 +278,7 @@ export component MainWindow inherits Window {
             reject
         }
         key-pressed(event) => {
-            if event.text == Key.Escape && ShellData.page == Page.devices && (DevicesData.is-open || DevicesData.grouping) {
+            if event.text == Key.Escape && ShellData.page == Page.devices && (DevicesData.is-open || DevicesData.grouping || DevicesData.pairing) {
                 DevicesData.back();
                 return accept;
             }

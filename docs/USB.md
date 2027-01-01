@@ -2,7 +2,7 @@
 
 [Compatibility guide](COMPATIBILITY.md) · [OpenLinkHub feature comparison](OPENLINKHUB.md)
 
-noCUE names **301** product IDs and registers **254** of them. **188 of 188** Corsair IDs in [OpenLinkHub’s registry](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/devices/devices.go#L756) also occur in noCUE’s driver lists. The last column flags differences with [OpenLinkHub’s published list](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/docs/supported-devices.md).
+noCUE names **302** product IDs and registers **271** of them. **188 of 188** Corsair IDs in [OpenLinkHub’s registry](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/devices/devices.go#L756) also occur in noCUE’s driver lists. The last column flags differences with [OpenLinkHub’s published list](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/docs/supported-devices.md).
 
 Search for the four digits after `PID_` in a Windows hardware ID with `VID_1B1C`. A single device can have different IDs for its cable, receiver and radio connection. A dash means there is no direct USB registration in that list. Some devices connect only through a hub or receiver.
 
@@ -11,7 +11,7 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | PID | Product | noCUE driver or restriction | OpenLinkHub |
 | --- | --- | --- | --- |
 | `0A00` | SP2500 speakers | — | — |
-| `0A06` | HS40 USB | — | — |
+| `0A06` | HS40 USB | USB version and button activity with a matching HID collection | — |
 | `0A0C` | VOID WIRELESS | lights, meter | — |
 | `0A0F` | VOID USB | lights, meter | — |
 | `0A14` | VOID PRO WIRELESS | lights, meter | — |
@@ -27,7 +27,7 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `0A31` | VOID SURROUND | meter | — |
 | `0A34` | ST100 RGB | lights | Registered |
 | `0A38` | HS70 WIRELESS | meter | — |
-| `0A3B` | HS60 SURROUND USB adapter | — | — |
+| `0A3B` | HS60 SURROUND USB adapter | USB version and button activity with a matching HID collection | — |
 | `0A3D` | VIRTUOSO RGB WIRELESS SE | lights, meter | Registered |
 | `0A3E` | VIRTUOSO RGB WIRELESS SE receiver | lights, meter | Registered |
 | `0A3F` | VIRTUOSO RGB WIRELESS SE | lights, meter | Registered |
@@ -37,19 +37,19 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `0A43` | VIRTUOSO RGB WIRELESS | lights, meter | Registered |
 | `0A44` | VIRTUOSO RGB WIRELESS receiver | lights, meter | Registered |
 | `0A45` | VIRTUOSO SE | — | Docs only |
-| `0A4D` | HS60 PRO SURROUND USB adapter | — | — |
+| `0A4D` | HS60 PRO SURROUND USB adapter | USB version and button activity with a matching HID collection | — |
 | `0A4F` | HS70 PRO WIRELESS | meter | — |
 | `0A51` | VOID ELITE WIRELESS receiver | lights, meter | Registered |
 | `0A52` | VOID ELITE USB | lights, meter | — |
 | `0A53` | VOID ELITE SURROUND | meter | — |
 | `0A54` | VOID ELITE WIRELESS on its charging cable | — | — |
-| `0A55` | VOID ELITE WIRELESS receiver | lights, meter | Registered |
+| `0A55` | VOID ELITE WIRELESS receiver | keys, lights, meter | Registered |
 | `0A56` | VOID ELITE USB | lights, meter | — |
 | `0A57` | VOID ELITE SURROUND | meter | — |
-| `0A58` | HS45 SURROUND USB adapter | — | — |
-| `0A5F` | HS60 HAPTIC | — | — |
+| `0A58` | HS45 SURROUND USB adapter | USB version and button activity with a matching HID collection | — |
+| `0A5F` | HS60 HAPTIC | USB version and button activity with a matching HID collection | — |
 | `0A60` | Vengeance K60 | — | — |
-| `0A61` | HS70 BLUETOOTH | — | — |
+| `0A61` | HS70 BLUETOOTH | USB version and button activity with a matching HID collection | — |
 | `0A62` | VIRTUOSO RGB WIRELESS XT | lights, meter | Registered |
 | `0A64` | VIRTUOSO RGB WIRELESS XT receiver | lights, meter | Registered |
 | `0A69` | HS80 RGB WIRELESS | lights, meter | Registered |
@@ -58,29 +58,29 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `0A71` | HS80 RGB WIRELESS | — | — |
 | `0A73` | HS80 RGB WIRELESS receiver | lights, meter | Registered |
 | `0A75` | VOID ELITE WIRELESS receiver | lights, meter | — |
-| `0A86` | HS55 SURROUND USB adapter | — | — |
-| `0A87` | HS65 SURROUND USB adapter | — | — |
+| `0A86` | HS55 SURROUND USB adapter | USB version and button activity with a matching HID collection | — |
+| `0A87` | HS65 SURROUND USB adapter | USB version and button activity with a matching HID collection | — |
 | `0A88` | HS80 RGB USB | USB version and mic button activity | Registered |
 | `0A8E` | HS55 WIRELESS | — | — |
 | `0A8F` | HS55 WIRELESS receiver | keys, meter | Registered |
-| `0A92` | HS65 WIRELESS | — | — |
+| `0A92` | HS65 WIRELESS | USB version and button activity with a matching HID collection | — |
 | `0A96` | HS80 MAX WIRELESS | — | — |
 | `0A97` | HS80 MAX WIRELESS receiver | keys, lights, meter | Registered |
-| `0C02` | Hydro H80i GT | Asetek WinUSB meter | — |
-| `0C03` | Hydro H100i GTX | Asetek WinUSB meter | — |
+| `0C02` | Hydro H80i GT | Asetek WinUSB cooler (opt-in) | — |
+| `0C03` | Hydro H100i GTX | Asetek WinUSB cooler (opt-in) | — |
 | `0C04` | Hydro H110i GT and other CoolIT coolers (H80i, H100i, H100i GT) | Selected coolers, readings only | — |
 | `0C06` | RM series C-LINK ADAPTER | — | — |
-| `0C07` | Hydro H110i GTX | Asetek WinUSB meter | — |
-| `0C08` | Hydro H80i v2 | Asetek WinUSB meter | Registered |
-| `0C09` | Hydro H100i v2 | Asetek WinUSB meter | Registered |
-| `0C0A` | Hydro H115i | Asetek WinUSB meter | Registered |
+| `0C07` | Hydro H110i GTX | Asetek WinUSB cooler (opt-in) | — |
+| `0C08` | Hydro H80i v2 | Asetek WinUSB cooler (opt-in) | Registered |
+| `0C09` | Hydro H100i v2 | Asetek WinUSB cooler (opt-in) | Registered |
+| `0C0A` | Hydro H115i | Asetek WinUSB cooler (opt-in) | Registered |
 | `0C0B` | LIGHTING NODE PRO | lights | Registered |
 | `0C0C` | LIGHTING NODE in its boot loader | — | — |
 | `0C10` | COMMANDER PRO | cooler | Registered |
-| `0C12` | Hydro H150i PRO | Asetek WinUSB meter | Registered |
-| `0C13` | Hydro H115i PRO | Asetek WinUSB meter | Registered |
+| `0C12` | Hydro H150i PRO | Asetek WinUSB cooler (opt-in) | Registered |
+| `0C13` | Hydro H115i PRO | Asetek WinUSB cooler (opt-in) | Registered |
 | `0C14` | CORSAIR ONE | Control refused | Registered |
-| `0C15` | Hydro H100i PRO | Asetek WinUSB meter | Registered |
+| `0C15` | Hydro H100i PRO | Asetek WinUSB cooler (opt-in) | Registered |
 | `0C16` | Hydro H80i PRO | — | — |
 | `0C17` | H115i RGB PLATINUM | cooler | Registered |
 | `0C18` | H100i RGB PLATINUM | cooler | Registered |
@@ -121,19 +121,19 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `1B07` | K65 | — | — |
 | `1B08` | K95 | — | — |
 | `1B09` | K70 | — | — |
-| `1B11` | K95 RGB | lights | Registered |
+| `1B11` | K95 RGB | keys, lights | Registered |
 | `1B12` | M65 RGB | lights | — |
-| `1B13` | K70 RGB | lights | Registered |
-| `1B14` | SABRE RGB OPTICAL (first version) | — | — |
+| `1B13` | K70 RGB | keys, lights | Registered |
+| `1B14` | SABRE RGB OPTICAL (first version) | lights | — |
 | `1B15` | STRAFE (red, first version) | lights | — |
-| `1B17` | K65 RGB | lights | Registered |
-| `1B19` | SABRE RGB LASER | — | — |
-| `1B1B` | Gaming H2100 | — | — |
+| `1B17` | K65 RGB | keys, lights | Registered |
+| `1B19` | SABRE RGB LASER | lights | — |
+| `1B1B` | Gaming H2100 | USB version and button activity with a matching HID collection | — |
 | `1B1C` | VOID USB | lights, meter | — |
-| `1B1D` | Gaming H1500 | — | — |
+| `1B1D` | Gaming H1500 | USB version and button activity with a matching HID collection | — |
 | `1B1E` | SCIMITAR RGB | keys, lights | Registered |
-| `1B20` | STRAFE RGB | lights | Registered |
-| `1B22` | KATAR | — | — |
+| `1B20` | STRAFE RGB | keys, lights | Registered |
+| `1B22` | KATAR | lights | — |
 | `1B23` | VOID WIRELESS | lights, meter | — |
 | `1B25` | VOID WIRELESS | lights, meter | — |
 | `1B27` | VOID WIRELESS | lights, meter | — |
@@ -143,30 +143,30 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `1B2E` | M65 PRO RGB | keys, lights | Registered |
 | `1B2F` | SABRE RGB | lights | — |
 | `1B32` | SABRE RGB OPTICAL | lights | — |
-| `1B33` | K70 LUX RGB | lights | Registered |
+| `1B33` | K70 LUX RGB | keys, lights | Registered |
 | `1B34` | GLAIVE RGB | keys, lights | Registered |
 | `1B35` | DARK CORE RGB | meter | — |
-| `1B36` | K70 LUX | lights | Registered |
+| `1B36` | K70 LUX | keys, lights | Registered |
 | `1B37` | K65 LUX RGB | lights | — |
 | `1B38` | K70 RGB RAPIDFIRE | keys, lights | Registered |
-| `1B39` | K65 RGB RAPIDFIRE | lights | Registered |
-| `1B3A` | K70 RAPIDFIRE (red) | — | — |
+| `1B39` | K65 RGB RAPIDFIRE | keys, lights | Registered |
+| `1B3A` | K70 RAPIDFIRE (red) | lights | — |
 | `1B3B` | MM800 RGB POLARIS | lights | Registered |
 | `1B3C` | HARPOON RGB | lights | — |
 | `1B3D` | K55 RGB | keys, lights | Registered |
 | `1B3E` | SCIMITAR PRO RGB | keys, lights | Registered |
 | `1B3F` | K68 (red) | lights | — |
 | `1B40` | K63 | lights | — |
-| `1B41` | K66 | — | — |
+| `1B41` | K66 | meter | — |
 | `1B44` | STRAFE (red) | lights | — |
 | `1B45` | K63 WIRELESS | meter | — |
 | `1B48` | STRAFE RGB MK.2 | keys, lights | Registered |
 | `1B49` | K70 RGB MK.2 | keys, lights | Registered |
-| `1B4B` | DARK CORE RGB SE | meter | Registered |
+| `1B4B` | DARK CORE RGB SE | keys, meter | Registered |
 | `1B4C` | IRONCLAW RGB WIRELESS | keys, lights, meter | Registered |
 | `1B4F` | K68 RGB | keys, lights | Registered |
 | `1B50` | K63 WIRELESS receiver | meter | — |
-| `1B51` | DARK CORE RGB SE receiver | meter | Registered |
+| `1B51` | DARK CORE RGB SE receiver | keys, meter | Registered |
 | `1B55` | K70 RGB MK.2 LOW PROFILE | keys, lights | Registered |
 | `1B5A` | M65 RGB ELITE | keys, lights | Registered |
 | `1B5C` | NIGHTSWORD RGB | keys, lights | Registered |
@@ -277,6 +277,7 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 | `2A0F` | HS80 MAX WIRELESS receiver | keys, lights, meter | Registered |
 | `2A10` | VOID MAX WIRELESS V2 | — | — |
 | `2A12` | VOID MAX WIRELESS V2 receiver | lights, meter | Registered |
+| `2A13` | HS35 v3 WIRELESS receiver | USB version and button activity with a matching HID collection | — |
 | `2A1A` | HS80 MAX V2 WIRELESS receiver | keys, lights, meter | Registered |
 | `2A1B` | HS80 MAX V2 WIRELESS | — | — |
 | `2B00` | SLIPSTREAM WIRELESS receiver | meter | Registered |
@@ -315,4 +316,4 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 
 ## SCUF
 
-Vendor `2E95` has a separate driver for battery and charging readings on `3A05`, `3A08`, `434D`, `434E`. These IDs are outside the Corsair counts.
+Vendor `2E95` has a separate driver for battery, charging and opt-in controller settings on `3A05`, `3A08`, `434D`, `434E`. These IDs are outside the Corsair counts.

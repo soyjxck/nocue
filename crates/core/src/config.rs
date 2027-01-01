@@ -128,7 +128,11 @@ pub enum RuleKind {
     #[default]
     Fixed,
     Curve,
+    /// A fan with fresh tachometer feedback. Never applies to a pump.
+    Rpm,
 }
+
+pub const FAN_RPM: std::ops::RangeInclusive<u16> = 300..=6000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,13 +159,15 @@ impl CurvePoint {
 pub struct ChannelRule {
     pub kind: RuleKind,
     pub fixed_percent: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_rpm: Option<u16>,
     pub sensor_id: String,
     pub points: Vec<CurvePoint>,
 }
 
 impl Default for ChannelRule {
     fn default() -> Self {
-        Self { kind: RuleKind::Fixed, fixed_percent: 100, sensor_id: ids::COOLANT.into(), points: Vec::new() }
+        Self { kind: RuleKind::Fixed, fixed_percent: 100, target_rpm: None, sensor_id: ids::COOLANT.into(), points: Vec::new() }
     }
 }
 

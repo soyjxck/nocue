@@ -15,7 +15,10 @@ use nocue_core::{
     hid::{HidConnection, HidInfo, HidSystem},
     limit::Limit,
 };
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows::Win32::{
+    Devices::HumanInterfaceDevice::{HID_USAGE_PAGE_CONSUMER, HIDP_CAPS},
+    Storage::FileSystem::{FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE},
+};
 
 use crate::native::{self, Operation};
 
@@ -60,31 +63,11 @@ impl HidSystem for WindowsHid {
     }
 
     fn open_verified(&self, device: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
-        let connection = Connection::open(device.clone())?;
-        let matches = {
-            let file = connection.file.lock().unwrap_or_else(PoisonError::into_inner);
-            file.as_ref().is_some_and(|file| {
-                let Some((vid, pid, _)) = native::attributes(file) else { return false };
-                let (caps, serial) = native::details(file);
-                vid == device.vendor_id
-                    && pid == device.product_id
-                    && serial.is_some()
-                    && serial == device.serial
-                    && caps.UsagePage == device.usage_page
-                    && caps.Usage == device.usage
-                    && usize::from(caps.InputReportByteLength) == device.input_len
-                    && usize::from(caps.OutputReportByteLength) == device.output_len
-                    && usize::from(caps.FeatureReportByteLength) == device.feature_len
-            })
-        };
-        if !matches {
-            return Err(DeviceError::lost("The USB device changed. Check the connection and try again."));
-        }
-        Ok(Box::new(connection))
+        Ok(Box::new(Connection::open(device.clone(), true)?))
     }
 
     fn open(&self, device: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
-        Ok(Box::new(Connection::open(device.clone())?))
+        Ok(Box::new(Connection::open(device.clone(), false)?))
     }
 }
 
@@ -128,7 +111,8 @@ fn inspect(path: &str, vendor_id: u16) -> Option<HidInfo> {
     if vid != vendor_id {
         return None;
     }
-    let (caps, serial) = metadata.as_ref().filter(|_| attributes.is_some()).map(native::details).unwrap_or_default();
+    let (descriptor, serial) = metadata.as_ref().filter(|_| attributes.is_some()).map(native::details).unwrap_or_default();
+    let caps = descriptor.map(|d| d.caps).unwrap_or_default();
     Some(HidInfo {
         path: path.into(),
         vendor_id,
@@ -143,21 +127,52 @@ fn inspect(path: &str, vendor_id: u16) -> Option<HidInfo> {
     })
 }
 
+fn consumer_input(info: &HidInfo) -> bool {
+    info.usage_page == HID_USAGE_PAGE_CONSUMER && info.usage == 1 && info.input_len != 0 && info.output_len == 0 && info.feature_len == 0
+}
+
+fn same_device(info: &HidInfo, attributes: (u16, u16, u16), caps: &HIDP_CAPS, serial: Option<String>) -> bool {
+    attributes.0 == info.vendor_id
+        && attributes.1 == info.product_id
+        && serial == info.serial
+        && caps.UsagePage == info.usage_page
+        && caps.Usage == info.usage
+        && usize::from(caps.InputReportByteLength) == info.input_len
+        && usize::from(caps.OutputReportByteLength) == info.output_len
+        && usize::from(caps.FeatureReportByteLength) == info.feature_len
+}
+
 struct Connection {
     info: HidInfo,
     file: Mutex<Option<Arc<File>>>,
+    consumer: Option<native::Consumer>,
     closed: AtomicBool,
 }
 
 impl Connection {
-    fn open(info: HidInfo) -> DeviceResult<Self> {
+    fn open(info: HidInfo, require_serial: bool) -> DeviceResult<Self> {
+        let read_only = consumer_input(&info);
         let file = options()
             .read(true)
-            .write(true)
+            .write(!read_only)
             .custom_flags(FILE_FLAG_OVERLAPPED.0)
             .open(&info.path)
             .map_err(|e| io_error(e.raw_os_error().unwrap_or_default()))?;
-        Ok(Self { info, file: Mutex::new(Some(Arc::new(file))), closed: AtomicBool::new(false) })
+        // Use the descriptor of the open handle. A path can be reused between enumeration and open.
+        let mut consumer = None;
+        if require_serial || read_only {
+            let changed = || DeviceError::lost("The USB device changed. Check the connection and try again.");
+            let attributes = native::attributes(&file).ok_or_else(changed)?;
+            let (descriptor, serial) = native::details(&file);
+            let descriptor = descriptor.ok_or_else(changed)?;
+            if (require_serial && serial.is_none()) || !same_device(&info, attributes, &descriptor.caps, serial) {
+                return Err(changed());
+            }
+            if read_only {
+                consumer = descriptor.consumer();
+            }
+        }
+        Ok(Self { info, file: Mutex::new(Some(Arc::new(file))), consumer, closed: AtomicBool::new(false) })
     }
 
     fn check_len(&self, expected: usize, actual: usize) -> DeviceResult<()> {
@@ -191,6 +206,11 @@ impl HidConnection for Connection {
 
     fn info(&self) -> &HidInfo {
         &self.info
+    }
+
+    fn consumer_usages(&self, report: &[u8]) -> Option<Vec<u16>> {
+        self.check_len(self.info.input_len, report.len()).ok()?;
+        self.consumer.as_ref()?.usages(report)
     }
 
     fn write(&self, report: &[u8], limit: &Limit) -> DeviceResult<()> {

@@ -9,7 +9,7 @@ mod shared;
 mod wire;
 
 pub use address::Wrapping;
-pub use file::{Actuation, File, Handle, Port, WriteClass};
+pub use file::{Actuation, ActuationEdit, File, Handle, Port, RapidEdit, RapidTrigger, WirelessKeys, WriteClass};
 pub use property::{Property, SoftwareMode};
 pub use shared::{Job, SharedDevice};
 pub use wire::{Call, Wire};

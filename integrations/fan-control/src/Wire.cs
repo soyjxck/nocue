@@ -3,11 +3,11 @@ using System.Buffers.Binary;
 
 namespace FanControl.NoCue;
 
-// crates/ipc/src/wire.rs v3. The greeting is the only outgoing data. The
+// crates/ipc/src/wire.rs v4. The greeting is the only outgoing data. The
 // service pushes state about once a second, optionally preceded by settings.
 internal static class Wire
 {
-    private static readonly byte[] Hello = "noCUE\0\u0003\0"u8.ToArray();
+    private static readonly byte[] Hello = "noCUE\0\u0004\0"u8.ToArray();
     private const int MaxText = 1024 * 1024;
 
     public static async Task Greet(Stream pipe, CancellationToken stop)

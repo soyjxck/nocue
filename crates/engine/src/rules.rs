@@ -274,13 +274,19 @@ fn program(given: &str) -> Option<String> {
 }
 
 fn rule(given: ChannelRule, lowest: u8) -> ChannelRule {
+    let target_rpm = given.target_rpm.filter(|rpm| nocue_core::config::FAN_RPM.contains(rpm));
+    if given.kind == RuleKind::Rpm && target_rpm.is_none() {
+        return ChannelRule::default();
+    }
     let mut points = points(given.points, lowest);
     if points.is_empty() && given.kind == RuleKind::Curve {
         points = vec![CurvePoint::new(30.0, 100), CurvePoint::new(50.0, 100)];
     }
     ChannelRule {
         kind: given.kind,
-        fixed_percent: given.fixed_percent.clamp(lowest, 100),
+        // Older settings readers treat an unknown rule kind as Fixed.
+        fixed_percent: if given.kind == RuleKind::Rpm { 100 } else { given.fixed_percent.clamp(lowest, 100) },
+        target_rpm,
         sensor_id: text_or(&given.sensor_id, MAX_PART_KEY, &ChannelRule::default().sensor_id),
         points,
     }

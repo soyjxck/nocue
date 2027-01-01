@@ -147,6 +147,7 @@ fn rule(from: &Values<'_>) -> ChannelRule {
     ChannelRule {
         kind: from.get("kind").unwrap_or(usual.kind),
         fixed_percent: from.percent("fixedPercent").unwrap_or(usual.fixed_percent),
+        target_rpm: from.get("targetRpm"),
         sensor_id: from.get("sensorId").unwrap_or(usual.sensor_id),
         points: from.list("points").unwrap_or_default().into_iter().filter_map(|one| point(from, one)).collect(),
     }

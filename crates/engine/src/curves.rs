@@ -136,7 +136,12 @@ fn fans(curve: Node<'_, '_>) -> Result<(ChannelRule, Option<&'static str>), &'st
             return Ok((ChannelRule { fixed_percent: percent.round() as u8, ..Default::default() }, None));
         }
         "FixedRpm" => {
-            return Err("was left out because it is a fixed RPM. noCUE sets speeds in percent, so make a fixed-speed profile instead.");
+            let rpm = words(curve, "fixedRpm")
+                .parse::<u16>()
+                .ok()
+                .filter(|rpm| nocue_core::config::FAN_RPM.contains(rpm))
+                .ok_or("was left out because the fan target must be between 300 and 6000 RPM.")?;
+            return Ok((ChannelRule { kind: RuleKind::Rpm, target_rpm: Some(rpm), ..Default::default() }, None));
         }
         _ => return Err("was left out because noCUE does not know its fan mode. Set it up again in noCUE."),
     }

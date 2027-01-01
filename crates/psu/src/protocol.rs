@@ -3,12 +3,12 @@
 // liquidctl driver/corsair_hid_psu.py (_get_status_directly), Jonas Malaco and contributors, GPL-3.0-or-later.
 // OpenLinkHub src/devices/psuhid/psuhid.go (getProductData, getDeviceData), Nikola Jurkovic, GPL-3.0-or-later.
 // Windows guard from OpenRGB Controllers/CorsairController/CorsairDeviceGuard.cpp, GPL-2.0-or-later.
-// Apart from reads, only passing commands are sent: the wake-up handshake and page selection.
+// A poll may only raise a duty after a one-shot live consent. See fan.rs.
 // Neither the kernel nor liquidctl establishes that iCUE takes this mutex across a rail selection
 // and its reads. A silent page change and change back between the two voltage reads is undetectable.
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -18,15 +18,31 @@ use nocue_core::{
     device::{DeviceError, DeviceResult, Fault, Measured},
     hid::{HidConnection, HidInfo},
     limit::Limit,
-    sensor::SensorKind::{Current, Load, Power, Speed, Switch, Temperature, Voltage},
+    option::Options,
+    sensor::SensorKind::{Current, Power, Speed, Switch, Temperature, Voltage},
 };
 use nocue_hid::{Guard, SharedMutex};
 
-use crate::data::{Model, add_max_temperature, linear11, reading};
+use crate::{
+    curve::Curve,
+    data::{Model, add_load, add_max_temperature, linear11, reading},
+};
+
+mod fan;
+mod rails;
+pub(super) use fan::FAN_ACTION;
 
 const SIZE: usize = 65; // 64 bytes plus Windows' zero report ID.
 const TIME: Duration = Duration::from_millis(250);
-const RAILS: [(u8, f64, &str); 3] = [(0, 12.0, "12v"), (1, 5.0, "5v"), (2, 3.3, "3v3")];
+// Leave room for a timed-out optional request to return the primary readings to the caller.
+const OPTIONAL_WINDOW: Duration = TIME.saturating_add(Duration::from_millis(20));
+const MAX_RPM: f64 = 10000.0;
+
+pub(super) struct Poll {
+    pub rails: bool,
+    pub limits: bool,
+    pub check_fan: bool,
+}
 
 pub(super) fn usable(info: &HidInfo) -> bool {
     info.input_len == SIZE && info.output_len == SIZE
@@ -36,6 +52,9 @@ pub(super) struct Wire {
     hid: Box<dyn HidConnection>,
     mutex: Arc<SharedMutex>,
     closed: AtomicBool,
+    fan: Option<fan::Actions>,
+    curve: Mutex<Curve>,
+    sequence: Mutex<()>,
 }
 
 fn conflict() -> DeviceError {
@@ -44,7 +63,7 @@ fn conflict() -> DeviceError {
 
 impl Wire {
     pub fn new(hid: Box<dyn HidConnection>, mutex: Arc<SharedMutex>) -> Self {
-        Self { hid, mutex, closed: AtomicBool::new(false) }
+        Self { hid, mutex, closed: AtomicBool::new(false), fan: None, curve: Mutex::default(), sequence: Mutex::new(()) }
     }
 
     pub fn close(&self) {
@@ -53,8 +72,30 @@ impl Wire {
         }
     }
 
-    fn check(&self, limit: &Limit) -> DeviceResult<()> {
+    pub fn check(&self, limit: &Limit) -> DeviceResult<()> {
         if self.closed.load(Ordering::Acquire) { Err(DeviceError::lost("The power supply is disconnected.")) } else { limit.check() }
+    }
+
+    // Hold only the local lock across a complete poll. The shared Corsair
+    // mutex is still released between independent groups of exchanges.
+    // This prevents applying a sample from before an edit or arming action.
+    fn sequence(&self, limit: &Limit) -> DeviceResult<MutexGuard<'_, ()>> {
+        loop {
+            match self.sequence.try_lock() {
+                Ok(guard) => {
+                    self.check(limit).inspect_err(|_| self.retire_fan())?;
+                    return Ok(guard);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    self.check(limit)?;
+                    std::thread::sleep(limit.remaining().min(Duration::from_millis(1)));
+                }
+                Err(TryLockError::Poisoned(_)) => {
+                    self.close();
+                    return Err(DeviceError::lost("A power supply operation was interrupted. Reconnect to check the fan."));
+                }
+            }
+        }
     }
 
     fn turn(&self, limit: &Limit) -> DeviceResult<Guard<'_>> {
@@ -79,18 +120,30 @@ impl Wire {
         }
     }
 
-    pub fn init(&self, limit: &Limit) -> DeviceResult<()> {
+    pub fn init(&mut self, model: &Model, unique: bool, options: &Options, limit: &Limit) -> DeviceResult<()> {
         if !usable(self.hid.info()) {
             return Err(DeviceError::bad_reply("Unexpected power supply report size."));
         }
-        let _guard = self.turn(limit)?;
-        self.quiet(limit)?;
-        // Only the wake-up handshake from corsairpsu_init. liquidctl.initialize also changes OCP and fan control.
-        self.exchange([0xfe, 3, 0], limit)?;
-        self.quiet(limit)
+        let reply = {
+            let _guard = self.turn(limit)?;
+            self.quiet(limit)?;
+            // Only the wake-up handshake from corsairpsu_init. liquidctl.initialize also changes OCP and fan control.
+            let reply = self.report([0xfe, 3, 0], limit)?.ok_or_else(conflict)?;
+            self.quiet(limit)?;
+            reply
+        };
+        if unique {
+            self.fan = fan::Actions::for_supply(model, &reply[3..]);
+        }
+        self.curve = Mutex::new(Curve::saved(options));
+        Ok(())
     }
 
     fn exchange(&self, command: [u8; 3], limit: &Limit) -> DeviceResult<Option<[u8; 2]>> {
+        Ok(self.report(command, limit)?.map(|reply| [reply[3], reply[4]]))
+    }
+
+    fn report(&self, command: [u8; 3], limit: &Limit) -> DeviceResult<Option<[u8; SIZE]>> {
         let limit = limit.at_most(TIME);
         let mut request = [0; SIZE];
         request[1..4].copy_from_slice(&command);
@@ -110,78 +163,18 @@ impl Wire {
         if reply[2] != command[1] {
             return Err(conflict());
         }
-        Ok(Some([reply[3], reply[4]]))
+        Ok(Some(reply))
     }
 
     fn value(&self, reg: u8, limit: &Limit) -> DeviceResult<Option<f64>> {
         Ok(self.exchange([3, reg, 0], limit)?.map(linear11))
     }
 
-    fn voltage(&self, page: u8, limit: &Limit) -> DeviceResult<Option<f64>> {
-        let Some(v) = self.value(0x8b, limit)? else { return Ok(None) };
-        // These windows do not overlap. A recognisable voltage from another rail is
-        // evidence of a different reader. Leave its page alone, even at the end of a group.
-        match RAILS.iter().find(|&&(_, nominal, _)| (nominal * 0.8..=nominal * 1.2).contains(&v)) {
-            Some(&(p, _, _)) if p == page => Ok(Some(v)),
-            Some(_) => Err(conflict()),
-            None => Ok(None),
-        }
-    }
-
-    fn rail(&self, page: u8, nominal: f64, key: &str, measurements: &mut Vec<Measured>, limit: &Limit) -> DeviceResult<()> {
-        // PAGE is global. A read echoes only the register. Hold Corsair's guard across the whole group,
-        // never flush between packets (a foreign PAGE reply is evidence of a race), and check the
-        // voltage at BOTH ends in case a non-cooperating reader switched rails. There is no documented
-        // way to read the previous page. Leave page zero as liquidctl does, unless the wire was lost or contested.
-        let _guard = self.turn(limit)?;
-        let limit = &limit.at_most(TIME);
-        self.quiet(limit)?;
-        self.exchange([2, 0, page], limit)?;
-        let volts = self.voltage(page, limit)?;
-        let amps = self.value(0x8c, limit)?;
-        let watts = self.value(0x96, limit)?;
-        let check = self.voltage(page, limit)?;
-        if page != 0 {
-            self.exchange([2, 0, 0], limit)?;
-        }
-        self.quiet(limit)?;
-        if let (Some(v), Some(_)) = (volts, check) {
-            let mut add =
-                |id, label, kind, value| measurements.push(reading(&format!("{key}.{id}"), &format!("+{nominal} V {label}"), kind, value));
-            add("voltage", "voltage", Voltage, v);
-            if let Some(a) = amps.filter(|v| (0.0..=if page == 0 { 200.0 } else { 60.0 }).contains(v)) {
-                add("current", "current", Current, a);
-            }
-            if let Some(w) = watts.filter(|v| (0.0..=if page == 0 { 2400.0 } else { 300.0 }).contains(v)) {
-                add("power", "power", Power, w);
-            }
-        }
-        Ok(())
-    }
-
-    fn status(&self, readings: &mut Vec<Measured>, limit: &Limit) -> DeviceResult<()> {
+    fn status(&self, readings: &mut Vec<Measured>, check_fan: bool, limit: &Limit) -> DeviceResult<fan::Sample> {
         let _guard = self.turn(limit)?;
         self.quiet(limit)?;
-        // 0x3b can hold an old request while the PSU follows its own plan. Check the
-        // mode on both sides of a fixed request before showing either reading.
-        let (mode, duty) = match self.value(0xf0, limit)? {
-            Some(0.0) => (Some(0.0), None),
-            Some(1.0) => {
-                let duty = self.value(0x3b, limit)?;
-                match self.value(0xf0, limit)? {
-                    Some(1.0) => (Some(1.0), duty.filter(|d| (0.0..=100.0).contains(d))),
-                    _ => (None, None),
-                }
-            }
-            _ => (None, None),
-        };
-        self.quiet(limit)?;
-        if let Some(manual) = mode {
-            readings.push(reading("fan.manual", "Manual fan control", Switch, manual));
-        }
-        if let Some(percent) = duty {
-            readings.push(reading("fan.duty", "Requested fan duty", Load, percent));
-        }
+        let fan = self.fan_status(check_fan, limit)?;
+        fan.add_readings(readings);
         // OCP mode is a byte, not LINEAR11. A supply switching modes can
         // return an undefined value. Only accept liquidctl's two known codes.
         let ocp = self.exchange([3, 0xd8, 0], limit)?;
@@ -189,18 +182,22 @@ impl Wire {
         if let Some([mode @ (1 | 2), _]) = ocp {
             readings.push(reading("ocp.multi", "Multi-rail +12 V OCP", Switch, f64::from(mode == 2)));
         }
-        Ok(())
+        Ok(fan)
     }
 
-    pub fn read(&self, model: &Model, limit: &Limit) -> DeviceResult<Vec<Measured>> {
-        let result = self.sample(model, limit);
-        if result.as_ref().is_err_and(DeviceError::is_lost) {
-            self.close();
+    pub fn read(&self, model: &Model, poll: Poll, limit: &Limit) -> DeviceResult<Vec<Measured>> {
+        let _sequence = self.sequence(limit)?;
+        let result = self.sample(model, poll, limit);
+        if let Err(error) = &result {
+            self.retire_fan();
+            if error.is_lost() {
+                self.close();
+            }
         }
         result
     }
 
-    fn sample(&self, model: &Model, limit: &Limit) -> DeviceResult<Vec<Measured>> {
+    fn sample(&self, model: &Model, mut poll: Poll, limit: &Limit) -> DeviceResult<Vec<Measured>> {
         let mut readings = Vec::new();
         {
             let _guard = self.turn(limit)?;
@@ -217,32 +214,47 @@ impl Wire {
             add(0x89, "current.in", "Input current", Current, 0.0, 30.0)?;
             add(0x8d, "temperature.vrm", "VRM temperature", Temperature, 1.0, 150.0)?;
             add(0x8e, "temperature.case", "PSU case temperature", Temperature, 1.0, 125.0)?;
-            add(0x90, "fan.rpm", "Fan speed", Speed, 0.0, 10000.0)?;
+            add(0x90, "fan.rpm", "Fan speed", Speed, 0.0, MAX_RPM)?;
             let output = add(0xee, "power.out", "Total output power", Power, 0.0, model.watts * 1.5)?;
             self.quiet(limit)?;
-            // Use the PSU's total, as the rails are sampled at different times. Short peaks can exceed the rating.
-            if let Some(watts) = output {
-                readings.push(reading("power.rated", "Rated power", Power, model.watts));
-                readings.push(reading("load", "Output load", Load, 100.0 * watts / model.watts));
-            }
+            add_load(&mut readings, model.watts);
             model.estimates(mains, output, &mut readings);
         }
-        for (page, nominal, key) in RAILS {
-            self.rail(page, nominal, key, &mut readings, limit)?;
+        if poll.rails {
+            self.rails(&mut readings, limit)?;
         }
         add_max_temperature(&mut readings);
         if readings.is_empty() {
             return Err(DeviceError::bad_reply("The power supply returned no usable readings."));
         }
-        // Optional registers come last. A silent register must not hide the
-        // temperature used by a case fan. Stop, loss and contested replies still abort.
-        if limit.remaining() >= TIME {
-            match self.status(&mut readings, &limit.at_most(TIME)) {
-                Err(e) if e.fault == Fault::Timeout => self.check(limit)?,
-                result => result?,
+        let curve = self.curve.lock().map_err(|_| conflict())?.clone();
+        let spinning = readings.iter().any(|m| m.id == "fan.rpm" && m.value > 0.0);
+        let target = curve.preview(&mut readings).filter(|_| spinning);
+        poll.check_fan |= self.fan.is_some() && curve.enabled();
+        // A silent optional register must not hide the temperature used by
+        // a case fan. Stop, loss and contested replies still abort.
+        let sample = match self.optional(poll, &mut readings, limit) {
+            Ok(status) => status,
+            Err(error) if error.fault == Fault::Timeout => {
+                self.check(limit)?;
+                None
             }
-        }
+            Err(error) => return Err(error),
+        };
+        self.follow_curve(sample, &curve, target, &mut readings, limit)?;
         Ok(readings)
+    }
+
+    fn optional(&self, poll: Poll, readings: &mut Vec<Measured>, limit: &Limit) -> DeviceResult<Option<fan::Sample>> {
+        if limit.remaining() < OPTIONAL_WINDOW {
+            self.check(limit)?;
+            return Ok(None);
+        }
+        let sample = self.status(readings, poll.check_fan, &limit.at_most(TIME))?;
+        if poll.rails && poll.limits && limit.remaining() >= OPTIONAL_WINDOW {
+            self.rail_limits(readings, &limit.at_most(TIME))?;
+        }
+        Ok(Some(sample))
     }
 }
 

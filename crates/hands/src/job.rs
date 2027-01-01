@@ -51,6 +51,8 @@ pub enum SceneAction {
 pub const MAX_JOBS: usize = 512;
 pub const MAX_ID_BYTES: usize = 256;
 pub const MAX_STEPS: usize = 256;
+pub const MAX_REPEATS: u8 = 100;
+pub const MAX_MOVEMENT: i16 = 2048;
 pub const MAX_PAUSE_MS: u32 = 60_000;
 pub const MAX_TOTAL_PAUSE_MS: u32 = 300_000;
 pub const MAX_TEXT_UNITS: usize = 4096;
@@ -87,6 +89,8 @@ pub enum Job {
 #[serde(rename_all = "camelCase")]
 pub enum Play {
     Once,
+    /// Total passes, including the first.
+    Repeat(u8),
     WhileHeld,
     UntilPressedAgain,
 }
@@ -102,6 +106,11 @@ pub enum Step {
     Text(String),
     /// Milliseconds.
     Pause(u32),
+    /// Relative Windows mouse counts. Positive is right and down.
+    Move {
+        x: i16,
+        y: i16,
+    },
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -145,6 +154,14 @@ fn supported(p: Press) -> Result<(), &'static str> {
     code(p).map(|_| ()).ok_or("Choose a supported keyboard or media key.")
 }
 
+fn check_chord(held: &[Press], keys: &[Press]) -> Result<(), &'static str> {
+    let has = |usage| held.contains(&Press::Key(usage)) || keys.contains(&Press::Key(usage));
+    if ((has(0xe3) || has(0xe7)) && has(15)) || ((has(0xe0) || has(0xe4)) && (has(0xe2) || has(0xe6)) && has(76)) {
+        return Err("Windows reserves Win+L and Ctrl+Alt+Delete.");
+    }
+    Ok(())
+}
+
 fn combination(keys: &[Press]) -> Result<(), &'static str> {
     if keys.is_empty() || keys.len() > MAX_COMBINATION {
         return Err("Choose between one and eight keys for a combination.");
@@ -155,7 +172,7 @@ fn combination(keys: &[Press]) -> Result<(), &'static str> {
             return Err("Use a key only once in a combination.");
         }
     }
-    Ok(())
+    check_chord(&[], keys)
 }
 
 fn text(value: &str, units: &mut usize) -> Result<(), &'static str> {
@@ -166,7 +183,12 @@ fn text(value: &str, units: &mut usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn steps(steps: &[Step]) -> Result<(), &'static str> {
+fn steps(steps: &[Step], play: Play) -> Result<(), &'static str> {
+    let passes = match play {
+        Play::Repeat(n @ 2..=MAX_REPEATS) => u32::from(n),
+        Play::Repeat(_) => return Err("Repeat between 2 and 100 times."),
+        _ => 1,
+    };
     if steps.is_empty() || steps.len() > MAX_STEPS {
         return Err("Use between one and 256 steps.");
     }
@@ -175,17 +197,29 @@ fn steps(steps: &[Step]) -> Result<(), &'static str> {
     let mut units = 0;
     for step in steps {
         match *step {
-            Step::Press(key) => supported(key)?,
-            Step::Combination(ref keys) => combination(keys)?,
+            Step::Press(key) => {
+                supported(key)?;
+                check_chord(&down, &[key])?;
+            }
+            Step::Combination(ref keys) => {
+                combination(keys)?;
+                check_chord(&down, keys)?;
+            }
             Step::Text(ref value) => text(value, &mut units)?,
+            Step::Move { x, y } => {
+                if (x == 0 && y == 0) || [x, y].iter().any(|n| !(-MAX_MOVEMENT..=MAX_MOVEMENT).contains(n)) {
+                    return Err("Move 1 to 2048 units in either direction.");
+                }
+            }
             Step::Pause(ms) => {
-                total = total.saturating_add(ms);
+                total = total.saturating_add(ms.saturating_mul(passes));
                 if ms > MAX_PAUSE_MS || total > MAX_TOTAL_PAUSE_MS {
                     return Err("Allow at most a minute per pause and five minutes in all.");
                 }
             }
             Step::Down(key) => {
                 supported(key)?;
+                check_chord(&down, &[key])?;
                 if down.iter().any(|&p| code(p) == code(key)) {
                     return Err("Release a key before holding it again.");
                 }
@@ -210,7 +244,7 @@ impl Job {
             Job::Press(key) => supported(*key),
             Job::Combination(keys) => combination(keys),
             Job::Text(value) => text(value, &mut 0),
-            Job::Macro { steps: actions, .. } => steps(actions),
+            Job::Macro { steps: actions, play } => steps(actions, *play),
             Job::Profile(id) if valid_id(id) => Ok(()),
             Job::Profile(_) => Err("Choose a cooling profile."),
             Job::Open(target) => target_kind(target).map(|_| ()).ok_or("Choose a full file path or an http or https address."),

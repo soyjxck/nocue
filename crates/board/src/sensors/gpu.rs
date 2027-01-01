@@ -18,7 +18,7 @@ pub(super) enum Metric {
 impl Metric {
     const ALL: [Self; 7] = [Self::Temperature, Self::Load, Self::Power, Self::HotSpot, Self::Memory, Self::Fan, Self::Clock];
 
-    fn info(self, number: usize) -> SensorInfo {
+    pub(super) fn info(self, number: usize) -> SensorInfo {
         let (id, name, kind) = match self {
             Self::Temperature => (ids::GPU_TEMPERATURE, "temperature", SensorKind::Temperature),
             Self::Load => (ids::GPU_LOAD, "load", SensorKind::Load),

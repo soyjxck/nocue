@@ -16,10 +16,10 @@ fn restart_keeps_only_the_last_committed_decision() {
     let open = || FileFirmware::open(Some(place.folder()));
     let mouse = target();
     assert_eq!(open().load(), Ok(None));
-    open().save(Some(&mouse)).unwrap();
+    open().save(&mouse).unwrap();
     place.write("firmware.new", b"incomplete clear");
     assert_eq!(open().load().unwrap().as_ref(), Some(&mouse));
-    open().save(None).unwrap();
+    open().clear_if(&mouse).unwrap();
     assert_eq!(open().load(), Ok(None));
     assert_eq!(place.names(), ["firmware.pause"]);
     let cleared = fs::read(place.path("firmware.pause")).unwrap();
@@ -30,11 +30,11 @@ fn restart_keeps_only_the_last_committed_decision() {
 fn no_folder_or_a_damaged_pause_never_means_resume() {
     let unavailable = FileFirmware::open(None);
     assert!(unavailable.load().is_err());
-    assert!(unavailable.save(Some(&target())).is_err());
-    assert!(unavailable.save(None).is_err());
+    assert!(unavailable.save(&target()).is_err());
+    assert!(unavailable.clear_if(&target()).is_err());
     let place = Place::new();
     let store = FileFirmware::open(Some(place.folder()));
-    store.save(Some(&target())).unwrap();
+    store.save(&target()).unwrap();
     let mut altered = fs::read(place.path("firmware.pause")).unwrap();
     // The identity is still syntactically valid, but one letter of the serial changed.
     let index = altered.windows(7).position(|part| part == b"AB12345").unwrap();
@@ -43,8 +43,8 @@ fn no_folder_or_a_damaged_pause_never_means_resume() {
         place.write("firmware.pause", &data);
         let error = store.load().unwrap_err();
         assert!(!error.contains("12345") && !error.contains("firmware.pause"));
-        assert!(store.save(None).is_err());
-        assert!(store.save(Some(&target())).is_err());
+        assert!(store.clear_if(&target()).is_err());
+        assert!(store.save(&target()).is_err());
         assert_eq!(fs::read(place.path("firmware.pause")).unwrap(), data);
     }
 }
@@ -54,21 +54,29 @@ fn a_pause_cannot_be_replaced_by_another_device() {
     let place = Place::new();
     let store = FileFirmware::open(Some(place.folder()));
     let cooler = FirmwareTarget { pid: 0x0C32, ..target() };
-    assert!(store.save(Some(&cooler)).is_err());
+    assert!(store.save(&cooler).is_err());
     assert_eq!(store.load(), Ok(None));
-    store.save(Some(&target())).unwrap();
+    store.save(&target()).unwrap();
     let other = FirmwareTarget { id: "mouse:BC12345".into(), ..target() };
-    assert!(store.save(Some(&other)).is_err());
+    assert!(store.save(&other).is_err());
+    assert!(store.clear_if(&other).is_err());
+    assert!(store.clear_if(&FirmwareTarget { version: "1.6.27".into(), ..target() }).is_err());
     assert_eq!(store.load(), Ok(Some(target())));
+    let second = FileFirmware::open(Some(place.folder()));
+    second.clear_if(&target()).unwrap();
+    assert!(store.clear_if(&target()).is_err());
+    second.save(&other).unwrap();
+    assert!(store.clear_if(&target()).is_err());
+    assert_eq!(second.load(), Ok(Some(other)));
 }
 
 #[test]
 fn a_failed_commit_preserves_the_existing_pause() {
     let place = Place::new();
     let store = FileFirmware::open(Some(place.folder()));
-    store.save(Some(&target())).unwrap();
+    store.save(&target()).unwrap();
     let held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path("firmware.pause")).unwrap();
-    assert!(store.save(None).is_err());
+    assert!(store.clear_if(&target()).is_err());
     drop(held);
     assert_eq!(store.load(), Ok(Some(target())));
     assert_eq!(place.names(), ["firmware.pause"]);
@@ -79,7 +87,7 @@ fn a_stale_temporary_link_is_never_truncated_and_uninstall_owns_only_our_files()
     let place = Place::new();
     place.write("keep", b"unrelated");
     fs::hard_link(place.path("keep"), place.path("firmware.new")).unwrap();
-    FileFirmware::open(Some(place.folder())).save(Some(&target())).unwrap();
+    FileFirmware::open(Some(place.folder())).save(&target()).unwrap();
     place.write("firmware.new", b"incomplete");
     assert!(DataFolder::at(&place.0).unwrap().remove().is_err());
     assert_eq!(place.names(), ["keep"]);

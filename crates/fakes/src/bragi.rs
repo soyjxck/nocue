@@ -181,7 +181,7 @@ impl Target {
                 let slot = self.handles[usize::from(q[1])].as_mut().ok_or(3)?;
                 let file = slot.file;
                 assert!(
-                    matches!(file, 1 | 2 | 0x10 | 0x18 | 0x22 | 0x2e) || (matches!(file, 0x1d | 0x1e) && self.allow_external_ports),
+                    matches!(file, 1 | 2 | 0x10 | 0x18 | 0x22 | 0x2e) || (matches!(file, 0x1d | 0x1e | 0x37) && self.allow_external_ports),
                     "forbidden file write {file:x}"
                 );
                 let bytes = if q[0] == 6 {
@@ -226,6 +226,11 @@ impl Target {
                         0x1d | 0x1e => {
                             assert_eq!(word(&data), file - 0x11);
                             self.kept_writes += 1;
+                        }
+                        0x37 => {
+                            assert_eq!(word(&data), 0x35);
+                            assert!((1..=24).contains(&data[2]));
+                            assert_eq!(data.len(), 3 + 4 * usize::from(data[2]));
                         }
                         _ => {}
                     }

@@ -83,7 +83,7 @@ fn files(import: &IcueImport) -> Vec<String> {
 #[test]
 fn custom_curves_come_over_and_presets_do_not() {
     let import = fixture();
-    let expected = ["Evening", "Rendering & export", "Steady", "Games", "Case", "Rendering & export (device memory)", "Probe"];
+    let expected = ["Evening", "Rendering & export", "Steady", "Old fans", "Games", "Case", "Rendering & export (device memory)", "Probe"];
     assert_eq!(names(&import), expected);
     let named = |name: &str| import.profiles.iter().find(|p| p.name == name).unwrap();
 
@@ -93,6 +93,7 @@ fn custom_curves_come_over_and_presets_do_not() {
 
     assert_eq!(named("Rendering & export").fans.sensor_id, ids::CPU_TEMPERATURE);
     assert_eq!(named("Steady").fans, fixed(55));
+    assert_eq!(named("Old fans").fans.target_rpm, Some(900));
     assert_eq!(named("Probe").fans.sensor_id, ids::COOLER_PROBE);
     // The point in the middle was switched off in iCUE.
     assert_eq!(named("Games").fans, curve(ids::GPU_TEMPERATURE, &[(40.0, 30), (80.0, 95)]));
@@ -116,7 +117,6 @@ fn what_cannot_come_over_is_explained() {
     assert_eq!(
         fixture().notes,
         [
-            "“Old fans” was left out because it is a fixed RPM. noCUE sets speeds in percent, so make a fixed-speed profile instead.",
             "“Drives” was left out because it follows a sensor that noCUE cannot read. Set it up again with another sensor.",
             "“Case” followed a sensor on another device. It now follows the coolant, so check its temperatures before you use it.",
         ]
@@ -149,7 +149,7 @@ fn nothing_is_changed() {
     folder.picture("background_media/one", PNG, 0);
     let before = state(&folder.0);
     let import = folder.read();
-    assert_eq!((import.profiles.len(), import.images.len()), (7, 1));
+    assert_eq!((import.profiles.len(), import.images.len()), (8, 1));
     assert_eq!(state(&folder.0), before);
 }
 
@@ -247,7 +247,7 @@ fn another_version_of_the_format_is_read_but_mentioned() {
         assert!(CURVES.contains(known), "{known}");
         folder.curves(CURVES.replace(known, other));
         let import = folder.read();
-        assert_eq!(import.profiles.len(), 7);
+        assert_eq!(import.profiles.len(), 8);
         assert_eq!(
             import.notes.last().unwrap(),
             "These curves come from a version of iCUE that noCUE was not tested with. Check their temperatures and speeds before you use them."
@@ -268,10 +268,11 @@ fn names_that_clash_or_are_missing_are_sorted_out() {
     );
     let import = folder.read();
     let long = "p".repeat(60);
-    let expected = ["Evening", "Rendering & export", "Steady", "Evening 2", "iCUE curve", "Rendering & export (device memory)", &long];
+    let expected =
+        ["Evening", "Rendering & export", "Steady", "Old fans", "Evening 2", "iCUE curve", "Rendering & export (device memory)", &long];
     assert_eq!(names(&import), expected);
     let ids: Vec<_> = import.profiles.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!((ids[0], ids[1], ids[5]), ("icue-00000000111142228333000000000001", "icue-2", "icue-00000000111142228333000000000001-2"));
+    assert_eq!((ids[0], ids[1], ids[6]), ("icue-00000000111142228333000000000001", "icue-2", "icue-00000000111142228333000000000001-2"));
 }
 
 #[test]
@@ -434,7 +435,7 @@ fn one_damaged_field_never_goes_unnoticed() {
         (curves::parse(lines.join("\n").as_bytes(), &mut notes), notes)
     };
     let (good, good_notes) = read(&lines);
-    assert_eq!((good.len(), good_notes.len()), (5, 3));
+    assert_eq!((good.len(), good_notes.len()), (6, 2));
     let as_drawn = |rule: &ChannelRule| rule.points.iter().map(|p| (p.temperature, p.percent)).collect::<Vec<_>>();
     let never_slower = |new: &ChannelRule, old: &ChannelRule| {
         let points = as_drawn(old);
@@ -488,7 +489,7 @@ fn one_damaged_field_never_goes_unnoticed() {
                 }
                 "cereal_class_version" => assert!(new == good && more.len() == 1 && more[0].contains("not tested with"), "{context}"),
                 // What is not plainly a preset is looked at like a curve of the user's, and then its mode is one that noCUE does not know.
-                "predefined" | "fanMode" | "fixedPercents" => left_out(),
+                "predefined" | "fanMode" | "fixedPercents" | "fixedRpm" => left_out(),
                 "sensorId" if junk.is_empty() => {
                     let (now, before) = (now.unwrap(), before.map_or_else(|| now.unwrap().clone(), Clone::clone));
                     assert_eq!((now.fans.sensor_id.as_str(), &now.fans.points), (ids::COOLANT, &before.fans.points), "{context}");
@@ -515,6 +516,7 @@ fn one_damaged_field_never_goes_unnoticed() {
         "enabled",
         "fanMode",
         "fixedPercents",
+        "fixedRpm",
         "id",
         "name",
         "predefined",
@@ -580,7 +582,7 @@ fn files_that_icue_has_open_can_be_read_and_locked_ones_give_a_note() {
     let paths = [folder.configurations(), one];
     let open = paths.each_ref().map(|path| OpenOptions::new().read(true).write(true).open(path).unwrap());
     let import = folder.read();
-    assert_eq!((import.profiles.len(), import.images.len()), (7, 1));
+    assert_eq!((import.profiles.len(), import.images.len()), (8, 1));
     drop(open);
 
     let locked = paths.map(|path| OpenOptions::new().read(true).share_mode(0).open(path).unwrap());

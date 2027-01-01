@@ -44,8 +44,8 @@ inline Bytes packet(unsigned index, unsigned op, const Bytes& body) {
 }
 
 // Independent fixture following the v4 description in the desktop app.
-inline Bytes description(unsigned index, unsigned count, std::string location = "noCUE") {
-    const auto label = "Rig / Strip " + std::to_string(index);
+inline Bytes description(unsigned index, unsigned count, std::string location = "noCUE", std::string label = {}) {
+    if (label.empty()) label = "Rig / Strip " + std::to_string(index);
     Bytes body;
     number(body, 4);
     text(body, label);

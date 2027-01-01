@@ -80,18 +80,26 @@ class Look:
 def look(kind, value):
     if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
         return Look(rgb=tuple(bytes.fromhex(value[1:])))
-    require(kind != "govee" and isinstance(value, dict) and value.keys() == {"scene"}
-            and label(value["scene"]), "Use #RRGGBB or a device scene. Govee accepts colours only.")
+    require(kind in ("hue", "nanoleaf") and isinstance(value, dict) and value.keys() == {"scene"}
+            and label(value["scene"]), "Use #RRGGBB. Only Hue and Nanoleaf accept device scenes.")
     return Look(scene=hue_id(value["scene"]) if kind == "hue" else value["scene"])
+
+
+@dataclass(frozen=True)
+class Controller:
+    vendor: str
+    name: str
+    leds: int
 
 
 @dataclass(frozen=True)
 class Device:
     kind: str
-    ip: str
+    ip: str | None
     group: str | None
     default: Look
     scenes: dict[str, Look]
+    controller: Controller | None = None
 
 
 def devices(data):
@@ -100,22 +108,32 @@ def devices(data):
             "Specify 1 to 16 devices.")
     result = []
     for item in data["devices"]:
-        require(isinstance(item, dict) and item.get("type") in ("hue", "nanoleaf", "govee"),
-                "Use type hue, nanoleaf or govee.")
+        require(isinstance(item, dict) and item.get("type") in ("hue", "nanoleaf", "govee", "openrgb"),
+                "Use type hue, nanoleaf, govee or openrgb.")
         kind = item["type"]
-        fields = {"type", "ip", "default", "scenes"}
+        fields = {"type", "default", "scenes"}
+        fields.update({"vendor", "name", "leds"} if kind == "openrgb" else {"ip"})
         if kind == "hue":
             fields.add("group")
         require(item.keys() == fields, f"Expected {kind} fields {', '.join(sorted(fields))}.")
-        ip = address(item["ip"])
-        group = hue_id(item["group"]) if kind == "hue" else None
-        require(all(d.ip != ip or (group and d.group and d.group != group) for d in result),
-                "Use each device or Hue group only once.")
+        ip = group = controller = None
+        if kind == "openrgb":
+            vendor, name, leds = item["vendor"], item["name"], item["leds"]
+            require((vendor == "" or label(vendor)) and label(name) and type(leds) is int and 1 <= leds <= 4096,
+                    "Copy vendor, name and leds from the OpenRGB listing.")
+            require(all(not d.controller or (d.controller.vendor, d.controller.name) != (vendor, name)
+                        for d in result), "Use each OpenRGB controller only once.")
+            controller = Controller(vendor, name, leds)
+        else:
+            ip = address(item["ip"])
+            group = hue_id(item["group"]) if kind == "hue" else None
+            require(all(d.ip != ip or (group and d.group and d.group != group) for d in result),
+                    "Use each device or Hue group only once.")
         scenes = item["scenes"]
         require(isinstance(scenes, dict) and len(scenes) <= 50 and all(map(label, scenes)),
                 "Map up to 50 noCUE scene IDs in scenes.")
         result.append(Device(kind, ip, group, look(kind, item["default"]),
-                             {key: look(kind, value) for key, value in scenes.items()}))
+                             {key: look(kind, value) for key, value in scenes.items()}, controller))
     return result
 
 
@@ -175,7 +193,7 @@ def key_path(kind, ip):
 
 
 def load_access(kind, ip):
-    if kind == "govee":
+    if kind in ("govee", "openrgb"):
         return None
     try:
         data = read_file(key_path(kind, ip), 4096)

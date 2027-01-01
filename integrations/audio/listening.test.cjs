@@ -14,14 +14,14 @@ function editor(options = {}) {
     const create = () => ({
         children: [], value: "", append(...items) { this.children.push(...items); },
         setAttribute(name, value) { this[name] = String(value); },
-        removeAttribute(name) { delete this[name]; }, focus() {}, load() {},
+        removeAttribute(name) { delete this[name]; }, focus() {}, load() {}, click() {}, remove() {},
         pause() { this.paused = true; }, paused: true,
     });
     for (const [, id] of page.matchAll(/\bid="([^"]+)"/g)) nodes.set(id, create());
     get("name").value = "Studio";
     get("mix").value = "seven";
     get("trim").value = "1.5";
-    const levels = [], released = [], events = {};
+    const levels = [], released = [], events = {}, downloads = [];
     const node = () => ({connect(next) { return next; }});
     const param = () => ({setTargetAtTime(value) { this.value = value; }});
     class Context {
@@ -38,9 +38,13 @@ function editor(options = {}) {
     }
     let urls = 0;
     const env = {
-        document: {getElementById: get, createElement: create},
+        document: {getElementById: get, createElement: create, body: create()},
         window: {addEventListener(name, cb) { events[name] = cb; }},
-        URL: {createObjectURL() { return "blob:" + ++urls; }, revokeObjectURL(url) { released.push(url); }},
+        Blob, setTimeout() {},
+        URL: {createObjectURL(data) {
+            if (data instanceof Blob) downloads.push(data);
+            return "blob:" + ++urls;
+        }, revokeObjectURL(url) { released.push(url); }},
         Math: Object.assign(Object.create(Math), {random: () => .75}),
         AudioContext: options.noAudio ? undefined : Context,
     };
@@ -54,7 +58,16 @@ function editor(options = {}) {
         await get("player").onplay();
     }
     const bands = () => Array.from(api.settings().bands);
-    return {get, choose, play, levels, released, events, bands, ...api};
+    function adjust(index, gain) {
+        const slider = get("bands").children[index].children[1];
+        slider.value = String(gain);
+        slider.oninput();
+    }
+    function open(file, field = "profile-file") {
+        get(field).files = [file];
+        return get(field).onchange();
+    }
+    return {get, choose, play, levels, released, events, bands, adjust, open, downloads, links: env.document.body.children, ...api};
 }
 
 test("only local audio is allowed and a disabled audio engine leaves export available", () => {
@@ -132,6 +145,45 @@ test("going back and cancelling restore the starting curve, even when paused", a
     assert.deepEqual(levels.map(f => f.gain.value), original);
 });
 
+test("refinement auditions one band at a time and locks both exports through review", async () => {
+    const e = editor();
+    const {get, levels} = e;
+    get("mix").value = "off";
+    get("spare").value = "Speakers (Spare)";
+    get("headphones").value = "Headset (USB)";
+    get("rate").value = "48000";
+    get("rate").onchange();
+    assert.equal(get("save-route").disabled, false);
+    e.choose();
+    assert.ok(get("refine").disabled);
+    await e.play();
+    get("refine").onclick();
+    const master = e.master();
+    for (let i = 0; i < 10; i++) {
+        assert.ok(get("download").disabled && get("save-route").disabled);
+        assert.equal(get("round").textContent, "Pair " + (i + 1) + " of 10 · " + levels[i].frequency.value + " Hz");
+        const a = levels.map(f => f.gain.value);
+        get("hear-b").onclick();
+        assert.equal(e.master(), master);
+        const b = levels.map(f => f.gain.value);
+        assert.deepEqual(a.filter((v, j) => b[j] !== v), [-1.5]);
+        assert.equal(b[i], 1.5);
+        if (i === 1) {
+            get("back").onclick();
+            get("hear-b").onclick();
+            get("prefer-b").onclick();
+            get("hear-b").onclick();
+        }
+        get(i % 2 ? "same" : "prefer-b").onclick();
+    }
+    assert.ok(!get("keep").hidden && get("save-route").disabled);
+    get("keep").onclick();
+    assert.ok(!get("download").disabled && !get("save-route").disabled);
+    assert.deepEqual(e.bands(), [1.5, 0, 1.5, 0, 1.5, 0, 1.5, 0, 1.5, 0]);
+    assert.equal(JSON.parse(get("route-preview").textContent).filters.preamp.parameters.gain, -3);
+    assert.deepEqual([...e.reopen(get("preview").textContent).bands], e.bands());
+});
+
 test("replacement, decoding failure and leaving the page all release local files", async () => {
     const {choose, play, get, events, released, levels} = editor();
     choose();
@@ -159,4 +211,125 @@ test("a rejected play request cannot discard a newly chosen file", async () => {
     assert.deepEqual(e.released, ["blob:1"]);
     assert.equal(e.get("player").src, "blob:2");
     assert.ok(e.get("player").paused);
+});
+
+test("accepted A/B changes travel between presets and sessions without carrying the base, track or devices", async () => {
+    const e = editor();
+    const {get} = e;
+    get("presets").children[1].onclick();
+    const bass = e.bands();
+    e.choose();
+    await e.play();
+    get("start-test").onclick();
+    assert.ok(get("profile-panel").inert && get("save-profile").disabled && get("open-profile").disabled);
+    for (const vote of ["prefer-b", "prefer-a", "same", "same", "same"]) {
+        get("hear-b").onclick();
+        get(vote).onclick();
+    }
+    get("keep").onclick();
+    const offsets = [3,3,-3,-3,0,0,0,0,0,0];
+    assert.deepEqual(e.bands(), bass.map((db, i) => db + offsets[i]));
+    get("profile-name").value = "Evening";
+    get("profile-name").oninput();
+    get("save-profile").onclick();
+    assert.equal(e.links[0].download, "noCUE-Evening.profile.json");
+    assert.deepEqual(JSON.parse(await e.downloads[0].text()), {format: "noCUE listening profile v1", name: "Evening", offsets});
+    get("presets").children[0].onclick();
+    assert.deepEqual(e.bands(), offsets);
+    assert.deepEqual(e.levels.map(f => f.gain.value), offsets);
+    get("toggle-profile").onclick();
+    assert.deepEqual(e.bands(), Array(10).fill(0));
+    get("toggle-profile").onclick();
+    assert.deepEqual(e.bands(), offsets);
+
+    const other = editor({noAudio: true});
+    other.get("presets").children[2].onclick();
+    const dialogue = other.bands();
+    await other.open(e.downloads[0]);
+    assert.deepEqual(other.bands(), dialogue);
+    assert.equal(other.get("profile-name").value, "Evening");
+    other.get("toggle-profile").onclick();
+    const combined = dialogue.map((db, i) => db + offsets[i]);
+    assert.deepEqual(other.bands(), combined);
+    const preset = other.get("preview").textContent;
+    assert.deepEqual([...other.reopen(preset).bands], combined);
+    assert.equal(other.settings().mix, "seven");
+    assert.equal(other.settings().trim, 1.5);
+    await other.open(new Blob([preset]), "file");
+    assert.deepEqual(other.bands(), combined);
+    assert.equal(other.get("toggle-profile").textContent, "Apply profile");
+});
+
+test("manual profiles are reversible at the slider limits and do not lose capped adjustments", async () => {
+    const e = editor({noAudio: true});
+    const {get, adjust} = e;
+    adjust(0, -12);
+    get("new-profile").onclick();
+    adjust(0, 12);
+    adjust(1, 0.5);
+    get("presets").children[1].onclick();
+    assert.deepEqual(e.bands().slice(0, 2), [12, 4.5]);
+    assert.match(get("profile-note").textContent, /limit applies at 32 Hz/);
+    get("toggle-profile").onclick();
+    assert.deepEqual(e.bands().slice(0, 2), [4, 4]);
+    get("toggle-profile").onclick();
+    adjust(1, 3);
+    get("save-profile").onclick();
+    assert.deepEqual(JSON.parse(await e.downloads[0].text()).offsets, [24,-1,0,0,0,0,0,0,0,0]);
+    get("clear-profile").onclick();
+    assert.deepEqual(e.bands().slice(0, 2), [12,3]);
+    assert.ok(get("profile-actions").hidden);
+    get("presets").children[0].onclick();
+    assert.deepEqual(e.bands(), Array(10).fill(0));
+});
+
+test("refinement carries prior choices, cancellation keeps adjustments and a late import cannot alter a trial", async () => {
+    const e = editor();
+    const {get} = e;
+    get("new-profile").onclick();
+    e.adjust(1, 2.5);
+    e.choose();
+    await e.play();
+    let finish;
+    const pending = e.open({size: 100, text: () => new Promise(resolve => { finish = resolve; })});
+    get("refine").onclick();
+    finish('{"format":"noCUE listening profile v1","name":"Lost","offsets":[1,2,3,4,5,6,7,8,9,0]}\n');
+    await pending;
+    assert.equal(get("profile-name").value, "Personal");
+    assert.ok(get("save-profile").disabled && get("profile-panel").inert);
+    get("hear-b").onclick();
+    get("prefer-a").onclick();
+    get("cancel").onclick();
+    assert.deepEqual(e.bands().slice(0, 2), [0, 2.5]);
+    get("refine").onclick();
+    for (let i = 0; i < 10; i++) {
+        get("hear-b").onclick();
+        get(i === 1 ? "prefer-b" : "same").onclick();
+    }
+    get("keep").onclick();
+    assert.deepEqual(e.bands().slice(0, 2), [0,4]);
+    get("toggle-profile").onclick();
+    assert.deepEqual(e.bands(), Array(10).fill(0));
+});
+
+test("bad profile loads and invalid names leave the active profile and preset intact", async () => {
+    const e = editor();
+    const {get} = e;
+    get("new-profile").onclick();
+    e.adjust(0, 3.5);
+    get("save-profile").onclick();
+    const text = await e.downloads[0].text();
+    const preset = get("preview").textContent;
+    for (const bad of [text.replace("v1", "v2"), text.replace("3.5", "25"), text.replace("3.5", "0.25"),
+        text.replace("3.5", "null"), text.replace("3.5,", ""), text.replace("Personal", "../no"),
+        text.replace("}", ',"optional":"extra"}'), preset, "x".repeat(4097)]) {
+        await e.open(new Blob([bad]));
+        assert.match(get("profile-note").textContent, /Couldn’t open/);
+        assert.equal(get("preview").textContent, preset);
+        assert.equal(get("toggle-profile").textContent, "Use base EQ");
+    }
+    get("profile-name").value = "a/b";
+    get("profile-name").oninput();
+    assert.ok(get("save-profile").disabled);
+    assert.equal(get("download").disabled, false);
 });

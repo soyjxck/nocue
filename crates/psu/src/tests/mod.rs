@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Captured readings from liquidctl tests/test_corsair_hid_psu.py, GPL-3.0-or-later.
+mod curves;
 mod failures;
 mod fake;
+mod monitoring;
+mod settings;
 
 use std::sync::atomic::Ordering;
 
@@ -22,7 +25,8 @@ fn find(readings: &[Measured], id: &str) -> Option<f64> {
 fn captured_rmi_sample_and_page_order() {
     let rig = Rig::new(0x1c0d);
     let dev = rig.open().unwrap();
-    assert!(dev.options().is_empty());
+    assert_eq!(dev.options().len(), 4);
+    assert_eq!(dev.options()[0].id, "psu.readRails");
     assert_eq!(dev.identity().name, "RM1000i");
     let readings = dev.read(&limit()).unwrap();
     for (id, value) in [
@@ -177,7 +181,7 @@ fn case_fan_input_requires_both_temperatures_from_the_same_sample_and_never_sets
     let rig = Rig::new(0x1c0d);
     let options = Options::from([("fan".into(), OptionValue::Number(10))]);
     let dev = rig.family.open("psu-hid:abc", &options, &limit()).unwrap().unwrap();
-    assert!(dev.options().is_empty());
+    assert!(dev.options().iter().all(|o| matches!(o.id.as_str(), "psu.readRails" | "psu.readLimits" | "psu.checkFan" | "psu.fanCurve")));
     let error = dev.set_option("fan", &OptionValue::Number(100), &limit()).unwrap_err();
     assert_eq!(error.fault, Fault::NotAllowed);
     assert_eq!(rig.shared.sent.lock().unwrap().len(), 1);

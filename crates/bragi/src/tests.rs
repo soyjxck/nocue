@@ -333,6 +333,36 @@ fn peripheral_properties_include_the_bank_byte_and_only_change_once() {
 }
 
 #[test]
+fn gesture_writes_require_a_verified_route_range_and_current_value() {
+    let world = World::new();
+    let mut descriptor = info(0x2b00, "receiver", 65);
+    descriptor.interface = Some(1);
+    let dev = world.plug(descriptor, Bragi::new(Format::V1, 65));
+    let mutex = SharedMutex::new(&format!(r"Local\bragi-tilt-{}", std::process::id()));
+    let receiver = Wire::new(world.open(dev.info()).unwrap(), Wrapping::V1(0), Arc::new(mutex)).unwrap();
+    let child = receiver.at(Wrapping::V1(2)).unwrap();
+    assert!(!receiver.supports_tilt(0x1bb2));
+    assert!(child.supports_tilt(0x1bb2));
+    assert!(!child.supports_tilt(0x1b9e));
+    assert!(!child.supports_tilt(0x1bab));
+    let edit = |address, expected, wanted| child.call(&limit()).edit_tilt(0x1bb2, address, expected, wanted);
+    for (address, expected, wanted) in [(3, 0, 1), (0xb8, 10, 0), (0xb9, 30, 45), (0xba, 50, 90), (0xbb, 2, 1), (0xbf, 0, 2)] {
+        assert_eq!(edit(address, expected, wanted).unwrap_err().fault, Error::NotAllowed);
+    }
+    assert!(dev.reports().is_empty());
+    dev.firmware.lock().unwrap().target(2).properties.insert(0xb9, vec![40]);
+    assert_eq!(edit(0xb9, 20, 30).unwrap_err().fault, Error::BadReply);
+    assert_eq!(dev.reports(), [full(&[0, 10, 2, 0xb9])]);
+    dev.clear();
+    dev.fault(Fault::Pass);
+    dev.fault(Fault::Silent);
+    assert_eq!(edit(0xb9, 40, 30).unwrap_err().fault, Error::Timeout);
+    assert_eq!(dev.reports(), [full(&[0, 10, 2, 0xb9]), full(&[0, 10, 1, 0xb9, 0, 30])]);
+    edit(0xb9, 40, 30).unwrap();
+    assert_eq!(dev.firmware.lock().unwrap().target(2).kept_writes, 1);
+}
+
+#[test]
 fn a_vendor_event_listener_is_independent_of_an_in_flight_command() {
     use std::sync::mpsc;
     struct Paused(mpsc::Sender<()>, mpsc::Receiver<()>);

@@ -93,7 +93,9 @@ fn controls(state: &SystemState, id: &str) -> String {
         _ => None,
     };
     let mut parts: Vec<_> = [fan.as_deref(), protection].into_iter().flatten().collect();
-    if !parts.is_empty() {
+    if state.devices.iter().any(|d| d.id == id && d.connected && d.options.iter().any(|o| o.id == "psu.fanAction")) {
+        parts.push("Fan actions available below");
+    } else if !parts.is_empty() {
         parts.push("Read only");
     }
     parts.join("  ·  ")

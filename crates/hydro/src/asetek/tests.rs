@@ -3,6 +3,8 @@ use super::*;
 use nocue_core::{device::Fault, limit::Stop, option::OptionValue};
 use std::{sync::Mutex, time::Duration};
 
+mod control;
+
 fn limit() -> Limit {
     Limit::time_only(Duration::from_secs(2))
 }
@@ -12,8 +14,15 @@ struct Board {
     sent: Vec<Vec<u8>>,
     wrong: Option<(usize, usize, u8)>,
     size: Option<usize>,
+    short: Option<usize>,
     stop: Option<Stop>,
+    pause: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    opens: usize,
     closes: usize,
+    cooling: bool,
+    h115i_capture: bool,
+    pump: u8,
+    curves: BTreeMap<u8, Vec<u8>>,
 }
 
 struct System(Vec<UsbInfo>, Arc<Mutex<Board>>);
@@ -26,6 +35,7 @@ impl UsbSystem for System {
     fn open(&self, info: &UsbInfo, limit: &Limit) -> DeviceResult<Box<dyn UsbConnection>> {
         limit.check()?;
         assert!(self.0.contains(info));
+        self.1.lock().unwrap().opens += 1;
         Ok(Box::new(Port(info.product_id, self.1.clone())))
     }
 }
@@ -35,9 +45,20 @@ impl UsbConnection for Port {
         limit.check()?;
         let mut board = self.1.lock().unwrap();
         board.sent.push(request.to_vec());
+        if let Some((started, resume)) = board.pause.take() {
+            drop(board);
+            started.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            board = self.1.lock().unwrap();
+        }
         let n = match (self.0, request) {
-            (0x0c02 | 0x0c03 | 0x0c07..=0x0c0a, [0x20, padding @ ..]) => {
-                assert_eq!(padding, vec![0; if self.0 < 0x0c08 { 31 } else { 0 }]);
+            (0x0c02 | 0x0c03 | 0x0c07..=0x0c0a, _) => {
+                match request {
+                    [0x20, padding @ ..] => assert_eq!(padding, vec![0; if self.0 < 0x0c08 { 31 } else { 0 }]),
+                    [0x11, 0, pairs @ ..] if board.cooling => board.curve(0, pairs, 6),
+                    [0x13, code @ 0x32..=0x42] if board.cooling => board.pump = *code,
+                    _ => panic!("forbidden 690LC operation"),
+                }
                 reply[..2].copy_from_slice(&1100u16.to_be_bytes());
                 reply[8..11].copy_from_slice(&[8, 0, 33]);
                 reply[14] = 6;
@@ -45,18 +66,36 @@ impl UsbConnection for Port {
                 32
             }
             (0x0c12 | 0x0c13 | 0x0c15, _) => {
+                // liquidctl issue 536, H115i PRO 1.0.4.0, status capture.
+                let captured = board.h115i_capture;
                 let data = match request {
+                    [0xaa] if captured => vec![1, 0, 4, 0],
+                    [0xa9] if captured => vec![33, 1],
+                    [0x41, 0] if captured => vec![0, 0, 0x95],
+                    [0x41, 1] if captured => vec![1, 0, 0x9e],
+                    [0x31] if captured => vec![4, 0x1a],
                     [0xaa] => vec![1, 2, 3, 4],
                     [0xa9] => vec![33, 6, 0],
                     [0x41, fan @ 0..=2] => vec![*fan, 4, 76 + fan],
                     [0x31] => vec![8, 0],
+                    [0x33] if board.cooling => vec![board.pump],
+                    [0x40, fan, pairs @ ..] if board.cooling => {
+                        assert!(*fan < if self.0 == 0x0c12 { 3 } else { 2 });
+                        board.curve(*fan, pairs, 7);
+                        vec![]
+                    }
+                    [0x32, mode @ 0..=2] if board.cooling => {
+                        board.pump = *mode;
+                        vec![]
+                    }
                     _ => panic!("forbidden PRO operation"),
                 };
-                reply[..3].copy_from_slice(&[request[0], 0x12, 0x34]);
+                reply[0] = request[0];
+                reply[1..3].copy_from_slice(if captured { &[0, 2] } else { &[0x12, 0x34] });
                 reply[3..3 + data.len()].copy_from_slice(&data);
                 3 + data.len()
             }
-            _ => panic!("forbidden 690LC operation"),
+            _ => panic!("unrelated product"),
         };
         if let Some((index, at, byte)) = board.wrong
             && index == board.sent.len()
@@ -66,10 +105,29 @@ impl UsbConnection for Port {
         if let Some(stop) = &board.stop {
             stop.request();
         }
+        if board.short == Some(board.sent.len()) {
+            return Ok(n - 1);
+        }
         Ok(board.size.unwrap_or(n))
     }
     fn close(&self) {
         self.1.lock().unwrap().closes += 1;
+    }
+}
+
+impl Board {
+    fn curve(&mut self, index: u8, data: &[u8], points: usize) {
+        assert_eq!(data.len(), points * 2);
+        let (temps, duties) = data.split_at(points);
+        assert!(temps.iter().all(|&t| t <= 60));
+        assert!(duties.is_sorted());
+        assert_eq!(duties.last(), Some(&100));
+        for i in 1..points {
+            if temps[i - 1] >= temps[i] {
+                assert_eq!((temps[i - 1], temps[i], duties[i - 1]), (60, 60, 100));
+            }
+        }
+        self.curves.insert(index, data.to_vec());
     }
 }
 

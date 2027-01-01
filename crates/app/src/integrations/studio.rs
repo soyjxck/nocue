@@ -1,35 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The browser can send temporary colours to the same eligible zones as OpenRGB.
 //! Validate every zone and the aggregate size before sending the first request.
-use nocue_core::{
-    color::Rgb,
-    config::NoCueConfig,
-    device::LedZone,
-    ipc::Request,
-    state::{DeviceState, SystemState},
-};
+use nocue_core::{color::Rgb, config::NoCueConfig, ipc::Request, state::SystemState};
+use nocue_engine::public::controls::live_zones as zones;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    hash::{DefaultHasher, Hash, Hasher},
-};
+use std::collections::BTreeMap;
 
 pub(super) const MAX_BYTES: usize = 128 * 1024;
-
-fn zones(s: &SystemState) -> impl Iterator<Item = (String, &DeviceState, &LedZone)> {
-    s.devices
-        .iter()
-        .filter(|d| d.connected && !d.needs_consent && d.id.len() <= 256)
-        .flat_map(|d| {
-            d.zones.iter().filter(|z| (1..=4096).contains(&z.count) && z.id.len() <= 256).map(move |z| {
-                // Include the length so a saved layout cannot silently target a replacement strip.
-                let mut key = DefaultHasher::new();
-                (&d.id, &z.id, z.count).hash(&mut key);
-                (format!("z{:016x}", key.finish()), d, z)
-            })
-        })
-        .take(256)
-}
 
 pub(super) fn layout(s: &SystemState, cfg: &NoCueConfig) -> Value {
     let entries = zones(s).map(|(id, d, z)| json!({"id":id,"name":format!("{} / {}",d.name,z.name),"leds":z.count})).collect::<Vec<_>>();

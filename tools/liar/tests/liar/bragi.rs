@@ -150,6 +150,7 @@ pub fn check(f: &Bragi, model: Model, b: &[u8], pumps: u64) {
     };
     let q = &b[start..];
     let ports = matches!(model.pid, 0x0c2a | 0x0c56 | 0x0c3f);
+    let time_warp = model.kind == Kind::Link && model.pid == 0x0c3f && target == 0 && q[1] == 1;
     match q[0] {
         1 => assert!(matches!(u16::from_le_bytes([q[1],q[2]]),
             1..=3 | 6 | 7 | 0x0b | 0x0d | 0x0e | 0x18..=0x22 | 0x2f..=0x34 | 0x37 | 0x3c
@@ -162,6 +163,7 @@ pub fn check(f: &Bragi, model: Model, b: &[u8], pumps: u64) {
             assert!(
                 matches!(file, 1 | 2 | 0x10 | 0x17 | 0x18 | 0x1a | 0x1d | 0x20..=0x22 | 0x24 | 0x2e | 0x36 | 0x40)
                     || (file == 0x1e && ports)
+                    || (file == 0x37 && time_warp)
                     || (file == 0x32 && matches!(model.pid, 0x1bc0 | 0x2b14 | 0x2b0e | 0x2b31) && q[1] == 2),
                 "forbidden open {file:x}"
             );
@@ -181,6 +183,13 @@ pub fn check(f: &Bragi, model: Model, b: &[u8], pumps: u64) {
                         }
                     }
                     0x1d | 0x1e => assert!(ports),
+                    0x37 => {
+                        // This fixture has one QX on channel 1. Accept its live table only, never the stored profile.
+                        assert!(time_warp);
+                        assert_eq!(q[..10], [6, 1, 7, 0, 0, 0, 0x35, 0, 1, 1]);
+                        assert!(matches!(q[10..13], [0, 0, 0] | [1..=3, 0..=2, 0]));
+                        assert!(q[13..].iter().all(|&v| v == 0));
+                    }
                     1 => assert!(matches!(model.kind, Kind::Peripheral | Kind::Headset)),
                     2 | 0x10 | 0x2e => assert_eq!(model.kind, Kind::Peripheral),
                     0x22 => {}

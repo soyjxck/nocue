@@ -9,6 +9,8 @@ use nocue_core::{
 use nocue_fakes::{Bragi, Fault as Trouble, Format, Plug, World, info};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod lighting;
+
 type Record<'a> = (u8, u8, &'a str);
 fn inventory(items: &[Record<'_>]) -> Vec<u8> {
     let mut data = vec![0x21, 0, items.len() as u8];

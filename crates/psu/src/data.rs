@@ -146,6 +146,16 @@ pub(super) fn add_max_temperature(readings: &mut Vec<Measured>) {
     }
 }
 
+/// Only a measured total qualifies. Rails are sampled at different times, and
+/// the AX1600i's diagnostic power.native can disagree with the delivered power.
+pub(super) fn add_load(readings: &mut Vec<Measured>, rated: f64) {
+    if let Some(output) = readings.iter().find(|m| m.id == "power.out" && m.kind == SensorKind::Power).map(|m| m.value) {
+        readings.push(reading("power.rated", "Rated power", SensorKind::Power, rated));
+        // Short peaks above the rating are still readings.
+        readings.push(reading("load", "Output load", SensorKind::Load, 100.0 * output / rated));
+    }
+}
+
 impl Model {
     /// These are estimates from efficiency curves, never AC volts times amps (apparent power).
     /// liquidctl documents poor accuracy below 10% load. Don't extrapolate to overload either.

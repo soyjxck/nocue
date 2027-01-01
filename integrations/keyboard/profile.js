@@ -25,8 +25,10 @@ const KeyboardProfiles = (() => {
     ];
     const lookup = keys => new Map(keys.map(k => [k.toLowerCase(), k]));
     const powerKeys = lookup(names);
-    // Match the desktop editor in crates/app/src/keys.rs, including its different page key names.
+    // Match crates/hands/src/shortcut.rs, including its different page key names.
     const macroKeys = lookup([...letters, ...functions, ...modifiers,
+        ...modifiers.map(k => "R" + k),
+        ..."Semicolon Equals Comma Minus Period Slash Backquote LBracket Backslash RBracket Quote".split(" "),
         ..."Enter Esc Backspace Tab Space Insert Home PageUp Delete End PageDown Right Left Down Up".split(" ")]);
 
     function check(ok, message) {
@@ -146,23 +148,64 @@ const KeyboardProfiles = (() => {
 
     function sequence(value) {
         check(typeof value === "string" && new TextEncoder().encode(value).length <= 4096, "Use up to 4096 bytes per macro.");
+        let prefix = "", passes = 1;
+        const split = value.indexOf(":");
+        if (split >= 0) {
+            const mode = value.slice(0, split).trim().toLowerCase();
+            if (/^\d+x$/.test(mode)) {
+                passes = Number(mode.slice(0, -1));
+                check(passes >= 2 && passes <= 100, "Repeat between 2 and 100 times.");
+                prefix = passes + "x: ";
+            } else {
+                check(["once", "hold", "toggle"].includes(mode), "Choose once, hold, toggle or a count like 3x.");
+                prefix = mode + ": ";
+            }
+            value = value.slice(split + 1);
+        }
         const steps = value.split(",");
         check(steps.length <= 256, "Use up to 256 steps.");
-        let presses = 0, delay = 0;
-        const normalized = steps.map(part => {
-            const pause = /^(\d+)\s*ms$/i.exec(part.trim());
+        let actions = 0, delay = 0;
+        const held = new Set();
+        function safe(keys) {
+            const all = new Set([...held, ...keys].map(k => family(k) || k));
+            check(!(all.has("Win") && all.has("L")) && !(all.has("Ctrl") && all.has("Alt") && all.has("Delete")),
+                "Windows reserves Win+L and Ctrl+Alt+Delete.");
+        }
+        const normalized = prefix + steps.map(part => {
+            const text = part.trim();
+            const pause = /^(\d+)\s*ms$/i.exec(text);
             if (pause) {
                 const ms = Number(pause[1]);
-                delay += ms;
+                delay += ms * passes;
                 check(ms <= 60000 && delay <= 300000, "Use at most a minute per pause and five minutes in all.");
                 return ms + "ms";
             }
-            const keys = part.split("+").map(k => key(k, macroKeys));
+            actions++;
+            const motion = /^move\s+([+-]?\d+)\s+([+-]?\d+)$/i.exec(text);
+            if (motion) {
+                const [x, y] = motion.slice(1).map(Number);
+                check((x || y) && Math.abs(x) <= 2048 && Math.abs(y) <= 2048, "Move 1 to 2048 units in either direction.");
+                return "Move " + x + " " + y;
+            }
+            const edge = /^(down|up)\s+([^+\s]+)$/i.exec(text);
+            if (edge) {
+                const name = key(edge[2], macroKeys);
+                const down = edge[1].toLowerCase() === "down";
+                if (down) {
+                    check(!held.has(name), "Release a key before holding it again.");
+                    safe([name]);
+                    held.add(name);
+                } else {
+                    check(held.delete(name), "Hold a key before releasing it.");
+                }
+                return (down ? "Down " : "Up ") + name;
+            }
+            const keys = text.split("+").map(k => key(k, macroKeys));
             check(keys.length <= 8 && keys.length === new Set(keys).size, "Use up to eight distinct keys at once.");
-            presses++;
+            safe(keys);
             return keys.join("+");
         }).join(", ");
-        check(presses, "Add at least one key to the macro.");
+        check(actions, "Add at least one key or mouse movement.");
         check(normalized.length <= 4096, "Shorten the formatted macro to 4096 characters.");
         return normalized;
     }

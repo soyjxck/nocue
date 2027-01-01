@@ -5,6 +5,7 @@ use nocue_core::{
     ipc::{Adjustment, Request},
     state::SystemState,
 };
+use nocue_engine::public::controls::{ZoneAction, profiles};
 use serde_json::Value;
 use std::{
     io::{self, Read, Write},
@@ -52,7 +53,10 @@ fn parse(head: &str) -> Option<Query<'_>> {
             "content-type" if !json && value.eq_ignore_ascii_case(JSON) => json = true,
             "x-nocue"
                 if !action
-                    && matches!((path, value), ("/api/scene", "scene") | ("/api/control", "control") | ("/api/studio", "studio")) =>
+                    && matches!(
+                        (path, value),
+                        ("/api/scene", "scene") | ("/api/control", "control") | ("/api/studio", "studio") | ("/api/zone", "zone")
+                    ) =>
             {
                 action = true
             }
@@ -80,8 +84,39 @@ fn public_state(s: &SystemState, snapshot: &Snapshot) -> Value {
 }
 
 fn control(body: &[u8], snapshot: &Snapshot) -> Option<Request> {
+    // Enum unit variants can also deserialize from objects. Only allow scalar JSON values here.
+    let document: Value = serde_json::from_slice(body).ok()?;
+    let value = document.as_object()?.values().next()?;
+    if !(value.is_string() || value.is_boolean() || value.is_u64()) {
+        return None;
+    }
     let change: Adjustment = serde_json::from_slice(body).ok()?;
-    change.valid(snapshot.config.as_ref()?).then_some(Request::Adjust(change))
+    // A raw service zone address must never come from HTTP. Resolve the opaque ID on /api/zone instead.
+    match change {
+        Adjustment::Profile(_)
+        | Adjustment::Lights(_)
+        | Adjustment::Brightness(_)
+        | Adjustment::Effect(_)
+        | Adjustment::Speed(_)
+        | Adjustment::Reverse(_)
+        | Adjustment::Color(_)
+        | Adjustment::Fahrenheit(_)
+        | Adjustment::Lcd(_)
+        | Adjustment::LcdBrightness(_)
+        | Adjustment::LcdRotation(_)
+        | Adjustment::LcdFace(_)
+        | Adjustment::LcdClock24(_) => change.valid(snapshot.config.as_ref()?).then_some(Request::Adjust(change)),
+        Adjustment::ZoneEffect { .. } => None,
+    }
+}
+
+fn zone(body: &[u8], snapshot: &Snapshot) -> Option<Request> {
+    let document: Value = serde_json::from_slice(body).ok()?;
+    if !document.as_object()?.values().all(Value::is_string) {
+        return None;
+    }
+    let action: ZoneAction = serde_json::from_slice(body).ok()?;
+    action.resolve(snapshot.current()?, snapshot.config.as_deref()?).map(|(request, _)| request)
 }
 
 fn scene(body: &[u8], snapshot: &Snapshot) -> Option<Request> {
@@ -154,7 +189,11 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
     let ok = |s: &mut _, mime, data: &[u8]| send(s, "200 OK", mime, data);
     match request.path {
         "/" | "/index.html" => ok(stream, "text/html; charset=utf-8", include_bytes!("index.html")),
-        "/dashboard.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("dashboard.js")),
+        "/dashboard.js" => ok(
+            stream,
+            "text/javascript; charset=utf-8",
+            concat!(include_str!("../../../../integrations/displays/widgets.js"), "\n", include_str!("dashboard.js")).as_bytes(),
+        ),
         "/studio" | "/studio/" => ok(stream, "text/html; charset=utf-8", include_bytes!("studio/index.html")),
         "/studio/core.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("studio/core.js")),
         "/studio/studio.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("studio/studio.js")),
@@ -188,12 +227,16 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
             let Some(state) = snapshot.current() else { return send(stream, "503 Service Unavailable", JSON, b"{}") };
             ok(stream, "text/plain; version=0.0.4; charset=utf-8", super::metrics::render(state).as_bytes())
         }
-        "/api/scene" | "/api/control" if request.body > 0 => {
+        "/api/scene" | "/api/control" | "/api/zone" if request.body > 0 => {
             if snapshot.current().is_none() {
                 return send(stream, "503 Service Unavailable", JSON, b"{}");
             }
             let body = &rest[..request.body];
-            let change = if request.path == "/api/scene" { scene(body, &snapshot) } else { control(body, &snapshot) };
+            let change = match request.path {
+                "/api/scene" => scene(body, &snapshot),
+                "/api/zone" => zone(body, &snapshot),
+                _ => control(body, &snapshot),
+            };
             let Some(change) = change else { return send(stream, "400 Bad Request", JSON, b"{}") };
             if cx.service.call(change, None).is_ok() {
                 ok(stream, JSON, br#"{"ok":true}"#)
@@ -201,8 +244,18 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
                 send(stream, "409 Conflict", JSON, b"{}")
             }
         }
-        "/api/state" | "/api/controls" | "/api/sensors" | "/api/channels" | "/api/devices" | "/api/scenes" | "/api/alerts" => {
+        "/api/profiles" => {
+            let (Some(_), Some(c)) = (snapshot.current(), snapshot.config.as_deref()) else {
+                return send(stream, "503 Service Unavailable", JSON, b"{}");
+            };
+            ok(stream, JSON, profiles(c).to_string().as_bytes())
+        }
+        "/api/state" | "/api/controls" | "/api/sensors" | "/api/channels" | "/api/devices" | "/api/scenes" | "/api/alerts"
+        | "/api/settings" | "/api/lcd" | "/api/zones" => {
             let Some(state) = snapshot.current() else { return send(stream, "503 Service Unavailable", JSON, b"{}") };
+            if snapshot.config.is_none() && matches!(request.path, "/api/settings" | "/api/lcd" | "/api/zones") {
+                return send(stream, "503 Service Unavailable", JSON, b"{}");
+            }
             let doc = public_state(state, &snapshot);
             let resource = request.path.strip_prefix("/api/").and_then(|path| doc.get(path)).unwrap_or(&doc);
             ok(stream, JSON, resource.to_string().as_bytes())

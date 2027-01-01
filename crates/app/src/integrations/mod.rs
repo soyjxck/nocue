@@ -59,6 +59,7 @@ struct Connection {
     data: Arc<Mutex<Snapshot>>,
     service: Arc<dyn ServiceClient>,
     stop: Arc<AtomicBool>,
+    streams: openrgb::Streams,
 }
 
 impl Connection {
@@ -133,14 +134,32 @@ impl Integrations {
             .map_err(|_| format!("Cannot open port {port}. Close any other app using that port and try again."))?;
         listener.set_nonblocking(true).map_err(|_| "Windows could not set up the local connection.")?;
         let stop = Arc::new(AtomicBool::new(false));
-        let cx = Connection { data: self.data.clone(), service, stop: stop.clone() };
+        let cx = Arc::new(Connection { data: self.data.clone(), service, stop: stop.clone(), streams: Default::default() });
         thread::Builder::new()
             .name(format!("localhost-{port}"))
             .spawn(move || {
+                let mut clients: Vec<thread::JoinHandle<()>> = Vec::new();
                 while !cx.stopped() {
                     match listener.accept() {
                         Ok((stream, addr)) if addr.ip().is_loopback() && !cx.stopped() => {
-                            let _ = cx.serve(kind, stream);
+                            if matches!(kind, Kind::Web) {
+                                let _ = cx.serve(kind, stream);
+                                continue;
+                            }
+                            // SDK sessions can last for the lifetime of a game. Bound both the
+                            // number of workers and the number of in-memory controller lists.
+                            clients.retain(|client| !client.is_finished());
+                            if clients.len() >= openrgb::MAX_CLIENTS {
+                                drop(stream);
+                                thread::sleep(Duration::from_millis(50));
+                                continue;
+                            }
+                            let client = cx.clone();
+                            if let Ok(worker) = thread::Builder::new().name("openrgb-client".into()).spawn(move || {
+                                let _ = client.serve(kind, stream);
+                            }) {
+                                clients.push(worker);
+                            }
                         }
                         _ => thread::sleep(Duration::from_millis(50)),
                     }
@@ -166,6 +185,7 @@ mod tests {
     struct Wire {
         input: Cursor<Vec<u8>>,
         output: Vec<u8>,
+        replace_after_reply: Option<(Arc<Mutex<Snapshot>>, Arc<SystemState>)>,
     }
     impl Read for Wire {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -176,13 +196,18 @@ mod tests {
     impl Write for Wire {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.output.extend(buf);
+            if self.output.len() >= 20
+                && let Some((live, replacement)) = self.replace_after_reply.take()
+            {
+                live.lock().unwrap().state = Some((Instant::now(), replacement));
+            }
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
-    fn fixture() -> (Connection, Arc<DemoService>) {
+    pub(super) fn fixture() -> (Connection, Arc<DemoService>) {
         let service = Arc::new(DemoService::on(Pc::Small, Case::Normal));
         let mut snapshot = service.state();
         for d in &mut Arc::make_mut(&mut snapshot).devices {
@@ -190,7 +215,10 @@ mod tests {
             d.needs_consent = false;
         }
         let state = Snapshot { state: Some((Instant::now(), snapshot)), config: Some(service.config()) };
-        (Connection { service: service.clone(), data: Arc::new(Mutex::new(state)), stop: Arc::default() }, service)
+        (
+            Connection { service: service.clone(), data: Arc::new(Mutex::new(state)), stop: Arc::default(), streams: Default::default() },
+            service,
+        )
     }
     #[test]
     fn dashboard_accepts_fragmented_requests_and_rejects_a_cross_origin_write() {
@@ -210,6 +238,10 @@ mod tests {
             "/api/alerts",
             "/api/channels",
             "/api/controls",
+            "/api/profiles",
+            "/api/settings",
+            "/api/lcd",
+            "/api/zones",
             "/studio",
             "/studio/studio.js",
             "/studio/style.css",
@@ -237,6 +269,87 @@ mod tests {
         *cx.data.lock().unwrap() = Snapshot::default();
         assert!(run("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:6744\r\n\r\n".into()).contains("503 Service Unavailable"));
     }
+    #[test]
+    fn only_explicit_zone_and_display_changes_reach_the_service() {
+        use nocue_core::config::{EffectKind, ScreenFace};
+        use serde_json::json;
+        let (cx, service) = fixture();
+        let post = |path: &str, header: &str, body: serde_json::Value| {
+            let body = body.to_string();
+            let raw = format!(
+                "POST /api/{path} HTTP/1.1\r\nHost: 127.0.0.1:6744\r\nOrigin: http://127.0.0.1:6744\r\nContent-Length: {}\r\nContent-Type: application/json\r\nX-noCUE: {header}\r\n\r\n{body}",
+                body.len()
+            );
+            let mut wire = Wire { input: Cursor::new(raw.into_bytes()), ..Default::default() };
+            web::handle(&cx, &mut wire).unwrap();
+            String::from_utf8(wire.output).unwrap()
+        };
+        let snap = cx.snapshot();
+        let live = snap.current().unwrap();
+        let (id, device, zone) = nocue_engine::public::controls::live_zones(live).next().unwrap();
+        let address = format!("{}/{}", device.id, zone.id);
+        let identify = json!({"action":"identify","id":id});
+        assert!(post("zone", "control", identify.clone()).contains("403 Forbidden"));
+        for invalid in [
+            json!({"action":"identify","id":address}),
+            json!({"action":"identify","id":id,"extra":"yes"}),
+            json!({"action":"set","id":id,"effect":"unknown"}),
+            json!({"action":"set","id":id,"effect":{"static":null}}),
+            json!({"action":"inherit","id":id,"effect":"off"}),
+            json!({"action":"firmware","id":id}),
+        ] {
+            assert!(post("zone", "zone", invalid).contains("400 Bad Request"));
+        }
+        for invalid in [
+            json!({"lcdRotation":45}),
+            json!({"lcdBrightness":-1}),
+            json!({"lcd":1}),
+            json!({"lcdFace":"image"}),
+            json!({"lcdFace":"slides"}),
+            json!({"lcdFace":{"clock":null}}),
+            json!({"speed":101}),
+            json!({"color":"#aabbcc00"}),
+            json!({"zoneEffect":{"zone":address,"effect":"off"}}),
+            json!({"control":true}),
+            json!({"fahrenheit":true,"lcd":false}),
+        ] {
+            assert!(post("control", "control", invalid).contains("400 Bad Request"));
+        }
+        assert!(service.take_asked().is_empty());
+        for (doc, expected) in [
+            (json!({"lcd":false}), Adjustment::Lcd(false)),
+            (json!({"lcdBrightness":0}), Adjustment::LcdBrightness(0)),
+            (json!({"lcdFace":"clock"}), Adjustment::LcdFace(ScreenFace::Clock)),
+            (json!({"lcdRotation":90}), Adjustment::LcdRotation(90)),
+            (json!({"lcdClock24":false}), Adjustment::LcdClock24(false)),
+            (json!({"fahrenheit":true}), Adjustment::Fahrenheit(true)),
+            (json!({"color":"#80ff00"}), Adjustment::Color(Rgb::new(128, 255, 0))),
+        ] {
+            assert!(post("control", "control", doc).contains("200 OK"));
+            assert_eq!(service.take_asked(), [Request::Adjust(expected)]);
+        }
+        for (doc, expected) in [
+            (identify.clone(), Request::Identify { zone: address.clone() }),
+            (
+                json!({"action":"set","id":id,"effect":"gradient"}),
+                Request::Adjust(Adjustment::ZoneEffect { zone: address.clone(), effect: Some(EffectKind::Gradient) }),
+            ),
+            (json!({"action":"inherit","id":id}), Request::Adjust(Adjustment::ZoneEffect { zone: address, effect: None })),
+        ] {
+            assert!(post("zone", "zone", doc).contains("200 OK"));
+            assert_eq!(service.take_asked(), [expected]);
+        }
+        let mut disconnected = live.clone();
+        for device in &mut disconnected.devices {
+            device.needs_consent = true;
+        }
+        cx.data.lock().unwrap().state = Some((Instant::now(), disconnected.into()));
+        assert!(post("zone", "zone", identify.clone()).contains("400 Bad Request"));
+        *cx.data.lock().unwrap() = Snapshot::default();
+        assert!(post("zone", "zone", identify).contains("503 Service Unavailable"));
+        assert!(service.take_asked().is_empty());
+    }
+
     #[test]
     fn studio_validates_entire_batches_and_only_targets_known_zones() {
         use serde_json::json;
@@ -296,7 +409,8 @@ mod tests {
         let mut wire = Wire { input: Cursor::new(input), ..Default::default() };
         openrgb::handle(&cx, &mut wire).unwrap();
         assert_eq!(&wire.output[..4], b"ORGB");
-        assert_eq!(&wire.output[16..20], &4u32.to_le_bytes());
+        assert_eq!(&wire.output[16..20], &5u32.to_le_bytes());
+        assert!(!wire.output.windows(7).any(|s| s == b"Static\0"));
         assert!(wire.output.windows(7).any(|s| s == b"Direct\0"));
         let requests = service.take_asked();
         let [Request::StreamZone { device_id, zone, pixels }] = requests.as_slice() else { panic!("wrong requests") };
@@ -304,6 +418,74 @@ mod tests {
         let device = snapshot.current().unwrap().devices.iter().find(|d| d.id == *device_id).unwrap();
         assert!(device.zones.iter().any(|z| z.id == *zone && z.count == pixels.len()));
         assert_eq!(pixels[0], Rgb::new(12, 34, 56));
+    }
+
+    #[test]
+    fn openrgb_v5_static_is_temporary_and_saved_releases_the_stream() {
+        let (cx, service) = fixture();
+        let mut input = Vec::new();
+        let mut packet = |op: u32, body: &[u8]| {
+            input.extend(b"ORGB");
+            input.extend(0u32.to_le_bytes());
+            input.extend(op.to_le_bytes());
+            input.extend((body.len() as u32).to_le_bytes());
+            input.extend(body);
+        };
+        packet(40, &5u32.to_le_bytes());
+        packet(1, &5u32.to_le_bytes());
+        let mut solid = vec![71, 0, 0, 0, 1, 0, 0, 0, 7, 0];
+        solid.extend(b"Static\0");
+        for n in [1u32, 80, 0, 0, 0, 100, 1, 1, 0, 50, 0, 2] {
+            solid.extend(n.to_le_bytes());
+        }
+        solid.extend([1, 0, 120, 10, 200, 0]);
+        packet(1101, &solid);
+        packet(1102, &solid); // persistent mode saves are never forwarded
+        let mut release = vec![66, 0, 0, 0, 2, 0, 0, 0, 6, 0];
+        release.extend(b"Saved\0");
+        release.extend(2u32.to_le_bytes());
+        release.extend([0; 46]);
+        packet(1101, &release);
+        packet(1, &5u32.to_le_bytes());
+        let mut wire = Wire { input: Cursor::new(input), ..Default::default() };
+        openrgb::handle(&cx, &mut wire).unwrap();
+        assert!(wire.output.windows(7).any(|x| x == b"Static\0"));
+        assert!(wire.output.windows(6).any(|x| x == b"Saved\0"));
+        assert!(wire.output.windows(15).any(|x| x == b"\x03\0\x02\0\0\0\x07\0Direct\0"));
+        let requests = service.take_asked();
+        let [Request::StreamZone { pixels, .. }] = requests.as_slice() else { panic!("unexpected request {requests:?}") };
+        assert!(!pixels.is_empty() && pixels.iter().all(|c| *c == Rgb::new(60, 5, 100)));
+    }
+
+    #[test]
+    fn openrgb_v5_drops_old_frames_until_the_replacement_is_rediscovered() {
+        let (cx, service) = fixture();
+        let mut replacement = cx.snapshot().current().unwrap().clone();
+        for d in &mut replacement.devices {
+            d.id = format!("replacement-{}", d.id);
+        }
+        let mut input = Vec::new();
+        let mut packet = |op: u32, data: &[u8]| {
+            input.extend(b"ORGB");
+            input.extend(0u32.to_le_bytes());
+            input.extend(op.to_le_bytes());
+            input.extend((data.len() as u32).to_le_bytes());
+            input.extend(data);
+        };
+        packet(40, &5u32.to_le_bytes());
+        packet(1052, &[0, 0, 0, 0, 1, 2, 3, 0]);
+        packet(0, &[]);
+        packet(1052, &[0, 0, 0, 0, 4, 5, 6, 0]);
+        packet(1, &5u32.to_le_bytes());
+        packet(1052, &[0, 0, 0, 0, 7, 8, 9, 0]);
+        let mut wire =
+            Wire { input: Cursor::new(input), replace_after_reply: Some((cx.data.clone(), replacement.into())), ..Default::default() };
+        openrgb::handle(&cx, &mut wire).unwrap();
+        assert_eq!(&wire.output[20..36], b"ORGB\0\0\0\0\x64\0\0\0\0\0\0\0");
+        let requests = service.take_asked();
+        let [Request::StreamZone { device_id, pixels, .. }] = requests.as_slice() else { panic!("wrong frames") };
+        assert!(device_id.starts_with("replacement-"));
+        assert_eq!(pixels[0], Rgb::new(7, 8, 9));
     }
 
     #[test]

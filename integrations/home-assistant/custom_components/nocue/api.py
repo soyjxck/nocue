@@ -24,12 +24,21 @@ def _command(state: Snapshot, key: str, value: Any) -> tuple[str, bytes]:
         raise NoCueError("Wait for noCUE to load its settings.")
     if key == "scene":
         valid = value is None or (isinstance(value, str) and value in state.scenes)
-    elif key in ("profile", "effect"):
-        valid = isinstance(value, str) and value in state.choices[key]
-    elif key == "lights":
-        valid = isinstance(value, bool)
-    elif key == "brightness":
-        valid = type(value) in (int, float) and 0 <= value <= 100 and int(value) == value
+    elif key in state.zone_names:
+        if not isinstance(value, str) or value not in state.choices.get(key, {}):
+            raise NoCueError("Invalid zone effect.")
+        request = {"id": key.removeprefix("zone:"), "action": "inherit"}
+        if value != "inherit":
+            request.update(action="set", effect=value)
+        return "zone", _encode(request)
+    elif key in ("profile", "effect", "lcdFace", "lcdRotation"):
+        valid = isinstance(value, str) and value in state.choices.get(key, {})
+        if valid and key == "lcdRotation":
+            value = int(value)
+    elif key in ("lights", "lcd", "lcdClock24", "reverse"):
+        valid = key in state.settings and isinstance(value, bool)
+    elif key in ("brightness", "lcdBrightness", "speed"):
+        valid = key in state.settings and type(value) in (int, float) and 0 <= value <= 100 and int(value) == value
         if valid:
             value = int(value)
     else:
@@ -37,10 +46,14 @@ def _command(state: Snapshot, key: str, value: Any) -> tuple[str, bytes]:
     if not valid:
         raise NoCueError("Invalid noCUE setting. Refresh the available choices.")
     field = "id" if key == "scene" else key
-    body = json.dumps({field: value}, ensure_ascii=False, separators=(",", ":")).encode()
+    return ("scene" if key == "scene" else "control"), _encode({field: value})
+
+
+def _encode(request: dict) -> bytes:
+    body = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 512:
         raise NoCueError("The setting exceeds the dashboard's 512-byte limit.")
-    return ("scene" if key == "scene" else "control"), body
+    return body
 
 
 class NoCueClient:

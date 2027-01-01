@@ -44,6 +44,74 @@ function table(id, rows) {
     return el;
   }));
 }
+function describeRule(rule) {
+  if (rule.kind === "rpm") return (rule.targetRpm ?? "—") + " RPM";
+  if (rule.kind === "fixed") return rule.percent + "%";
+  const sensor = data?.sensors.find(s => s.key === rule.sensor)?.name || rule.sensor;
+  const points = rule.points.map(p => p.temperature + "°C → " + p.percent + "%");
+  return sensor + " · " + points.join(" / ");
+}
+async function loadProfiles() {
+  const catalog = byId("catalog");
+  if (!catalog.open) return;
+  byId("rules").textContent = "Loading profiles…";
+  try {
+    const response = await fetch("/api/profiles", {signal:AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error();
+    const rows = await response.json();
+    if (!data || !catalog.open) return;
+    table("rules",rows.map(p => [
+      p.name + (p.builtIn ? " · Built in" : " · Custom") + " · Group rules " + p.groupRules + " · Overrides " + p.overrides,
+      "Pump · " + describeRule(p.pump), "Fans · " + describeRule(p.fans)
+    ]));
+  } catch { byId("rules").textContent = "Couldn’t load profiles. Close and reopen to try again."; }
+}
+function drawZone() {
+  const zone = data?.zones?.find(z => z.id === byId("zone").value);
+  if (!zone) return;
+  const effects = data.controls.effects;
+  const inherited = effects.find(e => e.id === zone.inherited)?.name || zone.inherited;
+  const list = byId("zoneEffect");
+  list.replaceChildren(new Option("Inherit · " + inherited,""),...effects.map(e => new Option(e.name,e.id)));
+  list.value = zone.effect || "";
+}
+function drawSettings() {
+  const {controls, lcd, settings, zones} = data;
+  const effective = controls.profiles.find(p => p.id === data.profile)?.name || data.profile || "—";
+  byId("effective").textContent = "Active profile · " + effective +
+    " · Scenes and zone effects can override your defaults. The app’s unit is separate from this browser.";
+  for (const key of ["profile","effect"]) {
+    byId(key).replaceChildren(...controls[key+"s"].map(item=>new Option(item.name,item.id)));
+  }
+  for (const key of ["profile","lights","effect","brightness"]) byId(key).value=String(controls[key]);
+  byId("level").value=controls.brightness+"%";
+  for (const key of ["fahrenheit","speed","reverse"]) byId(key).value = String(settings[key]);
+  byId("color").value = settings.colors[0] || "#ffffff";
+  byId("speedLevel").value = settings.speed+"%";
+  byId("speedField").hidden = !settings.hasSpeed;
+  byId("reverseField").hidden = !settings.hasDirection;
+  byId("display").hidden = false;
+  byId("overrides").textContent = "Screens with individual settings keep them · " + lcd.overrides;
+  const faces = new Map([["gauge","Gauge"],["dual","Dual reading"],["clock","Clock"]]);
+  const face = byId("lcdFace");
+  face.replaceChildren(...Array.from(faces,([key,label]) => new Option(label,key)));
+  if (!faces.has(lcd.face)) {
+    const other = new Option("From app · " + lcd.face, lcd.face);
+    other.disabled = true;
+    face.append(other);
+  }
+  face.value = lcd.face;
+  byId("lcd").value = String(lcd.enabled);
+  byId("lcdClock24").value = String(lcd.clock24);
+  byId("lcdRotation").value = String(lcd.rotation);
+  byId("lcdBrightness").value = String(lcd.brightness);
+  byId("lcdLevel").value = lcd.brightness + "%";
+  byId("zonePanel").hidden = !zones.length;
+  const picker = byId("zone"), current = picker.value;
+  picker.replaceChildren(...zones.map(z => new Option(z.name + " · " + z.leds + " LEDs", z.id)));
+  if (zones.some(z => z.id === current)) picker.value = current;
+  drawZone();
+}
 // The EDGE is a Windows monitor. Only the readings grid follows its appearance settings.
 // Keep warnings, controls and the layout picker legible at every brightness.
 function applyEdge(edge) {
@@ -82,9 +150,11 @@ function draw(sample = false) {
   for (const [i,c] of (data?.channels || []).filter(c=>c.kind==="fan").entries()) {
     sensors.push({key:"fan"+i,name:c.name,kind:"speed",value:c.rpm});
   }
+  if (custom && data) sensors.push(...(globalThis.edgeWidgets?.sources(data) || []));
   const lookup = new Map(sensors.map(s=>[s.key,s]));
   const options = JSON.stringify(sensors.map(s=>[s.key,s.name]));
-  const selected = (profiles[layout] || profiles.system).map((key,i)=>custom ? load("tile"+i,key) : key);
+  const preset = Object.hasOwn(profiles, layout) ? profiles[layout] : profiles.system;
+  const selected = preset.map((key,i)=>custom ? load("tile"+i,key) : key);
   const spare = sensors.filter(s=>!selected.includes(s.key) && Number.isFinite(s.value));
   tiles.forEach(({el,pick,key,points},i)=>{
     const id = selected[i];
@@ -113,6 +183,7 @@ function draw(sample = false) {
       (300-(points.length-j-1)*300/59)+","+(60-(n-lo)*55/span)).join(" "));
   });
   lastOptions=options;
+  globalThis.edgeWidgets?.apply({tiles, layout, fahrenheit, data, draw});
   const nextScenes=JSON.stringify(data?.scenes);
   if (!changing && lastScenes!==nextScenes) {
     lastScenes=nextScenes;
@@ -123,14 +194,15 @@ function draw(sample = false) {
   if (!byId("more").hidden) {
     const controls=data?.controls;
     byId("controls").hidden=!controls;
-    const signature=JSON.stringify(controls);
+    const signature=JSON.stringify([controls,data?.profile,data?.lcd,data?.settings,data?.zones]);
+    if (!controls) {
+      byId("display").hidden = byId("zonePanel").hidden = true;
+      byId("catalog").open = false;
+      previousControls = "";
+    }
     if (controls && !changing && previousControls!==signature) {
       previousControls=signature;
-      for (const key of ["profile","effect"]) {
-        byId(key).replaceChildren(...controls[key+"s"].map(item=>new Option(item.name,item.id)));
-      }
-      for (const key of ["profile","lights","effect","brightness"]) byId(key).value=String(controls[key]);
-      byId("level").value=controls.brightness+"%";
+      drawSettings();
     }
     table("channels",(data?.channels || []).map(c=>[c.name,(c.rpm??"—")+" RPM · "+(c.duty??"—")+"%"]));
     table("devices",(data?.devices || []).map(d=>[d.name,d.connected ? d.firmware || "Connected" : "Offline"]));
@@ -160,10 +232,10 @@ byId("expand").onclick=async()=>{
 };
 document.onfullscreenchange=()=>{byId("expand").textContent=document.fullscreenElement?"Exit full screen":"Full screen";};
 async function change(endpoint,body) {
-  if (changing) return;
+  if (changing || !data?.controls) return;
   changing=true;
   scene.disabled=true;
-  const elements=byId("controls").querySelectorAll("select, input");
+  const elements=byId("more").querySelectorAll("select, input, button");
   elements.forEach(el=>el.disabled=true);
   try {
     const response=await fetch("/api/"+endpoint,{method:"POST",signal:AbortSignal.timeout(4000),
@@ -178,9 +250,23 @@ async function change(endpoint,body) {
   previousControls="";
 }
 scene.onchange=()=>change("scene",{id:scene.value || null});
+byId("catalog").ontoggle=loadProfiles;
 byId("profile").onchange=e=>change("control",{profile:e.target.value});
 byId("effect").onchange=e=>change("control",{effect:e.target.value});
-byId("lights").onchange=e=>change("control",{lights:e.target.value==="true"});
-byId("brightness").oninput=e=>{byId("level").value=e.target.value+"%";};
-byId("brightness").onchange=e=>change("control",{brightness:Number(e.target.value)});
+for (const key of ["lights","lcd","lcdClock24","reverse","fahrenheit"]) {
+  byId(key).onchange=e=>change("control",{[key]:e.target.value==="true"});
+}
+for (const [key,output] of [["brightness","level"],["speed","speedLevel"],["lcdBrightness","lcdLevel"]]) {
+  byId(key).oninput=e=>{byId(output).value=e.target.value+"%";};
+  byId(key).onchange=e=>change("control",{[key]:Number(e.target.value)});
+}
+byId("lcdRotation").onchange=e=>change("control",{lcdRotation:Number(e.target.value)});
+byId("lcdFace").onchange=e=>change("control",{lcdFace:e.target.value});
+byId("color").onchange=e=>change("control",{color:e.target.value});
+byId("zone").onchange=drawZone;
+byId("identify").onclick=()=>change("zone",{action:"identify",id:byId("zone").value});
+byId("zoneEffect").onchange=e=>{
+  const effect=e.target.value, id=byId("zone").value;
+  return change("zone",effect ? {action:"set",id,effect} : {action:"inherit",id});
+};
 refresh();

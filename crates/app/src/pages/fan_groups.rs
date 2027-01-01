@@ -140,6 +140,15 @@ impl FanGroups {
         let choices = groups.iter().map(|g| choice(g.id.as_str(), g.name.as_str(), names::count(g.fans.len(), "fan")));
         data.set_groups(self.groups.choices(choices, &self.selected));
         data.set_can_add(groups.len() < MAX_GROUPS);
+        let hint = session
+            .state()
+            .ok_or("Waiting for current fan and temperature readings.")
+            .and_then(|state| super::cooling::split::available(session, state));
+        data.set_can_build_profile(hint.is_ok());
+        data.set_profile_hint(match hint {
+            Ok(()) => "Radiator fans follow coolant. Case fans follow the hotter of CPU and GPU. Select the new profile in Cooling to start using it.",
+            Err(reason) => reason,
+        }.into());
         data.set_can_undo(session.can_undo_groups());
         window.global::<DevicesData>().set_can_flash(session.can_change() && cx.shell.flashing.is_none());
         let Some(group) = current else { return };

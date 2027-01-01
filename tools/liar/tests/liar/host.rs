@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     models::{Kind, Model},
-    transport::{Bus, Random, Stage},
+    transport::{Bus, Random, Stage, asetek::Usb},
     watch::{Lane, OPENS, Slot, id, safe},
 };
 use nocue_core::{
@@ -19,6 +19,7 @@ use nocue_core::{
     hid::HidSystem,
     key::KeyDevice,
     option::{OptionKind, OptionValue, Options},
+    sensor::SensorKind,
 };
 
 const IO: u64 = 180;
@@ -68,6 +69,9 @@ impl Role {
             Self::Meter(d) => {
                 if let Some(read) = l.call("meter read", IO, |t| d.read(t)) {
                     measurements(&read);
+                    if l.model.consumer_report().is_some() {
+                        check_media_values(&read);
+                    }
                 }
             }
             Self::Keys(d) => {
@@ -122,6 +126,64 @@ fn measurements(read: &[Measured]) {
     for item in read {
         id(&item.id);
         assert!(item.value.is_finite());
+    }
+}
+
+const MEDIA: [&str; 8] = [
+    "volume.up",
+    "volume.down",
+    "playback.mute",
+    "playback.toggle",
+    "playback.next",
+    "playback.previous",
+    "playback.pause",
+    "playback.stop",
+];
+
+fn check_media_values(read: &[Measured]) {
+    let mut seen = BTreeSet::new();
+    for item in read {
+        assert!(MEDIA.contains(&item.id.as_str()) && seen.insert(&item.id));
+        assert_eq!(item.kind, SensorKind::Switch);
+        assert!(matches!(item.value, 0.0 | 1.0));
+    }
+}
+
+fn check_media(l: &Lane<'_>, bus: &Bus, devices: &[Role], report: u8) {
+    let [Role::Meter(meter)] = devices else { panic!("expected one passive meter for {:04x}", l.model.pid) };
+    assert!(meter.options().is_empty() && meter.identity().id.starts_with("headset:"));
+    assert_eq!(meter.identity().firmware.as_deref(), Some("USB 1.23"));
+    let input = bus.media.as_ref().unwrap();
+    if l.stage == Stage::Clean {
+        let read = || {
+            let values = l.call("media activity", IO, |t| meter.read(t)).unwrap();
+            check_media_values(&values);
+            values
+        };
+        assert!(read().is_empty());
+        for noise in [vec![report, 0xff], vec![report ^ 1, 0xff, 0], vec![report, 0xff, 0xff], vec![report, 0xff, 1], vec![report, 0, 0]] {
+            input.inject(noise);
+        }
+        assert!(read().is_empty(), "malformed, unknown or idle report generated activity");
+        // Each press and its release arrive in one polling interval. An unseen
+        // control should remain absent until it has produced its own event.
+        for (index, id) in MEDIA.iter().enumerate() {
+            let bit = if l.model.pid == 0x2a13 { index } else { 7 - index };
+            input.inject(vec![report, 1 << bit, 0]);
+            input.inject(vec![report, 0, 0]);
+            let values = read();
+            assert_eq!(values.len(), index + 1);
+            let active: Vec<_> = values.iter().filter(|v| v.value == 1.0).map(|v| v.id.as_str()).collect();
+            assert_eq!(active, [*id]);
+        }
+        let idle = read();
+        assert_eq!(idle.len(), MEDIA.len());
+        assert!(idle.iter().all(|v| v.value == 0.0));
+    }
+    let mut rng = Random(l.seed);
+    for _ in 0..12 {
+        input.inject(vec![report, rng.next() as u8, 0]);
+        input.inject(vec![report, 0, 0]);
     }
 }
 
@@ -295,6 +357,10 @@ fn configure(l: &Lane<'_>) -> Options {
         opts.insert("port1.kind".into(), OptionValue::Choice("fan".into()));
         opts.insert("port2.kind".into(), OptionValue::Choice("pump".into()));
     }
+    if l.model.kind == Kind::Scuf {
+        // A backed-up or expired token must never authorize a newly connected controller.
+        opts.insert("scuf.control".into(), OptionValue::Choice("allow.1234567890abcdef".into()));
+    }
     if l.stage != Stage::Clean {
         let mut rng = Random(l.seed);
         for name in ["stage", "dpi", "sleep", "polling", "lighting", "brightness", "port1", "fan1.kind", "response", "snap", "unknown"] {
@@ -314,6 +380,41 @@ fn configure(l: &Lane<'_>) -> Options {
 trait CoolerFamily: Family<dyn CoolingDevice> + CoolerRescue {}
 impl<T: Family<dyn CoolingDevice> + CoolerRescue> CoolerFamily for T {}
 
+fn asetek(l: &Lane<'_>, bus: &Bus, opts: &Options) -> Box<dyn CoolerFamily> {
+    let usb = Arc::new(Usb::new(bus));
+    let family = nocue_hydro::AsetekCoolers::new(usb.clone());
+    let found = l.call("USB discovery", IO, |_| family.find()).unwrap();
+    assert_eq!(found.len(), 1);
+    let cooler = &found[0];
+    assert!(!cooler.is_tested);
+    assert!(cooler.id.starts_with("asetek-cooling:"));
+    let old = cooler.id.replacen("asetek-cooling:", "asetek:", 1);
+    family.permit(Some(&[(old, true)].into()));
+    let denied = l.timed("old meter permit", IO, |t| family.open(&cooler.id, opts, t));
+    assert!(matches!(denied, Err(e) if e.fault == Fault::NotAllowed));
+    usb.permit();
+    Box::new(family)
+}
+
+fn check_asetek(l: &Lane<'_>, d: &dyn CoolingDevice) {
+    let own = d.self_driving().unwrap();
+    let fans = match l.model.pid {
+        0x0c12 => 3,
+        0x0c13 | 0x0c15 => 2,
+        _ => 1,
+    };
+    let mut profile = BTreeMap::from([(0, OwnRule::Fixed(75))]);
+    for fan in 1..=fans {
+        profile.insert(fan, OwnRule::Curve(vec![CurvePoint::new(25.0, 40), CurvePoint::new(55.0, 100)]));
+    }
+    assert!(l.call("coolant profile", IO, |t| own.set_rules(&profile, t)).is_some());
+    let read = l.call("bulk readings", IO, |t| d.read(t)).unwrap();
+    assert_eq!(read.coolant, Some(34.5));
+    assert!(read.broken.is_none());
+    assert_eq!(read.channels.len(), usize::from(fans) + 1);
+    assert!(read.channels.iter().all(|ch| ch.rpm == Some(if ch.index == 0 { 2200 } else { 1200 })));
+}
+
 pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
     let lane = |i| Lane { model, seed, stage, slot: &slots[i], other: &slots[1 - i] };
     let l = lane(0);
@@ -325,15 +426,32 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
         Kind::Core => Some(Box::new(nocue_cooler::commander_cores(hid.clone()))),
         Kind::Link => Some(Box::new(nocue_link::link_hubs(hid.clone()))),
         Kind::Hydro => Some(Box::new(nocue_hydro::hydros(hid.clone()))),
+        Kind::Asetek => Some(asetek(&l, &bus, &opts)),
         Kind::Pro => Some(Box::new(nocue_nodes::commander_pros(hid.clone()))),
         _ => None,
     };
     let mut scan = |family: &dyn Family<dyn LightingDevice>| discover(&l, family, &opts, Role::Lights, &mut devices, None);
     // Keep the family alive while its roles share a physical connection.
-    let (lcd, heads, legacy, peripheral);
+    let (lcd, heads, legacy, peripheral, scuf);
     match model.kind {
         Kind::Node => scan(&nocue_nodes::LightingNodes::new(hid)),
         Kind::Psu => discover(&l, &nocue_psu::PsuFamily::new(hid), &opts, Role::Meter, &mut devices, None),
+        Kind::Scuf => {
+            scuf = Arc::new(nocue_peripheral::ScufFamily::new(hid));
+            discover(&l, scuf.as_ref(), &opts, Role::Meter, &mut devices, None);
+            discover(&l, scuf.keys().as_ref(), &opts, Role::Keys, &mut devices, None);
+            assert!(devices.iter().all(|d| matches!(d, Role::Meter(_))), "SCUF buttons without explicit consent");
+            if let [Role::Meter(meter)] = devices.as_slice() {
+                let options = meter.options();
+                assert_eq!(options.len(), 1);
+                assert_eq!(options[0].value, OptionValue::Choice("monitor".into()));
+                if stage == Stage::Clean {
+                    let read = l.call("SCUF battery", IO, |t| meter.read(t)).unwrap();
+                    assert_eq!(read.len(), 2);
+                    assert_eq!((read[0].value, read[1].value), (78.2, 1.0));
+                }
+            }
+        }
         Kind::Lcd => {
             lcd = nocue_lcd::LcdFamily::new(hid);
             discover(&l, &lcd, &opts, Role::Screen, &mut devices, None);
@@ -348,6 +466,10 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
             }
             discover(&l, &heads, &opts, Role::Meter, &mut devices, None);
             discover(&l, &heads, &opts, Role::Lights, &mut devices, None);
+            if let Some(report) = model.consumer_report() {
+                discover(&l, &heads, &opts, Role::Keys, &mut devices, None);
+                check_media(&l, &bus, &devices, report);
+            }
         }
         Kind::Legacy => {
             legacy = nocue_legacy::LegacyFamily::new(hid);
@@ -371,6 +493,9 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
             let family = manager.as_deref().unwrap();
             discover(&l, family, &opts, Role::Cooler, &mut devices, Some(family));
             if let Some(Role::Cooler(d)) = devices.first() {
+                if stage == Stage::Clean && model.kind == Kind::Asetek {
+                    check_asetek(&l, &**d);
+                }
                 let mut mask = match model.pid {
                     0x0c32 | 0x0c1c => 1,
                     0x0c3f => (1 << 2) | (1 << 4),
@@ -399,8 +524,12 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
         if model.dongle() {
             assert!(devices.iter().any(|r| !r.device().identity().id.starts_with("receiver:")), "receiver missing peripheral {model:?}");
         }
-        if matches!(model.pid, 0x2b2e | 0x1b4b | 0x1b51) || model.sabre_v2() || model.legacy_battery_report() {
+        if matches!(model.pid, 0x2b2e | 0x1b41) || model.sabre_v2() || model.legacy_battery_report() {
             assert!(devices.iter().all(|r| matches!(r, Role::Meter(_))));
+        }
+        if model.dark_core_se() {
+            assert!(matches!(devices.as_slice(), [Role::Meter(_), Role::Keys(_)]));
+            assert_eq!(devices[0].device().identity(), devices[1].device().identity());
         }
     }
     if stage == Stage::Running {
@@ -454,5 +583,9 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
     });
     for role in devices.iter().rev() {
         l.timed("close", IO, |_| role.device().close());
+    }
+    if let Some(input) = &bus.media {
+        assert_eq!(input.open_count(), 0, "media listener leaked an open handle");
+        assert!(input.reports().is_empty());
     }
 }

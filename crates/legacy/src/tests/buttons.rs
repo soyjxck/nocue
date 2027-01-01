@@ -3,7 +3,10 @@ use super::*;
 use nocue_core::key::{KeyChange, KeyEvent, Press};
 use std::{collections::BTreeSet, time::Instant};
 
+mod settings;
+
 const MK2: &[u16] = &[0x1b49, 0x1b55, 0x1b6b, 0x1b48];
+const OPTIONAL: &[u16] = &[0x1b17, 0x1b39, 0x1b36, 0x1b33, 0x1b13, 0x1b11, 0x1b20];
 const CONTROLS: &[u16] = &[
     0x1b3d, 0x1b4f, 0x1b38, 0x1b49, 0x1b55, 0x1b6b, 0x1b2d, 0x1b48, 0x1b34, 0x1b74, 0x1b75, 0x1b5d, 0x1b2e, 0x1b5a, 0x1b5c, 0x1b1e, 0x1b3e,
     0x1b8b,
@@ -41,6 +44,11 @@ impl Firmware for Board {
         let b = &bytes[1..];
         let keyboard = model(self.sim.pid).class() == 0xc0;
         let used = match b {
+            [0x0e, 1, ..] if OPTIONAL.contains(&self.sim.pid) => {
+                let mut answer = self.sim.info();
+                answer[9] = 0x30;
+                return vec![answer];
+            }
             [7, 4, 2, ..] => {
                 assert!(self.own);
                 self.own = false;
@@ -59,20 +67,23 @@ impl Firmware for Board {
                     if !keyboard && pair[0] <= 3 {
                         assert_eq!(pair[1], 0xc0);
                     }
-                    if keyboard && !matches!(pair[0],70|71|96..=101|120..=125|130..=131) {
+                    if keyboard
+                        && !matches!(pair[0],70|71|96..=101|120..=125|130..=131)
+                        && !(self.sim.pid == 0x1b11 && matches!(pair[0], 126..=129 | 132..=143))
+                    {
                         assert_eq!(pair[1], 0xc0);
                     }
                     self.assignments.insert(pair[0], pair[1]);
                 }
                 end
             }
-            [7, 0x48, 0 | 0xa0 | 0xa1, ..] if keyboard && !self.own => 3,
+            [7, 0x48, 0 | 0xa0..=0xaf, ..] if keyboard && !self.own => 3,
             [7, 0x13, 2, 0, n @ 0..=5, ..] if !keyboard && !self.own => {
                 self.stage = *n;
                 5
             }
             [7, 5, ..] => {
-                assert!(!self.own && !self.assignments.is_empty());
+                assert!(!self.own && !self.assignments.is_empty() || self.own && OPTIONAL.contains(&self.sim.pid));
                 return self.sim.report(bytes, now);
             }
             _ => return self.sim.report(bytes, now),
@@ -143,8 +154,11 @@ fn products_and_discovery_require_the_right_companion() {
     let family = LegacyFamily::new(Arc::new(World::new()));
     let lights = Family::<dyn LightingDevice>::products(&family);
     let buttons = Family::<dyn KeyDevice>::products(&family);
-    assert_eq!(buttons, CONTROLS);
-    assert_eq!(lights.len(), CONTROLS.len() + 21);
+    assert_eq!(
+        buttons.iter().copied().collect::<BTreeSet<_>>(),
+        CONTROLS.iter().chain(OPTIONAL).chain(&[0x1b4b, 0x1b51]).copied().collect()
+    );
+    assert_eq!(lights.len(), CONTROLS.len() + 25);
     for m in MODELS {
         let rig = Rig::new(m.pid);
         assert_eq!(Family::<dyn LightingDevice>::find(&rig.family).unwrap().len(), usize::from(lights.contains(&m.pid)));
@@ -175,6 +189,147 @@ fn products_and_discovery_require_the_right_companion() {
         assert!(Family::<dyn KeyDevice>::find(&family).unwrap().is_empty());
         assert!(Family::<dyn LightingDevice>::find(&family).unwrap().is_empty());
         assert_eq!(device.open_count() + companion.open_count(), 0);
+    }
+}
+
+#[test]
+fn unnumbered_first_generation_input_never_becomes_a_key_job() {
+    for &pid in OPTIONAL {
+        let rig = Rig::new(pid);
+        rig.device.fault(Damage::Wrong { at: 9, byte: 0x15 });
+        let lights = rig.light();
+        assert!(Family::<dyn KeyDevice>::open(&rig.family, "legacy:mock", &Options::new(), &limit()).unwrap().is_none());
+        assert_eq!(rig.buttons.open_count(), 0);
+        assert!(!lights.options().iter().any(|o| o.id == "lock"));
+        paint(&*lights);
+        assert!(lock(&rig.device.firmware).own);
+        assert!(!rig.device.reports().iter().any(|p| p[1..4] == [7, 4, 2]));
+    }
+}
+
+#[test]
+fn optional_keyboard_maps_keep_the_lighting_only_path_and_their_actual_extra_keys() {
+    for &pid in OPTIONAL {
+        for iso in [false, true] {
+            let rig = Rig::new(pid);
+            lock(&rig.device.firmware).sim.iso = iso;
+            let lights = rig.light();
+            paint(&*lights);
+            assert!(!rig.device.reports().iter().any(|p| p[1..4] == [7, 4, 2]));
+            let keys = Family::<dyn KeyDevice>::open(&rig.family, "legacy:mock", &Options::new(), &limit()).unwrap();
+            if pid == 0x1b33 && iso {
+                assert!(keys.is_none());
+                assert!(!lights.options().iter().any(|o| o.id == "lock"));
+                continue;
+            }
+            let keys = keys.unwrap();
+            let (count, extra, id, bit) = match pid {
+                0x1b17 | 0x1b39 => (92, 5, "volume.up", 130),
+                0x1b36 | 0x1b33 => (113, 9, "mute", 97),
+                0x1b13 => (112, 9, "next", 101),
+                0x1b11 => (135, 31, "g18", 143),
+                0x1b20 => (105, 2, "brightness", 71),
+                _ => unreachable!(),
+            };
+            assert_eq!(keys.keys().len(), extra);
+            assert!(keys.keys().iter().all(|k| k.is_dial || k.place.is_some()));
+            assert!(keys.take_keys(&BTreeSet::from(["a".into()]), &limit()).is_err());
+            keys.take_keys(&BTreeSet::from([id.into()]), &limit()).unwrap();
+            listen(&*keys);
+            paint(&*lights);
+            let table = lock(&rig.device.firmware).assignments.clone();
+            assert_eq!(table.len(), count + usize::from(iso), "{pid:x}");
+            assert_eq!(table.contains_key(&49), iso);
+            assert_eq!(table.contains_key(&80), !iso);
+            assert_eq!(table.contains_key(&81), iso);
+            assert_eq!(table.contains_key(&146), matches!(pid, 0x1b17 | 0x1b39));
+            assert_eq!(table.contains_key(&102), !matches!(pid, 0x1b17 | 0x1b39));
+            assert!(table.iter().all(|(&address, &mode)| mode != 0x40 || address == bit));
+            if pid != 0x1b20 {
+                assert_eq!(table[&bit], 0x40);
+            }
+            rig.press(&[1, 4, 32, usize::from(bit)]);
+            rig.press(&[]);
+            event(&*keys, id, KeyChange::Down);
+            event(&*keys, id, KeyChange::Up);
+            keys.take_keys(&BTreeSet::new(), &limit()).unwrap();
+            assert!(rig.own());
+            paint(&*lights);
+            assert!(lock(&rig.device.firmware).own);
+            lights.set_option("lock", &OptionValue::Switch(true), &limit()).unwrap();
+            assert!(rig.device.reports().contains(&padded(&[7, 0x48, 0xa1])));
+            rig.press(&[96]);
+            rig.press(&[]);
+            soon(|| val(&*lights, "lock") == OptionValue::Switch(false));
+            lights.close();
+            assert!(rig.own());
+        }
+    }
+}
+
+#[test]
+fn lux_brightness_and_conversion_never_need_a_keyboard_takeover() {
+    let rig = Rig::new(0x1b36);
+    let lights = rig.light();
+    let keys = rig.keys();
+    assert_eq!(lights.options().iter().filter(|o| o.id == "brightness").count(), 1);
+    lights.set_option("brightness", &OptionValue::Number(50), &limit()).unwrap();
+    assert_eq!(rig.device.reports(), [padded(&[0xe, 1])]);
+    lights.show(&vec![Rgb::new(0, 192, 32); lights.led_count()], &limit()).unwrap();
+    assert_eq!(rig.device.reports()[2][5], 0);
+    lights.set_option("mono", &OptionValue::Choice("max".into()), &limit()).unwrap();
+    assert_eq!(rig.device.reports()[6][5], 96);
+    assert!(lock(&rig.device.firmware).own);
+    assert!(rig.buttons.reports().is_empty());
+    lights.release(&limit()).unwrap();
+    assert!(rig.own());
+    keys.close();
+}
+
+#[test]
+fn k95_has_eighteen_g_keys_and_four_mode_keys_without_exposing_typing() {
+    let rig = Rig::new(0x1b11);
+    let keys = rig.keys();
+    let mut pairs = vec![(132, "mr".to_owned()), (133, "m1".to_owned()), (134, "m2".to_owned()), (135, "m3".to_owned())];
+    pairs.extend((120..=129).chain(136..=143).enumerate().map(|(i, bit)| (bit, format!("g{}", i + 1))));
+    let taken = pairs.iter().map(|(_, id)| id.clone()).collect();
+    keys.take_keys(&taken, &limit()).unwrap();
+    listen(&*keys);
+    for (bit, id) in pairs {
+        assert_eq!(lock(&rig.device.firmware).assignments[&bit], 0x40);
+        rig.press(&[0, 4, 55, usize::from(bit)]);
+        rig.press(&[]);
+        event(&*keys, &id, KeyChange::Down);
+        event(&*keys, &id, KeyChange::Up);
+    }
+    rig.press(&[130, 131]);
+    rig.press(&[]);
+    listen(&*keys);
+    keys.close();
+    assert!(rig.own());
+}
+
+#[test]
+fn shortcut_flags_apply_only_with_windows_lock_and_return_to_lights_alone() {
+    for pid in [0x1b3d, 0x1b17, 0x1b11, 0x1b33, 0x1b49] {
+        let rig = Rig::new(pid);
+        let lights = rig.light();
+        paint(&*lights);
+        let before = rig.device.reports().len();
+        for id in ["lock.alt_tab", "lock.alt_f4", "lock.shift_tab"] {
+            lights.set_option(id, &OptionValue::Switch(true), &limit()).unwrap();
+        }
+        assert_eq!(rig.device.reports().len(), before);
+        lights.set_option("lock", &OptionValue::Switch(true), &limit()).unwrap();
+        assert!(rig.device.reports().contains(&padded(&[7, 0x48, 0xaf])));
+        for (id, mask) in [("lock.alt_f4", 0xab), ("lock.shift_tab", 0xa3), ("lock.alt_tab", 0xa1)] {
+            lights.set_option(id, &OptionValue::Switch(false), &limit()).unwrap();
+            assert!(rig.device.reports().contains(&padded(&[7, 0x48, mask])));
+        }
+        lights.set_option("lock", &OptionValue::Switch(false), &limit()).unwrap();
+        assert_eq!(lock(&rig.device.firmware).own, OPTIONAL.contains(&pid));
+        lights.close();
+        assert!(rig.own());
     }
 }
 

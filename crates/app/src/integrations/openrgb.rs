@@ -1,41 +1,115 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenRGB SDK framing and Direct mode layout from OpenLinkHub,
 // src/openrgb/openrgb.go and src/common/common.go (GPL-3.0-or-later).
-// A connection keeps its own controller numbering. Never silently move an
-// existing stream to a different device when a USB port disappears.
+// OpenRGB Documentation/OpenRGBSDK.md (GPL-2.0-or-later), indexed device list notifications.
+// Never silently move a stream to a different device when a USB port disappears.
+mod modes;
+
 use super::Connection;
+use modes::{Mode, Modes};
 use nocue_core::{color::Rgb, ipc::Request, state::SystemState};
+use nocue_engine::public::controls::live_zones;
 use std::{
+    collections::BTreeSet,
     io::{self, Read, Write},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
+const VERSION: u32 = 5;
+pub(super) const MAX_CLIENTS: usize = 4;
+
+type ZoneKey = (String, String);
+
+/// Sessions enumerate independently. A controller index is only meaningful to its
+/// client, so arbitrate by actual device and zone. Never hold this lock during IPC.
+#[derive(Default)]
+pub(super) struct Streams(Arc<Mutex<BTreeSet<ZoneKey>>>);
+
+struct Claim {
+    streams: Arc<Mutex<BTreeSet<ZoneKey>>>,
+    key: ZoneKey,
+}
+
+impl Streams {
+    fn acquire(&self, device: &str, zone: &str) -> Option<Claim> {
+        let key = (device.to_owned(), zone.to_owned());
+        self.0.lock().ok()?.insert(key.clone()).then(|| Claim { streams: self.0.clone(), key })
+    }
+}
+
+// Also releases on a malformed packet, a hotplug list reset or a disconnected client.
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Ok(mut streams) = self.streams.lock() {
+            streams.remove(&self.key);
+        }
+    }
+}
+
 struct Zone {
+    claim: Option<Claim>,
     id: String,
     zone: String,
     label: String,
     pixels: Vec<Rgb>,
+    modes: Modes,
+    described: bool,
     last: Option<Instant>,
     dirty: bool,
 }
 
-fn zones(state: &SystemState) -> Vec<Zone> {
-    state
-        .devices
-        .iter()
-        .filter(|d| d.connected && !d.needs_consent && d.id.len() <= 256)
-        .flat_map(|d| {
-            d.zones.iter().filter(|z| (1..=4096).contains(&z.count) && z.id.len() <= 256).map(|z| Zone {
-                id: d.id.clone(),
-                zone: z.id.clone(),
-                label: format!("{} / {}", d.name, z.name),
-                pixels: vec![Rgb::BLACK; z.count],
-                last: None,
-                dirty: false,
-            })
+fn zones(state: &SystemState, described: bool) -> Vec<Zone> {
+    live_zones(state)
+        .map(|(_, d, z)| Zone {
+            claim: None,
+            id: d.id.clone(),
+            zone: z.id.clone(),
+            label: format!("{} / {}", d.name, z.name),
+            pixels: vec![Rgb::BLACK; z.count],
+            modes: Modes::default(),
+            described,
+            last: None,
+            dirty: false,
         })
-        .take(256)
         .collect()
+}
+
+struct Controllers {
+    list: Vec<Zone>,
+    checked: Option<Instant>,
+    waiting_for_count: bool,
+}
+
+impl Controllers {
+    fn check(&mut self, cx: &Connection, stream: &mut impl Write) -> io::Result<()> {
+        let snapshot = cx.snapshot();
+        let state = snapshot.current().ok_or(io::ErrorKind::NotConnected)?;
+        let seen = snapshot.state.as_ref().map(|(when, _)| *when);
+        if self.waiting_for_count || seen == self.checked {
+            return Ok(());
+        }
+        self.checked = seen;
+        let before = self.list.iter().map(|z| (&z.id, &z.zone, z.pixels.len()));
+        let now = live_zones(state).map(|(_, d, z)| (&d.id, &z.id, z.count));
+        if !before.eq(now) {
+            // Drop the old pixels and keepalives before notifying. The client
+            // must request the new count and each new description before use.
+            self.list.clear();
+            self.waiting_for_count = true;
+            stream.write_all(b"ORGB\0\0\0\0\x64\0\0\0\0\0\0\0")?;
+        }
+        Ok(())
+    }
+
+    fn count(&mut self, cx: &Connection) -> io::Result<u32> {
+        if self.waiting_for_count {
+            self.list = zones(cx.snapshot().current().ok_or(io::ErrorKind::NotConnected)?, false);
+            self.waiting_for_count = false;
+            self.checked = None;
+        }
+        Ok(self.list.len() as u32)
+    }
 }
 
 fn word(bytes: &[u8]) -> Option<u32> {
@@ -60,24 +134,7 @@ impl Zone {
         for s in ["noCUE lighting zone", env!("CARGO_PKG_VERSION"), &format!("nocue-{index}"), "noCUE"] {
             string(&mut out, s);
         }
-        out.extend(1u16.to_le_bytes());
-        out.extend(0u32.to_le_bytes());
-        string(&mut out, "Direct");
-        // mode value, per-LED flag, speed, optional brightness range, colour
-        // range, speed, optional brightness, direction and per-LED mode.
-        for n in [0u32, 1 << 5, 0, 0] {
-            out.extend(n.to_le_bytes());
-        }
-        if version >= 3 {
-            out.extend([0; 8]);
-        }
-        out.extend([0; 12]);
-        if version >= 3 {
-            out.extend([0; 4]);
-        }
-        out.extend(0u32.to_le_bytes());
-        out.extend(1u32.to_le_bytes());
-        out.extend(0u16.to_le_bytes());
+        self.modes.describe(&mut out, version);
         out.extend(1u16.to_le_bytes());
         string(&mut out, &self.label);
         out.extend(1u32.to_le_bytes());
@@ -89,6 +146,9 @@ impl Zone {
         if version >= 4 {
             out.extend(0u16.to_le_bytes());
         }
+        if version >= 5 {
+            out.extend(0u32.to_le_bytes()); // no zone flags
+        }
         out.extend(count.to_le_bytes());
         for i in 0..count {
             string(&mut out, &format!("LED {}", i + 1));
@@ -97,6 +157,10 @@ impl Zone {
         out.extend(count.to_le_bytes());
         for c in &self.pixels {
             out.extend([c.r, c.g, c.b, 0]);
+        }
+        if version >= 5 {
+            out.extend(0u16.to_le_bytes()); // no alternative LED names
+            out.extend(0u32.to_le_bytes()); // no controller flags
         }
         let size = out.len() as u32;
         out[..4].copy_from_slice(&size.to_le_bytes());
@@ -126,22 +190,63 @@ impl Zone {
                 *dst = Rgb::new(rgba[0], rgba[1], rgba[2]);
             }
         }
+        self.modes.active = Mode::Direct;
         self.dirty = true;
         Some(())
     }
 
+    fn mode(&mut self, next: Modes) {
+        self.modes = next;
+        match next.active {
+            Mode::Saved => {
+                // Let the service expire this stream. Never send a saved setting over the SDK.
+                // Keep the send timestamp so alternating modes cannot bypass the frame limit.
+                self.dirty = false;
+                self.claim = None;
+            }
+            Mode::Static => self.dirty = true,
+            Mode::Direct => self.dirty |= self.last.is_some(),
+        }
+    }
+
     fn flush(&mut self, cx: &Connection) -> io::Result<()> {
-        if !self.dirty && self.last.is_none() {
+        if self.modes.active == Mode::Saved || (!self.dirty && self.last.is_none()) {
             return Ok(());
         }
         let interval = if self.dirty { Duration::from_millis(32) } else { Duration::from_secs(1) };
         if self.last.is_some_and(|when| when.elapsed() < interval) {
             return Ok(());
         }
-        if cx.stopped() || cx.snapshot().current().is_none() {
+        let snapshot = cx.snapshot();
+        let current = snapshot.current().ok_or(io::ErrorKind::NotConnected)?;
+        let eligible = current.devices.iter().any(|d| {
+            d.id == self.id
+                && d.connected
+                && !d.needs_consent
+                && d.problem.is_none()
+                && d.zones.iter().any(|z| z.id == self.zone && z.count == self.pixels.len())
+        });
+        if cx.stopped() || !eligible {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        let request = Request::StreamZone { device_id: self.id.clone(), zone: self.zone.clone(), pixels: self.pixels.clone() };
+        if self.claim.is_none() {
+            self.claim = cx.streams.acquire(&self.id, &self.zone);
+            if self.claim.is_none() {
+                // Another client owns this zone. Never replay a rejected frame, even
+                // as part of a later single-LED update after that client disconnects.
+                self.pixels.fill(Rgb::BLACK);
+                self.dirty = false;
+                self.last = None;
+                self.modes = Modes::default();
+                return Ok(());
+            }
+        }
+        let pixels = match self.modes.active {
+            Mode::Direct => self.pixels.clone(),
+            Mode::Static => vec![self.modes.color.scale(f64::from(self.modes.brightness) / 100.0); self.pixels.len()],
+            Mode::Saved => return Ok(()),
+        };
+        let request = Request::StreamZone { device_id: self.id.clone(), zone: self.zone.clone(), pixels };
         cx.service.call(request, None).map_err(io::Error::other)?;
         self.last = Some(Instant::now());
         self.dirty = false;
@@ -162,11 +267,18 @@ fn header(data: &[u8; 16]) -> io::Result<(u32, u32, usize)> {
 }
 
 pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::Result<()> {
-    let mut controllers = zones(cx.snapshot().current().ok_or(io::ErrorKind::NotConnected)?);
+    let mut controllers = Controllers {
+        list: zones(cx.snapshot().current().ok_or(io::ErrorKind::NotConnected)?, true),
+        checked: None,
+        waiting_for_count: false,
+    };
     let mut version = 0;
     let mut head = [0; 16];
     while !cx.stopped() {
-        for zone in &mut controllers {
+        if version >= 5 {
+            controllers.check(cx, stream)?;
+        }
+        for zone in &mut controllers.list {
             zone.flush(cx)?;
         }
         let start = Instant::now();
@@ -179,16 +291,41 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
         let (index, op, n) = header(&head)?;
         let mut data = vec![0; n];
         cx.fill(stream, &mut data, start)?;
+        if matches!(op, 1050..=1052 | 1100 | 1101)
+            && (controllers.waiting_for_count || controllers.list.get(index as usize).is_some_and(|z| !z.described))
+        {
+            continue;
+        }
         let response = match op {
             40 => {
-                version = word(&data).unwrap_or(4).min(4);
-                4u32.to_le_bytes().to_vec()
+                version = word(&data).unwrap_or(VERSION).min(VERSION);
+                VERSION.to_le_bytes().to_vec()
             }
-            0 => (controllers.len() as u32).to_le_bytes().to_vec(),
-            1 => controllers.get(index as usize).map(|z| z.description(index, word(&data).unwrap_or(version).min(4))).unwrap_or_default(),
+            0 => controllers.count(cx)?.to_le_bytes().to_vec(),
+            1 => {
+                version = word(&data).unwrap_or(version).min(VERSION);
+                controllers
+                    .list
+                    .get_mut(index as usize)
+                    .map(|z| {
+                        z.described = true;
+                        z.description(index, version)
+                    })
+                    .unwrap_or_default()
+            }
             150 | 200 => [8u32.to_le_bytes(), 0u32.to_le_bytes()].concat(),
             1050..=1052 => {
-                controllers.get_mut(index as usize).and_then(|z| z.update(op, &data)).ok_or_else(invalid)?;
+                controllers.list.get_mut(index as usize).and_then(|z| z.update(op, &data)).ok_or_else(invalid)?;
+                continue;
+            }
+            1100 if data.is_empty() => {
+                let zone = controllers.list.get_mut(index as usize).ok_or_else(invalid)?;
+                zone.mode(Modes { active: Mode::Direct, ..zone.modes });
+                continue;
+            }
+            1101 if version >= 5 => {
+                let zone = controllers.list.get_mut(index as usize).ok_or_else(invalid)?;
+                zone.mode(zone.modes.update(&data).ok_or_else(invalid)?);
                 continue;
             }
             _ => continue,
@@ -205,14 +342,67 @@ mod tests {
     use super::*;
     fn zone() -> Zone {
         Zone {
+            claim: None,
             id: "serial-secret".into(),
             zone: "ring".into(),
             label: "Ring".into(),
             pixels: vec![Rgb::BLACK; 2],
+            modes: Modes::default(),
+            described: true,
             last: None,
             dirty: false,
         }
     }
+    #[test]
+    fn separate_clients_can_own_distinct_zones_but_not_each_others_pixels() {
+        let (cx, service) = super::super::tests::fixture();
+        let snapshot = cx.snapshot();
+        let state = snapshot.current().unwrap();
+        let mut game = zones(state, true).remove(0);
+        let mut editor = zones(state, true).remove(0);
+        let left = [0, 0, 0, 0, 9, 8, 7, 0];
+        let right = [0, 0, 0, 0, 1, 2, 3, 0];
+        // Neither discovery nor an idle SDK connection takes the device.
+        editor.flush(&cx).unwrap();
+        game.update(1052, &left).unwrap();
+        game.flush(&cx).unwrap();
+        assert_eq!(service.take_asked().len(), 1);
+        let other = cx.streams.acquire(&game.id, "other zone").unwrap();
+        let same_name = cx.streams.acquire("other controller", &game.zone).unwrap();
+        editor.update(1052, &right).unwrap();
+        editor.flush(&cx).unwrap();
+        assert!(service.take_asked().is_empty());
+        assert!(editor.pixels.iter().all(|p| *p == Rgb::BLACK));
+        game.mode(Modes { active: Mode::Saved, ..Default::default() });
+        // A deferred keepalive must not take over after the first owner leaves.
+        editor.flush(&cx).unwrap();
+        assert!(service.take_asked().is_empty());
+        editor.update(1052, &right).unwrap();
+        editor.flush(&cx).unwrap();
+        assert!(matches!(service.take_asked().as_slice(), [Request::StreamZone { pixels, .. }] if pixels[0] == Rgb::new(1, 2, 3)));
+        drop((editor, other, same_name));
+        assert!(cx.streams.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn simultaneous_clients_cannot_both_acquire_the_same_zone() {
+        let streams = Streams::default();
+        let start = std::sync::Barrier::new(MAX_CLIENTS);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..MAX_CLIENTS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        streams.acquire("hub", "ring")
+                    })
+                })
+                .collect();
+            let held: Vec<_> = workers.into_iter().filter_map(|w| w.join().unwrap()).collect();
+            assert_eq!(held.len(), 1);
+        });
+        assert!(streams.acquire("hub", "ring").is_some());
+    }
+
     #[test]
     fn controller_has_a_versioned_size_and_no_serial() {
         let zone = zone();

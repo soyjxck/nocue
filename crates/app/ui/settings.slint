@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { Theme, Density } from "theme.slint";
 import { ShellData, SettingsData } from "data.slint";
-import { Title, Button, Switch, Scroller } from "controls.slint";
+import { Title, Button, NumberField, Switch, Scroller } from "controls.slint";
 import { Pills } from "choices.slint";
 import { Section, Row } from "rows.slint";
 
@@ -59,6 +59,51 @@ export component SettingsPage inherits Scroller {
             }
         }
 
+        Section {
+            title: "High temperature actions";
+            Row {
+                is-first: true;
+                title: "Watch a temperature";
+                text: SettingsData.thermal-reading;
+                Pills {
+                    label: "Temperature to watch";
+                    choices: SettingsData.thermal-sources;
+                    enabled: SettingsData.thermal-edit;
+                    choose-id(id) => { SettingsData.choose-thermal-source(id); }
+                }
+            }
+            Row {
+                title: "Temperature limit";
+                text: "After 10 seconds at or above the limit, noCUE shows a 30-second countdown. You can cancel it.";
+                NumberField {
+                    label: "Temperature limit";
+                    number: SettingsData.thermal-limit;
+                    enabled: SettingsData.thermal-edit;
+                    changed-to(value) => { SettingsData.set-thermal-limit(value); }
+                }
+            }
+            Row {
+                title: "One action until you quit";
+                text: SettingsData.thermal-status;
+                if SettingsData.thermal-armed: Button {
+                    text: "Disarm";
+                    clicked => { SettingsData.disarm-thermal(); }
+                }
+                if !SettingsData.thermal-armed: HorizontalLayout {
+                    spacing: 6px;
+                    Button {
+                        text: "Choose app…";
+                        enabled: SettingsData.thermal-ready;
+                        clicked => { SettingsData.arm-thermal(false); }
+                    }
+                    Button {
+                        text: "Arm shutdown…";
+                        enabled: SettingsData.thermal-ready;
+                        clicked => { SettingsData.arm-thermal(true); }
+                    }
+                }
+            }
+        }
         Section {
             title: "Updates";
             Row {
@@ -127,11 +172,42 @@ export component SettingsPage inherits Scroller {
             }
             Row {
                 title: "Integration guides and tools";
-                text: "Set up MCP, the command line, Stream Deck and Home Assistant. Open the keyboard and audio editors.";
+                text: "Set up MCP, the command line, Stream Deck and Home Assistant. Find all companion tools.";
                 Button {
                     text: "Open guide";
                     enabled: SettingsData.can-connect;
                     clicked => { SettingsData.open-integrations(); }
+                }
+            }
+        }
+        Section {
+            title: "Audio and onboard profiles";
+            Row {
+                is-first: true;
+                title: "Headset EQ";
+                text: "Compare presets with a local track and save your own ten-band EQ.";
+                Button {
+                    text: "Edit EQ";
+                    enabled: SettingsData.can-connect;
+                    clicked => { SettingsData.open-presets(); }
+                }
+            }
+            Row {
+                title: "Windows playback";
+                text: "Use Equalizer APO or a supported driver's EQ on one output, or play a filtered copy on another.";
+                Button {
+                    text: "Open noCUE Audio";
+                    enabled: SettingsData.can-connect;
+                    clicked => { SettingsData.open-audio(); }
+                }
+            }
+            Row {
+                title: "Keyboard and mouse memory";
+                text: "Edit a slot backup or sample. The separate Python tool reads and saves device memory.";
+                Button {
+                    text: "Edit profiles";
+                    enabled: SettingsData.can-connect;
+                    clicked => { SettingsData.open-onboard(); }
                 }
             }
         }

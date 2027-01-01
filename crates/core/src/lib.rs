@@ -14,6 +14,7 @@ pub mod key;
 pub mod lighting;
 pub mod limit;
 pub mod option;
+pub mod pairing;
 pub mod scene;
 pub mod screen;
 pub mod sensor;

@@ -11,6 +11,91 @@ fn fan(port: u8) -> String {
 }
 
 #[test]
+fn build_a_three_plus_three_profile_without_switching_or_reassigning_ports() {
+    let s = scene(Case::Normal);
+    s.open(Page::Devices);
+    s.data::<DevicesData>().invoke_edit_groups();
+    let page = s.data::<FanGroupsData>();
+    let before = s.service.config();
+    assert!(page.get_can_build_profile(), "{}", page.get_profile_hint());
+    page.invoke_build_profile();
+    assert_eq!(s.service.config(), before);
+    let question = s.data::<QuestionData>();
+    question.invoke_entry_edited("Six fans".into());
+    question.invoke_accepted();
+    s.catch_up();
+    let after = s.service.config();
+    assert_eq!(after.groups, before.groups);
+    assert_eq!(after.cooling.active_profile_id, before.cooling.active_profile_id);
+    assert_eq!(after.cooling.profiles.len(), before.cooling.profiles.len() + 1);
+    let split = after.cooling.profiles.iter().find(|p| p.name == "Six fans").unwrap();
+    let radiator = &split.groups[&before.groups[0].id];
+    let case = &split.groups[&before.groups[1].id];
+    assert!(crate::logic::hardware::is_coolant(&radiator.sensor_id));
+    assert_eq!(case.sensor_id, nocue_core::sensor::ids::CPU_GPU_TEMPERATURE);
+    assert_eq!((case.points.first().unwrap().temperature, case.points.last().unwrap().temperature), (45.0, 90.0));
+    assert_eq!((radiator.points.first().unwrap().temperature, radiator.points.last().unwrap().temperature), (30.0, 48.0));
+    assert_eq!(case.points.last().unwrap().percent, 100);
+    assert!(split.overrides.is_empty());
+}
+
+#[test]
+fn a_split_profile_keeps_the_pump_and_ungrouped_rules_from_a_custom_profile() {
+    let s = scene(Case::Normal);
+    s.service.set_config(|c| {
+        let source = &mut c.cooling.profiles[0];
+        c.cooling.active_profile_id = source.id.clone();
+        source.overrides.insert(fan(1), source.fans.clone());
+        source.overrides.insert(fan(6), source.pump.clone());
+        c.groups[1].fans.retain(|id| id != &fan(6));
+    });
+    s.ui.settle();
+    s.open(Page::Devices);
+    s.data::<DevicesData>().invoke_edit_groups();
+    let before = s.service.config();
+    s.data::<FanGroupsData>().invoke_build_profile();
+    s.data::<QuestionData>().invoke_accepted();
+    s.catch_up();
+    let after = s.service.config();
+    assert_eq!(after.cooling.profiles.len(), before.cooling.profiles.len() + 1);
+    let source = &before.cooling.profiles[0];
+    assert_eq!(&after.cooling.profiles[0], source);
+    let copy = after.cooling.profiles.last().unwrap();
+    assert_eq!(copy.pump, source.pump);
+    assert_eq!(copy.overrides[&fan(6)], source.overrides[&fan(6)]);
+    assert!(!copy.overrides.contains_key(&fan(1)));
+}
+
+#[test]
+fn a_split_profile_cannot_be_confirmed_for_an_outdated_fan_layout() {
+    let s = scene(Case::Normal);
+    s.open(Page::Devices);
+    s.data::<DevicesData>().invoke_edit_groups();
+    s.data::<FanGroupsData>().invoke_build_profile();
+    let question = s.data::<QuestionData>();
+    assert!(question.get_open());
+    s.service.set_config(|c| c.groups[1].fans.retain(|id| id != &fan(6)));
+    s.ui.settle();
+    let before = s.service.config();
+    question.invoke_accepted();
+    s.catch_up();
+    assert_eq!(s.service.config(), before);
+}
+
+#[test]
+fn a_missing_gpu_cannot_be_used_for_a_split_profile() {
+    let s = scene(Case::Troubles);
+    s.open(Page::Devices);
+    s.data::<DevicesData>().invoke_edit_groups();
+    let page = s.data::<FanGroupsData>();
+    let before = s.service.config();
+    assert!(!page.get_can_build_profile());
+    page.invoke_build_profile();
+    s.catch_up();
+    assert_eq!(s.service.config(), before);
+}
+
+#[test]
 fn opening_case_fans_from_home_edits_only_that_group() {
     let s = scene(Case::Normal);
     let case = s.data::<StageData>().get_groups().iter().find(|g| g.name == "Case fans").expect("case fans");

@@ -116,6 +116,9 @@ pub struct SystemState {
     pub firmware: crate::firmware::FirmwareState,
     pub cooling: CoolingStatus,
     pub active_profile_id: String,
+    /// "deviceId/channelKey" while the service is measuring this fan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibrating_fan: Option<String>,
     /// The scenes that are on, the one on top last.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<String>,

@@ -20,6 +20,7 @@ use nocue_core::{
 
 use crate::{
     consent::Consent,
+    cooling::Calibration,
     keys::Desk,
     lock, ms,
     options::Changed,
@@ -29,7 +30,7 @@ use crate::{
 };
 
 /// How old a reading may be before nobody goes by it any more.
-const FRESH: Duration = ms(3000);
+pub(crate) const FRESH: Duration = ms(3000);
 
 #[derive(Default)]
 pub(crate) struct Sample {
@@ -133,6 +134,8 @@ pub(crate) struct Hub {
     /// For the settings.
     pub changed: Mutex<Vec<Changed>>,
     pub flash: Mutex<Option<(String, Duration)>>,
+    /// Only the cooling loop may turn this request into a fan duty.
+    pub calibration: Mutex<Calibration>,
     pub stream: Mutex<crate::lighting::Stream>,
     pub blocked: AtomicBool,
     /// Somebody else changes the duties, so perhaps iCUE is there and nobody has noticed.
@@ -167,6 +170,7 @@ impl Hub {
             strangers: Default::default(),
             changed: Default::default(),
             flash: Default::default(),
+            calibration: Default::default(),
             stream: Default::default(),
             blocked: AtomicBool::new(false),
             is_suspicious: AtomicBool::new(false),
@@ -242,6 +246,7 @@ impl Hub {
         if self.clock.now().checked_sub(external.sensors.at).is_some_and(|age| age < ms(2000)) {
             sample.sensors.values.extend(external.sensors.values.iter().filter(|(_, v)| v.is_finite()).map(|(id, v)| (id.clone(), *v)));
         }
+        nocue_core::sensor::add_chip_max(&mut sample.info, &mut sample.sensors.values);
         for (id, (_, readings)) in lock(&self.meters).iter() {
             let is_fresh = self.clock.now().saturating_sub(readings.at) < FRESH;
             for (part, name, kind, value) in &readings.list {
@@ -304,6 +309,12 @@ impl Hub {
         self.alert_of("", key, alert);
     }
 
+    pub fn allows_calibration(&self) -> bool {
+        !self.blocked.load(SeqCst)
+            && !self.is_suspicious.load(SeqCst)
+            && !lock(&self.alerts).values().any(|a| a.level >= AlertLevel::Warning)
+    }
+
     /// About one device. Each has its own.
     pub fn alert_of(&self, id: &str, key: &'static str, alert: Option<Alert>) {
         let alert = alert.map(|alert| Alert { device_id: (!id.is_empty()).then(|| id.into()), ..alert });
@@ -316,6 +327,9 @@ impl Hub {
             if let Some(a) = &alert { map.insert(key, a.clone()) } else { map.remove(&key) }
         };
         if let Some(a) = alert {
+            if a.level >= AlertLevel::Warning {
+                lock(&self.calibration).cancel();
+            }
             self.log.event(&format!("{} - {}", a.code, a.message));
         } else if let Some(a) = old {
             self.log.event(&format!("Cleared {}.", a.code));
@@ -427,6 +441,7 @@ impl Hub {
         } else {
             let coolers = lock(&self.coolers).clone();
             report = SystemState::default();
+            report.calibrating_fan = lock(&self.calibration).current(self.clock.now(), (self.session)());
             for state in coolers.into_iter().map(|(_, report)| report.state) {
                 report.cooling = worst(report.cooling, state.cooling);
                 report.channels.extend(state.channels.iter().cloned());

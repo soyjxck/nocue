@@ -3,27 +3,32 @@
 // (addDevices, getDevices, transferToDevice), scufenvisionpro{W,WU,V2W,V2WU} matching .go files
 // (transfer, updateStats, getDeviceFirmware, cmdBatteryLevel), src/stats/stats.go
 // (UpdateBatteryChargeStatus), Nikola Jurkovic, GPL-3.0-or-later.
-//! The controller continues to handle buttons, triggers, vibration and lighting itself. A receiver
-//! answers on behalf of one gamepad. Each sample starts by checking that controller's product ID.
+//! Battery and charging by default. Changes need consent for this connection and readable settings
+//! in onboard mode. Never emulate a gamepad, divert ordinary controls or start the trigger backend.
+mod buttons;
+mod protocol;
+mod settings;
+
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-use nocue_bragi::{Property, Wire, Wrapping};
 use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Fault, Found, Measured, MeterDevice},
     hid::{HidInfo, HidSystem},
     limit::Limit,
-    option::Options,
+    option::{DeviceOption, OptionValue, Options},
     sensor::SensorKind,
     state::DeviceKind,
 };
 
 use crate::{
-    BRAGI, Places, QUESTIONS, REAL, own_mutex, sensible,
+    BRAGI, Places, QUESTIONS, REAL, lock, sensible,
     unit::{charging, lock_within},
 };
+use protocol::{Link, optional};
+use settings::{ACCESS, LOCKED, Settings};
 
 pub const SCUF_VENDOR: u16 = 0x2E95;
 const PRO: u16 = 0x434D;
@@ -40,9 +45,15 @@ pub struct ScufFamily {
 
 struct Meter {
     identity: DeviceIdentity,
-    wire: Wire,
-    child: Option<u16>,
-    sample: Mutex<(Instant, Vec<Measured>)>,
+    wire: Link,
+    state: Mutex<State>,
+}
+
+struct State {
+    sample: (Instant, Vec<Measured>),
+    permit: String,
+    settings: Option<Settings>,
+    assignments: buttons::Assignments,
 }
 
 impl ScufFamily {
@@ -94,7 +105,8 @@ impl Family<dyn MeterDevice> for ScufFamily {
         let found = self.scan()?;
         for meter in self.meters.all() {
             if !found.iter().any(|(f, info)| f.id == meter.identity.id && info == meter.wire.info()) {
-                meter.close();
+                // Discovery sends no commands, even when an earlier connection has vanished.
+                meter.wire.close();
             }
         }
         Ok(found.into_iter().map(|(f, _)| f).collect())
@@ -109,7 +121,7 @@ impl Family<dyn MeterDevice> for ScufFamily {
                 return Ok(Some(old));
             }
             limit.check()?;
-            old.close();
+            old.wire.close();
         }
         let child = match info.product_id {
             PRO_RX => Some(PRO),
@@ -122,31 +134,26 @@ impl Family<dyn MeterDevice> for ScufFamily {
             port.close();
             return Err(DeviceError::lost("The SCUF controller changed during discovery."));
         }
-        let wire = Wire::new(port, Wrapping::ReportId(u8::from(child.is_some())), own_mutex())?;
+        let wire = Link::new(port, child);
         // The dongle driver's firmware offset overlaps the Bragi status byte. Omit this field there.
         let firmware = if child.is_none() {
-            confirmed(&wire, Property::FIRMWARE, limit)?.and_then(|[major, minor, patch, _]| {
+            optional(wire.get(0x13, limit), limit)?.and_then(|[major, minor, patch, _]| {
                 (!matches!(major, 0 | 255) && minor != 255 && patch != 255).then(|| format!("{major}.{minor}.{patch}"))
             })
         } else {
             None
         };
         let identity = DeviceIdentity { id: found.id, name: found.name, firmware, is_tested: false };
-        let meter = Arc::new(Meter { identity, wire, child, sample: Mutex::new((Instant::now(), vec![])) });
+        // The host can restore saved options, including backups. None authorises this connection.
+        let state = State {
+            sample: (Instant::now(), vec![]),
+            permit: settings::permit(),
+            settings: None,
+            assignments: buttons::Assignments::default(),
+        };
+        let meter = Arc::new(Meter { identity, wire, state: Mutex::new(state) });
         *held = Arc::downgrade(&meter);
         Ok(Some(meter))
-    }
-}
-
-// Every GET echoes 02, without the property number. A late reply for a different property
-// must not be accepted as the paired product ID, a low battery or the charging flag.
-fn confirmed<const N: usize>(wire: &Wire, property: Property<N>, limit: &Limit) -> DeviceResult<Option<[u8; N]>> {
-    let read = || wire.call(&limit.at_most(Duration::from_millis(120))).property(property);
-    let pair = read().and_then(|a| read().map(|b| (a == b).then_some(a)));
-    wire.check(limit)?;
-    match pair {
-        Err(e) if matches!(e.fault, Fault::Timeout | Fault::BadReply) => Ok(None),
-        result => result,
     }
 }
 
@@ -160,22 +167,70 @@ impl Device for Meter {
     }
 
     fn close(&self) {
+        let limit = Limit::time_only(buttons::RELEASE);
+        if let Ok(mut state) = lock_within(&self.state, &limit) {
+            let _ = self.revoke(&mut state, &limit);
+        }
         self.wire.close();
+    }
+
+    fn options(&self) -> Vec<DeviceOption> {
+        let state = lock(&self.state);
+        let mut options = vec![settings::consent(&state.permit, state.settings.is_some())];
+        if let Some(settings) = &state.settings {
+            options.extend(settings.options());
+        }
+        options
+    }
+
+    fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
+        let mut state = lock_within(&self.state, limit)?;
+        self.wire.check(limit)?;
+        let denied = || DeviceError::not_allowed("Allow changes for this controller connection first.");
+        if id == ACCESS {
+            let OptionValue::Choice(choice) = value else { return Err(denied()) };
+            if choice == LOCKED {
+                return self.revoke(&mut state, limit);
+            }
+            if choice != &state.permit {
+                return Err(denied());
+            }
+            if state.settings.is_none() {
+                match Settings::discover(&self.wire, limit) {
+                    Ok(settings) => state.settings = Some(settings),
+                    Err(e) => {
+                        state.permit = settings::permit();
+                        return Err(e);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let settings = state.settings.as_mut().ok_or_else(denied)?;
+        let result = settings.change(&self.wire, id, value, limit);
+        if result.as_ref().is_err_and(|e| e.fault != Fault::NotAllowed) {
+            let _ = self.revoke(&mut state, &limit.cleanup(buttons::RELEASE));
+        }
+        result
     }
 }
 
 impl Meter {
+    fn revoke(&self, state: &mut State, limit: &Limit) -> DeviceResult<()> {
+        state.settings = None;
+        state.permit = settings::permit();
+        state.assignments.end(&self.wire, limit)
+    }
+
     fn query(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
-        if let Some(expected) = self.child
-            && confirmed(&self.wire, Property::read_only(0x12), limit)? != Some(expected.to_le_bytes())
-        {
+        if !self.wire.paired(limit)? {
             return Ok(vec![]);
         }
-        let level = confirmed(&self.wire, Property::BATTERY, limit)?.map(u16::from_le_bytes);
+        let level = optional(self.wire.get(0x0F, limit), limit)?.map(u16::from_le_bytes);
         let Some(level @ 1..=1000) = level else { return Ok(vec![]) };
         let mut out =
             vec![Measured { id: "battery".into(), name: "Battery".into(), kind: SensorKind::Battery, value: f64::from(level) / 10.0 }];
-        if let Some(active) = confirmed(&self.wire, Property::CHARGING, limit)?.and_then(|[b]| charging(b)) {
+        if let Some(active) = optional(self.wire.get(0x10, limit), limit)?.and_then(|[b]| charging(b)) {
             out.push(Measured {
                 id: "charging".into(),
                 name: "Charging".into(),
@@ -189,13 +244,16 @@ impl Meter {
 
 impl MeterDevice for Meter {
     fn read(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
-        let mut sample = lock_within(&self.sample, limit)?;
+        let mut state = lock_within(&self.state, limit)?;
         self.wire.check(limit)?;
-        if Instant::now() >= sample.0 {
+        if Instant::now() >= state.sample.0 {
             let values = self.query(limit)?;
+            if values.is_empty() && self.wire.child.is_some() && state.settings.is_some() {
+                let _ = self.revoke(&mut state, limit);
+            }
             let interval = if values.is_empty() { REAL.radio } else { REAL.battery };
-            *sample = (Instant::now() + interval, values);
+            state.sample = (Instant::now() + interval, values);
         }
-        Ok(sample.1.clone())
+        Ok(state.sample.1.clone())
     }
 }

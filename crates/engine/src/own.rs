@@ -51,7 +51,11 @@ pub(crate) fn rules(
     let mut rules = BTreeMap::new();
     for channel in channels {
         let (mut rule, mut least) = (profile.rule(device_id, channel), lowest(channel.kind));
-        if rule.kind == RuleKind::Curve && !is_own_coolant(&rule.sensor_id, device_id) {
+        if rule.kind == RuleKind::Rpm {
+            // An onboard curve has no way to run our tachometer feedback loop.
+            replaced.insert("an RPM target");
+            rule = if channel.kind == ChannelKind::Pump { &usual.pump } else { &usual.fans };
+        } else if rule.kind == RuleKind::Curve && !is_own_coolant(&rule.sensor_id, device_id) {
             replaced.insert(name(&rule.sensor_id).unwrap_or("another sensor"));
             // Whatever that sensor would say, the user wants at least the lowest speed of the curve.
             least = least.max(rule.points.iter().map(|point| point.percent).min().unwrap_or(100));

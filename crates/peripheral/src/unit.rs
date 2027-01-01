@@ -43,7 +43,7 @@ use crate::{
     face::{Face, encode, row},
     keys::{self, FN},
     model::{Body, Duty, Job, Key, Model, Mouse, Speech, StepLight},
-    receiver::{List, Receiver},
+    receiver::{Child, List, Receiver},
     settings::{
         self, BRIGHTNESS, DPI_COLOR, DPI_LIGHT, DPI_STEP, LOCKED, NEVER, OWN, Register, SLEEP, SNIPER, SNIPER_COLOR, Settings, ask, keep,
     },
@@ -68,7 +68,7 @@ pub(crate) enum Link {
     },
     Radio {
         receiver: Arc<Receiver>,
-        number: u8,
+        child: Child,
     },
 }
 
@@ -108,12 +108,14 @@ pub(crate) struct Unit {
 struct Control {
     /// Behind a receiver, that one listens for all.
     ear: Option<Ear>,
-    /// The key map as the device has it.
+    /// The full key map, or just the requested extra key numbers for a wireless keyboard.
     map: Option<Vec<u8>>,
 }
 
 struct State {
     settings: Settings,
+    /// The Game Mode notification is a hint. Only a fresh record can expose Rapid Trigger.
+    check_rapid: bool,
     calibration: Option<calibration::Calibration>,
     /// The last one that was asked for, in the order of `Face::lights`.
     frame: Vec<Rgb>,
@@ -193,7 +195,7 @@ impl Unit {
                 problem = Some("it does not tell its sensitivity, and noCUE must not change that by accident");
             }
         }
-        let settings = if is_by_cable || model.keyboard().is_none() {
+        let mut settings = if is_by_cable || model.keyboard().is_none() {
             Settings::read(model, is_by_cable, shines && problem.is_none(), &dpi, &wire, limit)?
         } else if matches!(&link, Link::Radio { receiver, .. } if !matches!(receiver.dongle.list, List::K57)) {
             // Some firmware only answers battery queries. Do not lose those if optional queries time out.
@@ -204,9 +206,29 @@ impl Unit {
         } else {
             Settings::nothing()
         };
+        let mut face = Face::new(model, layout);
+        if shines && model.mouse().is_some() && problem.is_none() {
+            let product = match &link {
+                Link::Cable { events: Some(info) } if info.input_len == 65 && info.interface == Some(2) => Some(info.product_id),
+                Link::Radio { receiver, child } if child.key.is_some() && receiver.button_reports() => Some(child.product),
+                _ => None,
+            };
+            if product.is_some_and(|pid| wire.supports_tilt(pid))
+                && let Err(e) = settings.tilts(&mut face, &wire, &limit.at_most(OWN_TIME))
+                && e.fault != Fault::Timeout
+            {
+                return Err(e);
+            }
+        }
+        if let Link::Radio { child, .. } = &link
+            && let Some(allowed) = wire.wireless_keys(child.product)
+        {
+            face.wireless_keys(allowed);
+        }
         let now = Instant::now();
         let state = State {
             settings,
+            check_rapid: false,
             calibration: None,
             frame: Vec::new(),
             shown: None,
@@ -233,7 +255,7 @@ impl Unit {
             origin,
             model,
             identity,
-            face: Face::new(model, layout),
+            face,
             problem,
             link,
             wire,
@@ -276,11 +298,17 @@ impl Unit {
         }
     }
 
+    fn begin_close(&self) -> bool {
+        // A frame must see the disconnect as soon as control is lost. Keep the event queue
+        // locked until the last releases are ready for a key reader observing the disconnect.
+        let mut state = self.state();
+        let first = !self.is_closed.swap(true, SeqCst);
+        self.let_go(&mut state);
+        first
+    }
+
     pub fn end(&self) {
-        // Before anybody hears that it is over: a key that is down has to come up again.
-        self.let_go();
-        // From now on nobody takes control once more.
-        if !self.is_closed.swap(true, SeqCst) {
+        if self.begin_close() {
             // Somebody may still be busy with it, and has to come to an end before that.
             let _ = self.settle_even_if_closed(&Limit::time_only(2 * OWN_TIME));
             self.hang_up();
@@ -289,8 +317,7 @@ impl Unit {
 
     /// The device is gone, or somewhere else, so there is nobody to say goodbye to.
     pub fn fail(&self) {
-        self.let_go();
-        if !self.is_closed.swap(true, SeqCst) {
+        if self.begin_close() {
             self.hang_up();
         }
     }
@@ -325,8 +352,8 @@ impl Unit {
         if !self.is_open() {
             return Err(DeviceError::lost(format!("The {} was disconnected.", self.model.name)));
         }
-        if let Link::Radio { receiver, number } = &self.link
-            && !receiver.knows(*number)
+        if let Link::Radio { receiver, child } = &self.link
+            && !receiver.knows(child.number)
         {
             return Err(DeviceError::lost(format!("The {} is switched off or out of reach.", self.model.name)));
         }
@@ -337,7 +364,7 @@ impl Unit {
     fn is_awake(&self) -> bool {
         match &self.link {
             Link::Cable { .. } => true,
-            Link::Radio { receiver, number } => receiver.is_awake(*number),
+            Link::Radio { receiver, child } => receiver.is_awake(child.number),
         }
     }
 
@@ -401,12 +428,35 @@ impl Unit {
         if !self.is_awake() || Instant::now() < self.state().quiet {
             return Ok(());
         }
-        let map = keys::map(self.model, &taken);
+        let map = if let Some(product) = self.radio_board() {
+            let allowed = self.wire.wireless_keys(product).ok_or_else(|| self.cannot_hear())?;
+            Some(
+                taken
+                    .iter()
+                    .filter_map(|key| match key {
+                        Key::Alone(n) if allowed.contains(*n) => Some(*n),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        } else {
+            keys::map(self.model, &taken)
+        };
         match control {
             None => self.take(control, map, limit),
             Some(current) if current.map == map => Ok(()),
             Some(current) => {
-                if let Err(e) = self.write_map(map.as_deref(), limit) {
+                let result = if let Some(product) = self.radio_board() {
+                    self.confirm_child(limit)?;
+                    self.wire(limit)?.call(limit).wireless_map(
+                        product,
+                        current.map.as_deref().unwrap_or_default(),
+                        map.as_deref().unwrap_or_default(),
+                    )
+                } else {
+                    self.write_map(map.as_deref(), limit)
+                };
+                if let Err(e) = result {
                     // With half a map, nobody knows which keys work. In its own mode all of them do.
                     let _ = self.give_back(control, &Limit::time_only(OWN_TIME));
                     return Err(e);
@@ -433,6 +483,12 @@ impl Unit {
             Link::Radio { receiver, .. } => {
                 if !receiver.can_hear() {
                     return Err(self.cannot_hear());
+                }
+                if let Some(product) = self.radio_board() {
+                    self.confirm_child(limit)?;
+                    if self.wire.wireless_keys(product).is_none() || !matches!(ask::<1>(self.wire(limit)?, 0x41, limit)?, Some([1 | 2])) {
+                        return Err(DeviceError::not_allowed("This wireless keyboard layout cannot be remapped."));
+                    }
                 }
                 receiver.take(limit)?;
                 None
@@ -465,8 +521,37 @@ impl Unit {
         ))
     }
 
+    fn radio_board(&self) -> Option<u16> {
+        let Link::Radio { child, .. } = &self.link else { return None };
+        self.model.keyboard().map(|_| child.product)
+    }
+
+    fn confirm_child(&self, limit: &Limit) -> DeviceResult<()> {
+        let Link::Radio { receiver, child } = &self.link else {
+            return Err(DeviceError::not_allowed("Connect the wireless device first."));
+        };
+        receiver.confirm_child(child, limit).inspect_err(|e| {
+            if e.is_lost() {
+                self.fail();
+            }
+        })
+    }
+
     fn set_up(&self, map: Option<&[u8]>, limit: &Limit) -> DeviceResult<()> {
         let wire = self.wire(limit)?;
+        if let Some(product) = self.radio_board() {
+            let allowed = wire.wireless_keys(product).ok_or_else(|| self.cannot_hear())?;
+            wire.call(limit).software(allowed.mode)?;
+            wire.call(limit).wireless_map(product, &[], map.unwrap_or_default())?;
+            if matches!(product, 0x1bab | 0x2b04) {
+                let rgb = match wire.call(&limit.at_most(OWN_TIME)).wireless_lock_color(product, None) {
+                    Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => None,
+                    result => Some(result?),
+                };
+                self.state().settings.lock_color(rgb);
+            }
+            return Ok(());
+        }
         // Until now its own keys have changed these. The other mode may have another idea of them.
         let mut found = Vec::new();
         for id in [BRIGHTNESS, LOCKED] {
@@ -488,11 +573,22 @@ impl Unit {
         }
         self.write_due(limit)?;
         if matches!(wire.info().product_id, 0x1BC0 | 0x2B14 | 0x2B31 | 0x2B0E) && matches!(self.link, Link::Cable { .. }) {
-            let points = match wire.call(&limit.at_most(OWN_TIME)).actuation() {
+            let query = limit.at_most(OWN_TIME);
+            let points = match wire.call(&query).actuation() {
                 Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => Vec::new(),
                 result => result?,
             };
-            self.state().settings.actuation(points, &self.face.lights);
+            let rapid = if points.is_empty() {
+                None
+            } else {
+                match wire.call(&query).rapid_trigger() {
+                    Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => None,
+                    result => result?,
+                }
+            };
+            let mut state = self.state();
+            state.settings.actuation(points, &self.face.lights);
+            state.settings.rapid(rapid);
         }
         self.apply_dpi(limit)
     }
@@ -521,13 +617,23 @@ impl Unit {
             return Ok(());
         }
         self.end_calibration(limit);
+        if self.is_awake()
+            && let Some(product) = self.radio_board()
+        {
+            self.confirm_child(limit)?;
+            // Give the buttons back even before changing mode. A missing echo must never prevent the mode handback.
+            let restore = limit.at_most(limit.remaining() / 3);
+            if let Some(map) = control.as_ref().and_then(|c| c.map.as_deref()).filter(|m| !m.is_empty()) {
+                let _ = self.wire.call(&restore).wireless_map(product, map, &[]);
+            }
+        }
         // One that sleeps forgets it by itself.
         let result = if self.is_awake() { self.say_goodbye(limit) } else { Ok(()) };
         if self.is_open() && result.as_ref().is_err_and(|e| !e.is_lost()) {
             // Then its keys still need somebody. The next one who looks tries again.
             return result;
         }
-        self.let_go();
+        self.let_go(&mut self.state());
         stop(control.take());
         result
     }
@@ -544,13 +650,15 @@ impl Unit {
     }
 
     /// Whoever holds a key for us has to let go of it.
-    fn let_go(&self) {
+    fn let_go(&self, state: &mut State) {
         self.is_ours.store(false, SeqCst);
-        let mut state = self.state();
         state.settings.actuation(Vec::new(), &[]);
+        state.check_rapid = false;
+        state.settings.rapid(None);
+        state.settings.lock_color(None);
         (state.shown, state.flash, state.is_sniping, state.pressed) = (None, None, false, [0; 20]);
         for (_, key) in std::mem::take(&mut state.down) {
-            if self.is_reported(&state, key) {
+            if self.radio_board().is_some() || self.is_reported(state, key) {
                 state.push(KeyEvent { key, change: KeyChange::Up });
             }
         }
@@ -561,8 +669,9 @@ impl Unit {
     pub fn forget(&self) {
         *crate::lock(&self.is_known) = false;
         self.has_left.store(true, SeqCst);
-        self.state().rests = false;
-        self.let_go();
+        let mut state = self.state();
+        state.rests = false;
+        self.let_go(&mut state);
     }
 
     // ---- Lights
@@ -580,6 +689,9 @@ impl Unit {
         }
         self.forgive_silence(self.settle(limit))?;
         self.paint(limit)?;
+        if !self.is_open() {
+            return Err(DeviceError::lost(format!("The {} was disconnected.", self.model.name)));
+        }
         if !self.model.has_keys() {
             // Nobody listens to it, so nobody else does this.
             self.look_around();
@@ -593,7 +705,7 @@ impl Unit {
     }
 
     fn paint(&self, limit: &Limit) -> DeviceResult<()> {
-        if !self.is_ours() || !self.is_awake() {
+        if self.radio_board().is_some() || !self.is_ours() || !self.is_awake() {
             return Ok(());
         }
         // The thread that listens paints as well. Whoever comes second usually finds that there is nothing left to do.
@@ -664,7 +776,8 @@ impl Unit {
                 StepLight::Row(lights) => {
                     let steps = state.settings.dpi_steps();
                     let is_on = if state.is_sniping { [true; 3] } else { row(self.step_now(state).unwrap_or(0), steps.len()) };
-                    let color = if state.is_sniping { SNIPER_COLOR } else { state.settings.color(DPI_COLOR).unwrap_or(Rgb::WHITE) };
+                    let color =
+                        if state.is_sniping { self.step_color(state) } else { state.settings.color(DPI_COLOR).unwrap_or(Rgb::WHITE) };
                     for (light, is_on) in lights.into_iter().zip(is_on) {
                         set(light, if is_on { color } else { Rgb::BLACK });
                     }
@@ -681,7 +794,7 @@ impl Unit {
         {
             for &(light, color) in keyboard.locked {
                 if let Some(place) = colors.get_mut(usize::from(light)) {
-                    *place = color;
+                    *place = state.settings.color(settings::lock_light(light).0).unwrap_or(color);
                 }
             }
         }
@@ -690,7 +803,7 @@ impl Unit {
 
     fn step_color(&self, state: &State) -> Rgb {
         if state.is_sniping {
-            return SNIPER_COLOR;
+            return state.settings.color(settings::SNIPER_LIGHT).unwrap_or(SNIPER_COLOR);
         }
         self.step_now(state).and_then(|step| state.settings.color(&format!("dpi.{}.color", step + 1))).unwrap_or(Rgb::WHITE)
     }
@@ -706,9 +819,24 @@ impl Unit {
         match heard {
             Heard::Changed { property: 0x0F, value } => self.state().battery.level = level(u16::from_le_bytes(value)),
             Heard::Changed { property: 0x10, value: [code, _] } => self.state().battery.is_charging = charging(code),
+            Heard::Changed { property: 0xe1, .. } if self.is_ours() && self.wire.info().product_id == 0x2b0e => {
+                let mut state = self.state();
+                state.check_rapid = state.settings.has_actuation();
+            }
             Heard::Changed { .. } => {}
             _ if !self.is_ours() => {}
             Heard::Turned(steps) => self.turned(steps),
+            Heard::Tilted(tilt) => {
+                // A tilt has no matching release report. Only send complete clicks to the active session.
+                let mut state = self.state();
+                if state.settings.is_on(tilt.key().0) == Some(true)
+                    && let Some(key) = self.face.slots.iter().position(|slot| slot.key == Key::Tilt(tilt))
+                    && self.is_reported(&state, key)
+                {
+                    state.push(KeyEvent { key, change: KeyChange::Clicked });
+                    self.heard.notify_all();
+                }
+            }
             Heard::Keys(pressed) => self.pressed(pressed),
         }
     }
@@ -739,6 +867,10 @@ impl Unit {
                     let with_fn = bit(&now, FN).then_some(Key::WithFn(number));
                     let find = |key| self.face.slots.iter().position(|slot| slot.key == key);
                     if let Some(key) = with_fn.and_then(find).or_else(|| find(Key::Alone(number))) {
+                        // Only remember reported extra keys. A wake or a change of map can lose the physical release.
+                        if self.radio_board().is_some() && !self.is_reported(&state, key) {
+                            continue;
+                        }
                         state.down.push((number, key));
                         self.report(&mut state, key, KeyChange::Down, &mut duties);
                     }
@@ -760,7 +892,7 @@ impl Unit {
     }
 
     fn report(&self, state: &mut State, key: usize, change: KeyChange, duties: &mut Vec<(Duty, bool)>) {
-        if self.is_reported(state, key) {
+        if self.is_reported(state, key) || (self.radio_board().is_some() && change == KeyChange::Up) {
             state.push(KeyEvent { key, change });
             self.heard.notify_all();
         } else if let Some(Job::Own(duty)) = self.face.slots.get(key).and_then(|slot| slot.job) {
@@ -790,7 +922,20 @@ impl Unit {
             })
         };
         let taken = ids.iter().map(find).collect::<DeviceResult<_>>()?;
-        self.state().taken = taken;
+        {
+            let mut state = self.state();
+            state.taken = taken;
+            if self.radio_board().is_some() {
+                for held @ (_, key) in std::mem::take(&mut state.down) {
+                    if self.is_reported(&state, key) {
+                        state.down.push(held);
+                    } else {
+                        state.push(KeyEvent { key, change: KeyChange::Up });
+                        self.heard.notify_all();
+                    }
+                }
+            }
+        }
         self.forgive_silence(self.settle(limit))
     }
 
@@ -975,21 +1120,63 @@ impl Unit {
         let Some(item) = item.filter(|item| id != LOCKED && item.option.kind.fits(value)) else {
             return Err(DeviceError::not_allowed(format!("The {} does not have that setting, or not that value.", self.model.name)));
         };
-        if let Some(key) = id.strip_prefix("actuation.").and_then(|id| id.parse::<u8>().ok()) {
+        if id == settings::WIRELESS_LOCK_COLOR {
             let _control = lock_within(&self.control, limit)?;
-            let OptionValue::Number(n) = value else { return Err(DeviceError::not_allowed("Choose a valid actuation point.")) };
-            let point = u8::try_from(*n).map_err(|_| DeviceError::not_allowed("Choose a valid actuation point."))?;
-            self.wire(limit)?.call(limit).set_actuation(key, point)?;
+            let (Some(product), OptionValue::Color(old), OptionValue::Color(new)) = (self.radio_board(), item.option.value, value) else {
+                return Err(DeviceError::not_allowed("Choose a lock button colour."));
+            };
+            if !self.is_ours() || !self.is_awake() || self.state().settings.find(id).is_none() {
+                return Err(DeviceError::not_allowed("Wake the keyboard and resume key control first."));
+            }
+            self.confirm_child(limit)?;
+            self.wire(limit)?.call(limit).wireless_lock_color(product, Some(([old.r, old.g, old.b], [new.r, new.g, new.b])))?;
             self.state().settings.remember(id, value.clone());
             return Ok(());
         }
+        if id.starts_with("actuation.") || id.starts_with("rapid.") {
+            let _control = lock_within(&self.control, limit)?;
+            if !self.is_ours() || self.state().settings.find(id).is_none() {
+                return Err(DeviceError::not_allowed("Start keyboard control and try again."));
+            }
+            let mut call = self.wire(limit)?.call(limit);
+            if let Some((key, edit)) = item.key_edit(value) {
+                let points = call.edit_actuation(key, edit)?;
+                self.state().settings.actuation(points, &self.face.lights);
+            } else if let Some(edit) = item.rapid_edit(value) {
+                let rapid = call.edit_rapid_trigger(edit)?;
+                self.state().settings.rapid(Some(rapid));
+            } else {
+                return Err(DeviceError::not_allowed("Choose a valid actuation point."));
+            }
+            return Ok(());
+        }
         if let Some(register) = item.register {
+            if let Register::Tilt(address) = register {
+                let _control = lock_within(&self.control, limit)?;
+                if !self.is_awake() {
+                    return Err(DeviceError::not_allowed("Wake the mouse and try again."));
+                }
+                let product = match &self.link {
+                    Link::Cable { .. } => self.wire.info().product_id,
+                    Link::Radio { child, .. } => {
+                        self.confirm_child(limit)?;
+                        child.product
+                    }
+                };
+                let old = settings::tilt_byte(&item.option.value)?;
+                self.wire(limit)?.call(limit).edit_tilt(product, address, old, settings::tilt_byte(value)?)?;
+                self.state().settings.remember(id, value.clone());
+                return Ok(());
+            }
             if self.model.keyboard().is_some() && matches!(self.link, Link::Radio { .. }) {
-                // This keyboard never enters software mode. There is no later opportunity to send a queued change.
+                // Never queue a keyboard setting for an unverified wake or key session.
                 if !self.is_awake() {
                     return Err(DeviceError::not_allowed("Wake the keyboard and try again."));
                 }
                 let _control = lock_within(&self.control, limit)?;
+                if matches!(register, Register::FlashKey(..)) {
+                    self.confirm_child(limit)?;
+                }
                 let wire = self.wire(limit)?;
                 settings::write(register, value, wire, limit)?;
                 if settings::read(register, wire, limit)?.as_ref() != Some(value) {
@@ -1024,7 +1211,7 @@ impl Unit {
             state.settings.remember(id, value.clone());
             state.is_stale = true;
         }
-        if id.starts_with("dpi.") && self.is_ours() && self.is_awake() {
+        if id.starts_with("dpi.") && !matches!(value, OptionValue::Color(_)) && id != DPI_LIGHT && self.is_ours() && self.is_awake() {
             self.apply_dpi(limit)?;
         }
         self.paint(limit)
@@ -1039,7 +1226,7 @@ impl Unit {
         let wire = self.wire(limit)?;
         let result = settings::write(register, value, wire, limit);
         if control.is_some()
-            || matches!(register, Register::FlashKey(_) | Register::Switch(0x0B | 0xD7) | Register::MouseBrightness)
+            || matches!(register, Register::FlashKey(..) | Register::Switch(0x0B | 0xD7) | Register::MouseBrightness)
             || !self.model.shines(matches!(self.link, Link::Cable { .. }))
             || !result.as_ref().is_err_and(|e| e.fault == Fault::BadReply)
         {
@@ -1086,6 +1273,17 @@ impl Unit {
         let now = Instant::now();
         let limit = Limit::time_only(OWN_TIME);
         self.check_calibration(now, &limit);
+        if self.is_ours()
+            && self.wire.info().product_id == 0x2b0e
+            && let Ok(_control) = self.control.try_lock()
+            && {
+                let mut state = self.state();
+                std::mem::take(&mut state.check_rapid)
+            }
+        {
+            let rapid = self.wire.call(&limit).rapid_trigger().ok().flatten();
+            self.state().settings.rapid(rapid);
+        }
         let may_try = now >= self.state().retry;
         // Whoever holds it sees for himself what is right now.
         if may_try
@@ -1127,7 +1325,7 @@ impl Unit {
     /// In software mode a wireless mouse does not fall asleep by itself. So once nobody has touched it for as long as the user has set, it goes
     /// back to its own mode, and there it sleeps. The reference sends it to sleep with a mode for that, which is better left alone.
     fn see_whether_it_is_used(&self, limit: &Limit) -> DeviceResult<()> {
-        if matches!(self.link, Link::Cable { .. }) {
+        if matches!(self.link, Link::Cable { .. }) || self.radio_board().is_some() {
             return Ok(());
         }
         let minutes = match self.state().settings.choice(SLEEP) {
@@ -1166,7 +1364,9 @@ impl Listener for Unit {
             }
             return;
         }
-        if let Some((_, heard)) = understand(report, self.model.speech) {
+        if let Some((target, heard)) = understand(report, self.model.speech)
+            && (target == 0 || !matches!(heard, Heard::Tilted(_)))
+        {
             self.heard(heard);
         }
     }

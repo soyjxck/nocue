@@ -420,7 +420,7 @@ pub(crate) const KEYBOARDS: &[Model] = &[
         }),
         ..WIRELESS
     },
-    // k70max. It has settings for how far a key has to go down, which are not offered: nobody knows whether they are kept.
+    // k70max. The actuation tables are checked separately after entering software mode.
     Model {
         products: &[0x1BC0],
         name: "K70 MAX",

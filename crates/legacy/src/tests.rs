@@ -5,6 +5,7 @@ use nocue_fakes::{Fault as Damage, Firmware, Plug, World, info};
 use std::{collections::HashSet, thread, time::Duration};
 
 mod buttons;
+mod monochrome;
 
 fn padded(bytes: &[u8]) -> Vec<u8> {
     let mut data = vec![0; 65];
@@ -15,7 +16,7 @@ fn limit() -> Limit {
     Limit::time_only(Duration::from_secs(3))
 }
 fn model(pid: u16) -> Model {
-    *MODELS.iter().find(|m| m.pid == pid).unwrap()
+    *MODELS.iter().chain(SETTINGS).find(|m| m.pid == pid).unwrap()
 }
 
 struct Sim {
@@ -93,16 +94,12 @@ impl Firmware for Sim {
             [7, 0x28, 1..=3, 3, 1 | 2, ..] if self.active && m.class() == 0xc0 => 5,
             [7, 0x27, 0, 0, 216, ..] if self.active && matches!(self.pid, 0x1b11 | 0x1b13 | 0x1b15 | 0x1b17) => 5,
             [7, 0x22, n @ 1..=5, 1, ..] if self.active && m.class() == 0xc1 => 4 + 4 * usize::from(*n),
+            [7, 0x22, 6, 1, ..] if self.active && matches!(self.pid, 0x1b14 | 0x1b19 | 0x1b22) => 28,
             [7, 0x22, 15, 0, ..] if self.active && m.class() == 0xc1 => {
                 for i in 0..15 {
                     assert_eq!(b[4 + i * 4], i as u8);
                 }
                 64
-            }
-            [7, 0xaa, 0, 0, 1 | 2 | 4, 7, 0, 0, 100, ..] if self.active && matches!(self.pid, 0x1b4b | 0x1b51) => {
-                assert_eq!(&b[9..12], &b[12..15]);
-                assert!(matches!((b[4], b[15]), (1, 3) | (4, 5) | (2, 4)));
-                16
             }
             [7, 0x0a, 0, 0, rate @ (1 | 2 | 4 | 8), ..] if m.polling && !self.active => {
                 assert_ne!(self.period, *rate);
@@ -124,10 +121,6 @@ impl Firmware for Sim {
             [7, 0x30, 0, 0, 1 | 2, ..] if self.pid == 0x1b5a => {
                 self.kept += 1;
                 5
-            }
-            [7, 0xa6, 0, 0, 3, 1 | 5 | 10 | 15 | 30 | 60, ..] if self.pid == 0x1b51 => {
-                self.kept += 1;
-                6
             }
             _ => panic!("Unexpected or prohibited NXP report {b:02x?}"),
         };
@@ -164,7 +157,7 @@ fn open(f: &LegacyFamily) -> Arc<dyn LightingDevice> {
 fn change(item: &DeviceOption) -> (OptionValue, OptionValue) {
     use OptionValue::*;
     match &item.kind {
-        OptionKind::Number { min, max, .. } => (Number(*max), Number(min - 1)),
+        OptionKind::Number { min, max, .. } => (Number(if item.value == Number(*max) { *min } else { *max }), Number(min - 1)),
         OptionKind::Choice(choices) => {
             (choices.iter().map(|c| Choice(c.id.clone())).find(|v| v != &item.value).unwrap(), Choice("invalid".into()))
         }
@@ -175,10 +168,26 @@ fn change(item: &DeviceOption) -> (OptionValue, OptionValue) {
 }
 
 #[test]
+fn older_control_transfer_devices_and_unidentified_keyboards_never_receive_hid_probes() {
+    let world = Arc::new(World::new());
+    let family = LegacyFamily::new(world.clone());
+    for pid in [0x0a60, 0x1b02, 0x1b04, 0x1b06, 0x1b07, 0x1b08, 0x1b09] {
+        let control = world.plug(HidInfo { product_id: pid, path: format!("control-{pid}"), ..descriptor(0x1b11) }, Sim::new(pid));
+        assert!(!Family::<dyn LightingDevice>::products(&family).contains(&pid));
+        assert!(!Family::<dyn KeyDevice>::products(&family).contains(&pid));
+        assert!(!Family::<dyn nocue_core::device::MeterDevice>::products(&family).contains(&pid));
+        assert!(Family::<dyn LightingDevice>::find(&family).unwrap().is_empty());
+        assert!(Family::<dyn KeyDevice>::find(&family).unwrap().is_empty());
+        assert!(Family::<dyn nocue_core::device::MeterDevice>::find(&family).unwrap().is_empty());
+        assert!(control.reports().is_empty());
+    }
+}
+
+#[test]
 fn only_known_lights_only_models_are_ever_offered() {
     let safe = [
         0x1b3b, 0xa34, 0x1b17, 0x1b37, 0x1b39, 0x1b3f, 0x1ba5, 0x1b36, 0x1b33, 0x1b13, 0x1b11, 0x1b82, 0x1b20, 0x1b44, 0x1bc6, 0x1b12,
-        0x1b2f, 0x1b32, 0x1b3c, 0x1b15, 0x1b40,
+        0x1b2f, 0x1b32, 0x1b3c, 0x1b15, 0x1b40, 0x1b3a, 0x1b14, 0x1b19, 0x1b22,
     ];
     let mut seen = HashSet::new();
     for m in MODELS {
@@ -205,7 +214,7 @@ fn lighting_alone_leaves_dpi_buttons_and_sniper_with_the_mouse() {
         assert!(Family::<dyn KeyDevice>::find(&family).unwrap().is_empty());
         let wanted = Options::from([("stage".into(), OptionValue::Number(1)), ("snap".into(), OptionValue::Switch(true))]);
         let dev = Family::<dyn LightingDevice>::open(&family, "legacy:mock", &wanted, &limit()).unwrap().unwrap();
-        assert!(dev.options().is_empty());
+        assert_eq!(dev.options().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["polling"]);
         let sabre = matches!(pid, 0x1b2f | 0x1b32);
         assert_eq!(dev.led_count(), if sabre { 4 } else { 15 });
         let frame = (0..dev.led_count() as u8).map(|n| Rgb::new(n + 1, 45, 67)).collect::<Vec<_>>();
@@ -224,6 +233,57 @@ fn lighting_alone_leaves_dpi_buttons_and_sniper_with_the_mouse() {
         }
         assert_eq!(plug.reports(), [padded(&[0x0e, 1]), padded(&[7, 5, 2, 0, 1]), padded(&colors), padded(&[7, 4, 1])]);
     }
+}
+
+#[test]
+fn early_mice_have_six_wire_addresses_and_never_take_dpi_control() {
+    for pid in [0x1b14, 0x1b19, 0x1b22] {
+        let (mut family, plug) = setup(pid);
+        family.simulate_blocked = false;
+        assert!(!Family::<dyn KeyDevice>::products(&family).contains(&pid));
+        let dev = open(&family);
+        let katar = pid == 0x1b22;
+        assert_eq!(dev.led_count(), if katar { 1 } else { 4 });
+        assert_eq!(dev.zones()[0].id, if katar { "logo" } else { "front" });
+        let frame = (1..=dev.led_count()).map(|n| Rgb::new(n as u8, 25, 200)).collect::<Vec<_>>();
+        dev.show(&frame, &limit()).unwrap();
+        dev.release(&limit()).unwrap();
+        let mut colors = vec![7, 0x22, 6, 1];
+        for slot in 1..=6 {
+            colors.push(slot);
+            colors.extend(match (katar, slot) {
+                (true, 1) => [1, 0, 0],
+                (false, 1..=4) => [slot, 25, 200],
+                _ => [0; 3],
+            });
+        }
+        assert_eq!(plug.reports(), [padded(&[0xe, 1]), padded(&[7, 5, 2, 0, 1]), padded(&colors), padded(&[7, 4, 1])]);
+    }
+}
+
+#[test]
+fn red_rapidfire_uses_three_long_planes_with_unused_channels_dark() {
+    let (family, plug) = setup(0x1b3a);
+    let dev = open(&family);
+    let mut frame = vec![Rgb::BLACK; dev.led_count()];
+    frame[0] = Rgb::new(10, 20, 30); // brightness key, address 137
+    dev.show(&frame, &limit()).unwrap();
+    dev.close();
+    let mut expected = vec![padded(&[0xe, 1]), padded(&[7, 5, 2, 0, 3])];
+    for plane in 1..=3 {
+        let mut last = padded(&[0x7f, 3, 48]);
+        if plane == 1 {
+            last[5 + 17] = 10;
+        }
+        expected.extend([
+            padded(&[0x7f, 1, 60]),
+            padded(&[0x7f, 2, 60]),
+            last,
+            padded(&[7, 0x28, plane, 3, if plane == 3 { 2 } else { 1 }]),
+        ]);
+    }
+    expected.push(padded(&[7, 4, 1]));
+    assert_eq!(plug.reports(), expected);
 }
 
 #[test]
@@ -251,7 +311,13 @@ fn k68_red_and_platinum_se_use_only_ordinary_key_lighting() {
         let (mut family, plug) = setup(pid);
         family.simulate_blocked = false;
         let dev = open(&family);
-        assert!(dev.options().is_empty());
+        let options = dev.options();
+        let expected: &[&str] = match pid {
+            0x1b3f => &["polling", "brightness", "mono"],
+            0x1ba5 => &["brightness", "mono"],
+            _ => &[],
+        };
+        assert_eq!(options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), expected);
         assert_eq!(dev.zones().len(), 1);
         let mut frame = vec![Rgb::BLACK; dev.led_count()];
         let slots = Map::new(model(pid), false).slots;
@@ -310,6 +376,10 @@ fn full_table_lifecycle_and_every_setting() {
         dev.show(&frame, &limit()).unwrap();
         let mut kept = 0;
         for item in dev.options() {
+            // Changing the USB interval hands the lights back. Start a fresh frame before testing live changes.
+            if !lock(&plug.firmware).active {
+                dev.show(&frame, &limit()).unwrap();
+            }
             let (good, bad) = change(&item);
             let before = plug.reports().len();
             assert_eq!(dev.set_option(&item.id, &bad, &limit()).unwrap_err().fault, Fault::NotAllowed);
@@ -539,7 +609,7 @@ fn disconnect_at_each_packet_including_open_and_handback() {
         let pid = m.pid;
         let count = match m.format {
             Format::Mat => 5,
-            Format::Mouse(MouseKind::DarkCore { .. }) => 6,
+            Format::Unlit => unreachable!(),
             Format::Stand | Format::ThreeZones | Format::Mouse(_) => 4,
             Format::Limited(_) => 8,
             Format::Red(model::Layout::Lux | model::Layout::K63) => 7,

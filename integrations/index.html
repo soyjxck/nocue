@@ -56,6 +56,7 @@
     <header>
       <h1>Tools &amp; integrations</h1>
       <p>Open an editor, connect an app or set up an assistant. This guide works offline. Opening it leaves your devices and settings unchanged.</p>
+      <a href="../docs/BLOCKERS.md">Check device limits and recovery options</a>
     </header>
 
     <section id="local" aria-labelledby="live-title">
@@ -64,7 +65,7 @@
       <div class="pair">
         <article>
           <h3>Live dashboard</h3>
-          <p>Check fan speeds, temperatures and alerts. Choose a scene or a layout for XENEON EDGE. See the <a href="displays/README.md">NEXUS and EDGE guide</a>.</p>
+          <p>Check fan speeds, temperatures and alerts. <a href="displays/index.html">Design a NEXUS or EDGE layout</a> or <a href="displays/index.html#elite">prepare an ELITE LCD startup GIF</a>. Saving the GIF to the cooler requires iCUE. See the <a href="displays/README.md">display guide</a>.</p>
           <div class="copy">
             <code id="dashboard">http://127.0.0.1:6744/</code>
             <button hidden type="button" data-copy="dashboard" aria-label="Copy dashboard address">Copy</button>
@@ -95,16 +96,17 @@
       <p>Both editors work in this browser. Save your work before closing the tab. You decide when to apply each export.</p>
       <div class="pair">
         <article>
-          <h3>Keyboard profiles</h3>
-          <p>Map keys and shortcuts for PowerToys Keyboard Manager. Save macro notes for extra buttons in noCUE. Back up your Windows map before replacing it.</p>
+          <h3>Keyboard and mouse profiles</h3>
+          <p>Record software macros or prepare a PowerToys map. Try an offline sample, or edit onboard names and colours on 13 keyboard IDs and seven mouse IDs. Four red-only keyboard IDs allow per-key brightness. The mice also support X/Y sensitivity, default DPI, lift distance and angle snapping.</p>
           <div class="actions">
             <a class="launch" href="keyboard/index.html">Open keyboard editor</a>
+            <a href="keyboard/onboard.html">Edit onboard profiles</a>
             <a href="keyboard/README.md" aria-label="Keyboard setup guide">Setup guide</a>
           </div>
         </article>
         <article>
           <h3>Headset EQ</h3>
-          <p>Compare five pairs of EQ settings with your own audio, then fine-tune ten bands. Listen locally in the browser. For system-wide EQ and headphone mixes, use Equalizer APO 1.2.1 or later.</p>
+          <p>Compare EQ settings and fine-tune ten bands. Open <strong>noCUE Audio</strong> from Start to apply the preset to one output using Equalizer APO, try the playback driver's own EQ on supported devices, or play a filtered copy on another output.</p>
           <div class="actions">
             <a class="launch" href="audio/index.html">Open EQ editor</a>
             <a href="audio/README.md" aria-label="Headset EQ setup guide">Setup guide</a>
@@ -173,7 +175,7 @@
         </article>
         <article>
           <h3>Smart lights</h3>
-          <p>Map active scenes and brightness to Hue, Nanoleaf and Govee on a trusted local network. The bridge needs Python 3.11 or later and <strong>Dashboard and API</strong>. Keep pairing files private.</p>
+          <p>Map active scenes and brightness to Hue, Nanoleaf and Govee, or use a separate OpenRGB server for compatible motherboard lighting. The bridge needs Python 3.11 or later and <strong>Dashboard and API</strong>. Keep pairing files private.</p>
           <a href="smart-lights/README.md">Set up smart lights</a>
         </article>
         <article>
@@ -182,11 +184,12 @@
           <div class="actions">
             <a class="launch" href="fan-control/index.html">Edit fan curves</a>
             <a href="fan-control/README.md">Set up Fan Control</a>
+            <a href="board-pwm/README.md">List AIMB-788 fan sensors and controls (read only)</a>
           </div>
         </article>
         <article>
           <h3>OpenRGB</h3>
-          <p>Turn on <strong>Settings → Local connections → OpenRGB</strong>. Use one local SDK client in Direct mode. Reconnect after changing devices. Quit the client before using the lighting studio.</p>
+          <p>Turn on <strong>Settings → Local connections → OpenRGB</strong>. Use up to four local SDK clients, each writing to different zones. Protocol v5 adds Static, Saved and hardware changes. Older clients use Direct and must reconnect after changing devices. Quit the client before using the lighting studio.</p>
           <code>127.0.0.1:6743</code>
         </article>
       </div>
@@ -198,13 +201,16 @@
       <div class="pair">
         <article>
           <h3>Import an iCUE profile</h3>
-          <p>Review an exported XML <code>.cueprofile</code>. Map supported lighting and key actions to an inactive scene in a new copy of your noCUE backup. Requires Python 3.10 or later.</p>
+          <p>Map lighting and key actions from an XML <code>.cueprofile</code> to an inactive scene in a copy of your backup. Compare iCUE cooling rules with saved noCUE profiles before linking one. Requires Python 3.10 or later.</p>
           <a href="migration/README.md">Review migration steps</a>
         </article>
         <article>
-          <h3>Firmware checks</h3>
+          <h3>Firmware and pairing</h3>
           <p>Check an offline USB ID with <code>nocuectl firmware 2B0D</code>. For a saved report, use the Python 3.11 checker. For a supported connected device, use <strong>Devices → Check with Corsair</strong>.</p>
-          <a href="firmware/README.md">Read the firmware guide</a>
+          <p>Open <strong>Devices → Pairing guide</strong> to pair a Bluetooth device through Windows. Three SLIPSTREAM keyboards also offer <strong>Start watch</strong>. Use the keyboard shortcut when prompted and wait for the receiver to confirm the new connection.</p>
+          <p>Windows can audit three historical mouse firmware packages. For one wired SABRE PRO CS upgrade, it can prepare a package and verify the returning mouse. The independent installer requires Linux with fwupd.</p>
+          <a href="firmware/README.md">Read the firmware and pairing guide</a>
+          <p><a href="slipstream/README.md">Check an existing IRONCLAW link</a>. Experimental repair supports only the original mouse and receiver. An interruption can require vendor recovery.</p>
         </article>
       </div>
     </section>

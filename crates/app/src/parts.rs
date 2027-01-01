@@ -25,6 +25,27 @@ pub struct AppParts {
     pub importer: Arc<dyn IcueImporter>,
 }
 
+/// Only the shipped tools can be opened from Settings. No paths or arguments
+/// come from device data, settings or the service.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Companion {
+    Guide,
+    Audio,
+    Presets,
+    Onboard,
+}
+
+impl Companion {
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::Guide => r"integrations\index.html",
+            Self::Audio => "nocue-audio.exe",
+            Self::Presets => r"integrations\audio\index.html",
+            Self::Onboard => r"integrations\keyboard\onboard.html",
+        }
+    }
+}
+
 /// What the app asks of the user's desktop. Tests and the demo have one of their own, which leaves the real one alone.
 /// Apart from the first two, everything here can take a while, so it is never called on the thread of the window.
 pub trait Desk: Send + Sync {
@@ -38,7 +59,7 @@ pub trait Desk: Send + Sync {
     }
     fn copy(&self, text: &str) -> bool;
     fn open_licence(&self) -> bool;
-    fn open_integrations(&self) -> bool {
+    fn open_companion(&self, _tool: Companion) -> bool {
         false
     }
     /// Only the real Windows desktop can open Corsair's fixed HTTPS address.

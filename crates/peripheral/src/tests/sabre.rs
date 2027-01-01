@@ -6,7 +6,7 @@ use nocue_core::{
     device::{Family, Fault, MeterDevice},
     hid::HidInfo,
     limit::Limit,
-    option::{OptionValue, Options},
+    option::{OptionKind, OptionValue, Options},
     sensor::SensorKind,
     state::DeviceKind,
 };
@@ -26,6 +26,7 @@ struct Mouse {
     level: u8,
     data: [u8; 256],
     ignored: bool,
+    miss_once: Option<u8>,
 }
 
 impl Mouse {
@@ -38,7 +39,7 @@ impl Mouse {
         for i in (12..32).step_by(4) {
             data[i..i + 4].copy_from_slice(&[15, 15, 0, 55]);
         }
-        Self { online, level, data, ignored: false }
+        Self { online, level, data, ignored: false, miss_once: None }
     }
 }
 
@@ -63,12 +64,16 @@ impl Firmware for Mouse {
             7 | 8 => {
                 let address = usize::from(bytes[4]);
                 let len = match address {
-                    0 | 2 | 4 | 10 | 0xab | 0xad | 0xaf | 0xb1 => 2,
-                    12 | 16 | 20 | 24 | 28 => 4,
+                    0 | 2 | 4 | 10 | 0xa9 | 0xab | 0xad | 0xaf | 0xb1 => 2,
+                    12 | 16 | 20 | 24 | 28 | 0x64 | 0x68 | 0x6c | 0x70 => 4,
                     _ => panic!("unexpected register"),
                 };
                 assert_eq!(usize::from(bytes[5]), len);
                 if bytes[1] == 8 {
+                    if self.miss_once == Some(bytes[4]) {
+                        self.miss_once = None;
+                        return Vec::new();
+                    }
                     assert!(bytes[6..16].iter().all(|&b| b == 0));
                     reply[6..6 + len].copy_from_slice(&self.data[address..address + len]);
                 } else {
@@ -256,6 +261,117 @@ fn bad_field_checks_and_asymmetric_dpi_are_never_overwritten() {
     assert!(!meter.options().iter().any(|o| matches!(o.id.as_str(), "motion.sync" | "dpi.1" | "dpi.step")));
     plug.firmware.lock().unwrap().data[0xb0] = 0;
     assert!(meter.set_option("angle.snapping", &switch(true), &soon()).is_err());
+    assert!(!plug.reports().iter().any(|q| q[1] == 7));
+}
+
+#[test]
+fn onboard_buttons_only_accept_reversible_mouse_actions_and_checked_debounce() {
+    for pid in [0x2B28, 0x2B2A, 0x2B29, 0x2B25, 0x2B34, 0x2B35] {
+        let world = World::new();
+        let [info, _] = infos(pid, "ABC123");
+        let mut mouse = Mouse::new(1, 88);
+        for (address, mask) in [(0x64, 2), (0x68, 4), (0x6c, 8), (0x70, 16)] {
+            mouse.data[address..address + 4].copy_from_slice(&[1, mask, 0, 84 - mask]);
+        }
+        mouse.data[0xa9..=0xaa].copy_from_slice(&[8, 77]);
+        let initial = mouse.data;
+        let plug = world.plug(info, mouse);
+        let family = family(&world, CALM);
+        let meter = family.meter(&family.found_meters()[0].id);
+        meter.read(&soon()).unwrap();
+        if matches!(pid, 0x2B2A | 0x2B34 | 0x2B35) {
+            thread::sleep(Duration::from_millis(210));
+            meter.read(&soon()).unwrap();
+        }
+        let change = |id, value| meter.set_option(id, &value, &soon());
+        let debounce = matches!(pid, 0x2B28 | 0x2B2A);
+        assert_eq!(plug.reports().iter().any(|r| r[4] == 0xa9), debounce);
+        assert!(!plug.reports().iter().any(|r| r[4] == 0x60));
+        assert_eq!(meter.options().iter().filter(|o| o.id.starts_with("button.")).count(), 4 + usize::from(debounce));
+        plug.clear();
+        assert!(change("button.left", choice("back")).is_err());
+        assert!(change("button.back", choice("left")).is_err());
+        assert!(change("button.middle", choice("disable")).is_err());
+        assert!(change("button.debounce", OptionValue::Number(21)).is_err());
+        assert!(plug.reports().is_empty());
+        for _ in 0..2 {
+            change("button.back", choice("forward")).unwrap();
+        }
+        assert_eq!(plug.reports().iter().filter(|r| r[1] == 7).count(), 1);
+        assert_eq!(&plug.firmware.lock().unwrap().data[0x6c..0x70], &[1, 16, 0, 68]);
+        change("button.back", choice("back")).unwrap();
+        if debounce {
+            change("button.debounce", OptionValue::Number(4)).unwrap();
+            assert_eq!(&plug.firmware.lock().unwrap().data[0xa9..=0xaa], &[4, 81]);
+            change("button.debounce", OptionValue::Number(8)).unwrap();
+        }
+        assert_eq!(plug.firmware.lock().unwrap().data, initial);
+        plug.clear();
+        for value in [[1, 2, 0, 82], [1, 8, 0, 0], [6, 8, 0, 71], [1, 1, 0, 83]] {
+            plug.firmware.lock().unwrap().data[0x6c..0x70].copy_from_slice(&value);
+            assert_eq!(change("button.back", choice("middle")).unwrap_err().fault, Fault::BadReply);
+        }
+        assert!(!plug.reports().iter().any(|r| r[1] == 7));
+        plug.firmware.lock().unwrap().ignored = true;
+        assert_eq!(change("button.middle", choice("back")).unwrap_err().fault, Fault::BadReply);
+        assert_eq!(meter.options().iter().find(|o| o.id == "button.middle").unwrap().value, choice("middle"));
+    }
+}
+
+#[test]
+fn an_interrupted_button_scan_can_finish_without_repeating_a_write_or_losing_the_original_value() {
+    let world = World::new();
+    let [info, _] = infos(0x2B2A, "ABC123");
+    let mut mouse = Mouse::new(1, 90);
+    mouse.data[0x64..0x6c].copy_from_slice(&[1, 2, 0, 82, 1, 4, 0, 80]);
+    mouse.miss_once = Some(0x68);
+    let plug = world.plug(info, mouse);
+    let family = family(&world, CALM);
+    let meter = family.meter(&family.found_meters()[0].id);
+    let read = || {
+        meter.read(&soon()).unwrap();
+        thread::sleep(Duration::from_millis(210));
+        meter.read(&soon()).unwrap();
+    };
+    read();
+    assert!(!meter.options().iter().any(|o| o.id == "button.middle"));
+    meter.set_option("button.right", &choice("back"), &soon()).unwrap();
+    plug.clear();
+    thread::sleep(Duration::from_millis(1010));
+    read();
+    let options = meter.options();
+    assert_eq!(options.iter().filter(|o| o.id == "button.right").count(), 1);
+    let right = options.iter().find(|o| o.id == "button.right").unwrap();
+    assert_eq!((right.usual.clone(), right.value.clone()), (choice("right"), choice("back")));
+    assert!(options.iter().any(|o| o.id == "button.middle"));
+    assert!(!plug.reports().iter().any(|q| q[1] == 7 || q[4] == 0x64));
+}
+
+#[test]
+fn receiver_refreshes_hardware_dpi_changes_without_writes() {
+    let world = World::new();
+    let [info, _] = infos(0x2B2A, "ABC123");
+    let plug = world.plug(info, Mouse::new(1, 90));
+    let family = family(&world, CALM);
+    let meter = family.meter(&family.found_meters()[0].id);
+    meter.read(&soon()).unwrap();
+    thread::sleep(Duration::from_millis(210));
+    meter.read(&soon()).unwrap();
+    {
+        let mut mouse = plug.firmware.lock().unwrap();
+        mouse.data[4..6].copy_from_slice(&[2, 83]);
+        mouse.data[20..24].copy_from_slice(&[31, 31, 0, 23]);
+    }
+    thread::sleep(Duration::from_millis(1010));
+    meter.read(&soon()).unwrap();
+    thread::sleep(Duration::from_millis(210));
+    meter.read(&soon()).unwrap();
+    let options = meter.options();
+    let stage = options.iter().find(|o| o.id == "dpi.step").unwrap();
+    assert_eq!(stage.value, choice("3"));
+    assert_eq!(stage.usual, choice("1"));
+    assert_eq!(options.iter().find(|o| o.id == "dpi.3").unwrap().value, OptionValue::Number(1600));
+    assert!(matches!(&stage.kind, OptionKind::Choice(c) if c[2].name == "3 (1600 DPI)"));
     assert!(!plug.reports().iter().any(|q| q[1] == 7));
 }
 

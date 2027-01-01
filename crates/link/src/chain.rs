@@ -12,7 +12,7 @@ pub(super) struct Item {
     pub index: u8,
     pub key: String,
     pub model: Model,
-    variant: u8,
+    pub variant: u8,
     pub name: String,
     pub leds: u16,
     pub lcd: bool,

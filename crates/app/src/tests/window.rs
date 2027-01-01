@@ -138,7 +138,7 @@ fn tab_reaches_everything_once() {
         (Page::Cooling, 12),
         (Page::Lighting, 13),
         (Page::Screen, 9),
-        (Page::Devices, 5),
+        (Page::Devices, 6), // Includes the offline pairing guide even with no wireless receiver attached.
         (Page::Sensors, 1),
         (Page::Settings, 8),
     ];
@@ -149,7 +149,7 @@ fn tab_reaches_everything_once() {
             // changes from one press to the next.
             // Settings now includes the integration guide and backup rows. Scrolling
             // would make two visits to the same control look like different stops.
-            let height = if page == Page::Settings { 2400.0 } else { 1300.0 };
+            let height = if page == Page::Settings { 2700.0 } else { 1300.0 };
             let s = Scene::new(Pc::Small, Case::Normal, (1000.0, height), 1.0).expect("a window in memory");
             s.service.set_config(|c| {
                 c.lighting.effect.kind = EffectKind::Temperature;

@@ -24,7 +24,7 @@ const NOT_READY: &str = "The device did not confirm its normal mode and firmware
 const PENDING: &str = "A firmware pause is still in effect. Finish or cancel the browser update before resuming.";
 const ACCESS: &str = "noCUE could not release every connection. Leave the browser updater closed and try resuming.";
 const TIME: Duration = Duration::from_secs(3);
-const WAIT: &str = "Leave the device unplugged with the updater closed for at least a minute. Then try again.";
+const WAIT: &str = "Only clear a permanently removed device. Wait for the updater to finish and a minute of successful scans.";
 const MISSING: Duration = Duration::from_secs(60);
 const MAX_GAP: Duration = Duration::from_secs(10);
 
@@ -131,7 +131,7 @@ fn readback_format(pid: u16, width: usize) -> Option<Wrapping> {
 
 /// Only a single, known wired command collection is eligible. Do not coalesce duplicate paths
 /// the way ordinary discovery can. Any ambiguous or inaccessible identity is a reason to wait.
-fn eligible(all: &[HidInfo], pid: u16) -> Option<&HidInfo> {
+fn eligible(all: &[HidInfo], pid: u16) -> Option<(&HidInfo, &HidInfo)> {
     let name = model(pid)?;
     let device = crate::by_product(pid)?;
     if device.name != name || device.kind() != kind(pid)? || device.has_battery || device.is_nameless || device.waits_for.is_some() {
@@ -147,14 +147,24 @@ fn eligible(all: &[HidInfo], pid: u16) -> Option<&HidInfo> {
         || info.input_len != info.output_len
         || !(info.input_len == 65 || device.keyboard().is_some() && matches!(info.input_len, 129 | 257 | 513 | 1025))
         || info.serial.as_ref() != Some(&serial)
-        || ports().any(|p| p.input_len == 0 && p.output_len == 0 && p.feature_len == 0)
+        // A second device may expose only part of its composite interface during a reset.
+        || ports().any(|p| {
+            p.path.is_empty()
+                || p.path.chars().any(char::is_control)
+                || p.usage_page == 0
+                || (p.input_len == 0 && p.output_len == 0 && p.feature_len == 0)
+                || p.serial != info.serial
+        })
+        || all.iter().any(|p| {
+            p.vendor_id == CORSAIR && p.product_id != pid && p.serial.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&serial))
+        })
     {
         return None;
     }
     let mut events = ports().filter(|p| p.usage_page == BRAGI && p.usage == EVENTS);
     let event = events.next()?;
-    (events.next().is_none() && event.serial == info.serial && event.path != info.path && (23..=1025).contains(&event.input_len))
-        .then_some(info)
+    (events.next().is_none() && !event.path.eq_ignore_ascii_case(&info.path) && (23..=1025).contains(&event.input_len))
+        .then_some((info, event))
 }
 
 impl PeripheralFamily {
@@ -212,7 +222,7 @@ impl PeripheralFamily {
     fn read_back(&self, gate: &Gate, target: &FirmwareTarget) -> Result<String, String> {
         let limit = Limit::time_only(TIME);
         self.drain(gate, target.pid, &limit)?;
-        let info = gate.fresh(target)?;
+        let (info, events) = gate.fresh(target)?;
         let format = readback_format(target.pid, info.input_len).ok_or(CHANGED)?;
         // The change lock and persistent reservation exclude all ordinary opens. This single
         // inspection deliberately bypasses Unit::open, login, lights and restoring saved options.
@@ -230,7 +240,16 @@ impl PeripheralFamily {
         };
         let result = read();
         wire.close();
-        result.map_err(|_| NOT_READY.into())
+        let value = result.map_err(|_| NOT_READY)?;
+        // Check persistence on both handoff and recovery. Do the final USB check
+        // after disk I/O so a slow read cannot hide a reset.
+        gate.confirm_saved(target)?;
+        // A reset or a second device arriving during the read invalidates the evidence.
+        // A new path between attempts is fine, but both collections must survive this one.
+        if gate.fresh(target)? != (info, events) {
+            return Err(CHANGED.into());
+        }
+        Ok(value)
     }
 }
 
@@ -245,7 +264,7 @@ impl FirmwareControl for PeripheralFamily {
         if !self.status().targets.contains(target) {
             return Err(CHANGED.into());
         }
-        let info = gate.fresh(target)?;
+        let (info, _) = gate.fresh(target)?;
         let place = self.units.of(&target.id);
         let limit = Limit::time_only(TIME);
         let held = lock_within(&place, &limit).map_err(|_| BUSY)?;
@@ -256,7 +275,7 @@ impl FirmwareControl for PeripheralFamily {
         drop(held);
         // Even when the disk is slow or unavailable, leave the device in normal service
         // until there is a durable marker. Any racing open must first register a permit.
-        gate.store.save(Some(target))?;
+        gate.store.save(target)?;
         {
             let mut state = lock(&gate.state);
             state.paused = Some(target.clone());
@@ -264,9 +283,13 @@ impl FirmwareControl for PeripheralFamily {
         }
         // The browser is offered only on this call's positive acknowledgement. A failed drain,
         // missing reply or changed version leaves the durable reservation for explicit recovery.
-        let version = self.read_back(gate, target)?;
+        let version = self.read_back(gate, target).inspect_err(|reason| {
+            lock(&gate.state).problem = Some(reason.clone());
+        })?;
         if version != target.version {
-            return Err(CHANGED.into());
+            let reason = "Firmware changed during handoff. Leave the updater closed and verify the device before resuming.";
+            lock(&gate.state).problem = Some(reason.into());
+            return Err(reason.into());
         }
         lock(&gate.state).problem = None;
         Ok(())
@@ -291,7 +314,7 @@ impl FirmwareControl for PeripheralFamily {
             lock(&gate.state).problem = Some(reason.into());
             return Err(reason.into());
         }
-        gate.finish()?;
+        gate.finish(target)?;
         Ok(found)
     }
 
@@ -305,17 +328,29 @@ impl FirmwareControl for PeripheralFamily {
             }
         }
         // No active probe or firmware read. A cached HID listing cannot authorize clearing.
+        gate.confirm_saved(target)?;
         gate.inspect()?;
         if !lock(&gate.state).removable(Instant::now()) {
             return Err(WAIT.into());
         }
-        gate.finish()
+        gate.finish(target)
     }
 }
 
 impl Gate {
-    fn finish(&self) -> Result<(), String> {
-        self.store.save(None)?;
+    fn confirm_saved(&self, target: &FirmwareTarget) -> Result<(), String> {
+        if matches!(self.store.load(), Ok(Some(saved)) if saved == *target) {
+            return Ok(());
+        }
+        let reason = "Cannot confirm the saved pause. Keep the updater closed and check the pause after restarting noCUE.";
+        lock(&self.state).problem = Some(reason.into());
+        Err(reason.into())
+    }
+
+    fn finish(&self, target: &FirmwareTarget) -> Result<(), String> {
+        self.store.clear_if(target).inspect_err(|_| {
+            lock(&self.state).problem = Some("Could not remove the saved pause. Keep the updater closed and try again.".into());
+        })?;
         let mut state = lock(&self.state);
         state.paused = None;
         state.problem = None;
@@ -323,16 +358,29 @@ impl Gate {
         Ok(())
     }
 
-    fn inspect(&self) -> Result<Vec<HidInfo>, String> {
-        let all = self.hid.enumerate_fresh(CORSAIR).map_err(|_| {
-            lock(&self.state).absent = None;
-            CHANGED
+    fn record_scan(&self, scan: DeviceResult<Vec<HidInfo>>) -> DeviceResult<Vec<HidInfo>> {
+        let all = scan.inspect_err(|_| {
+            let mut state = lock(&self.state);
+            state.absent = None;
+            state.eligible.clear();
         })?;
-        lock(&self.state).observe(&all, Instant::now());
+        let eligible = all
+            .iter()
+            .filter(|p| p.vendor_id == CORSAIR && p.usage_page == BRAGI && p.usage == QUESTIONS)
+            .filter(|p| eligible(&all, p.product_id).is_some_and(|(command, _)| command == *p))
+            .cloned()
+            .collect();
+        let mut state = lock(&self.state);
+        state.observe(&all, Instant::now());
+        state.eligible = eligible;
         Ok(all)
     }
 
-    fn fresh(&self, target: &FirmwareTarget) -> Result<HidInfo, String> {
+    fn inspect(&self) -> Result<Vec<HidInfo>, String> {
+        self.record_scan(self.hid.enumerate_fresh(CORSAIR)).map_err(|_| "Could not refresh USB devices. Check Devices again.".into())
+    }
+
+    fn fresh(&self, target: &FirmwareTarget) -> Result<(HidInfo, HidInfo), String> {
         let all = self.inspect()?;
         let matches = all.iter().filter(|p| p.vendor_id == CORSAIR && p.product_id == target.pid);
         if matches.clone().next().is_none() {
@@ -341,12 +389,12 @@ impl Gate {
         if matches.filter(|p| p.usage_page == BRAGI && p.usage == QUESTIONS).count() > 1 {
             return Err("More than one matching interface. Once the updater has closed, connect only the original device.".into());
         }
-        let info =
+        let (info, events) =
             eligible(&all, target.pid).ok_or("Cannot verify the USB interfaces. Wait for the updater to finish and check the cable.")?;
         if info.serial.as_deref() != target.id.split_once(':').map(|(_, serial)| serial) {
             return Err("A different device of this model is connected. Use the original device after the updater closes.".into());
         }
-        Ok(info.clone())
+        Ok((info.clone(), events.clone()))
     }
 
     pub(super) fn remember(&self, unit: &Unit) -> DeviceResult<()> {
@@ -372,18 +420,11 @@ impl Gate {
 
 impl HidSystem for Gate {
     fn enumerate(&self, vendor_id: u16) -> DeviceResult<Vec<HidInfo>> {
-        let mut all = self.hid.enumerate(vendor_id).inspect_err(|_| {
-            lock(&self.state).absent = None;
-        })?;
-        let eligible = all
-            .iter()
-            .filter(|p| p.usage_page == BRAGI && p.usage == QUESTIONS && model(p.product_id).is_some())
-            .filter(|p| eligible(&all, p.product_id) == Some(*p))
-            .cloned()
-            .collect();
-        let mut state = lock(&self.state);
-        state.observe(&all, Instant::now());
-        state.eligible = eligible;
+        if vendor_id != CORSAIR {
+            return self.hid.enumerate(vendor_id);
+        }
+        let mut all = self.record_scan(self.hid.enumerate(vendor_id))?;
+        let state = lock(&self.state);
         all.retain(|info| !state.blocks(info.product_id));
         Ok(all)
     }

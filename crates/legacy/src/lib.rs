@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Older Corsair peripherals. The lighting and key jobs share one connection per device.
+//! Older Corsair peripherals. The lighting or settings job shares a connection with the key job.
 //! There is no known firmware timeout after a crash.
 #![forbid(unsafe_code)]
 
@@ -16,7 +16,7 @@ mod wire;
 
 use keys::Controls;
 use layout::Map;
-use model::{Block, Format, MODELS, Model, MouseKind};
+use model::{Block, Format, MODELS, Model, SETTINGS};
 use nocue_core::{
     color::Rgb,
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, LedZone, LightingDevice},
@@ -56,7 +56,7 @@ fn bounded<'a, T>(mutex: &'a Mutex<T>, limit: &Limit) -> DeviceResult<MutexGuard
     }
 }
 
-/// Register the same family (or a clone) for both jobs.
+/// Register the same family (or a clone) for lights, meters and keys.
 #[derive(Clone)]
 pub struct LegacyFamily {
     hid: Arc<dyn HidSystem>,
@@ -85,7 +85,13 @@ fn key(info: &HidInfo) -> String {
 fn companion(all: &[HidInfo], info: &HidInfo, model: Model) -> Option<HidInfo> {
     info.serial.as_deref().filter(|s| !s.trim().is_empty())?;
     let same = |d: &&HidInfo| d.vendor_id == CORSAIR && d.product_id == info.product_id && d.serial == info.serial;
-    let min = if model.class() == 0xc0 { 21 } else { 5 };
+    let min = if model.class() == 0xc0 {
+        21
+    } else if model.dark_core() {
+        8
+    } else {
+        5
+    };
     let mut candidates = all
         .iter()
         .filter(same)
@@ -109,7 +115,7 @@ impl LegacyFamily {
         }
     }
 
-    fn scan(&self) -> DeviceResult<Vec<Entry>> {
+    fn scan(&self, keys: bool) -> DeviceResult<Vec<Entry>> {
         let all = self.hid.enumerate(CORSAIR)?;
         let mut entries = BTreeMap::new();
         for info in &all {
@@ -124,11 +130,11 @@ impl LegacyFamily {
                 Block::Ready => None,
                 #[cfg(test)]
                 _ if self.simulate_blocked => None,
-                _ if model.has_controls() => {
+                Block::OptionalKeyboard(_) => companion(&all, info, model),
+                Block::KeyboardControls(_) | Block::MouseButtons => {
                     let Some(d) = companion(&all, info, model) else { continue };
                     Some(d)
                 }
-                _ => continue,
             };
             entries.insert(info.path.clone(), (model, info, input));
         }
@@ -143,20 +149,35 @@ impl LegacyFamily {
             let found = Found { id: format!("legacy:{id}"), name: model.name.into(), parent: None, is_tested: false };
             result.push(Entry { found, info: (*info).clone(), model: *model, input: input.clone() });
         }
+        if keys {
+            result.extend(dark_core::meters(&all).into_iter().filter_map(|(found, info)| dark_core::managed(&all, &found, &info)));
+            result.retain(|e| e.input.is_some());
+        }
         Ok(result)
     }
 
     fn open_job(&self, id: &str, options: &Options, limit: &Limit, keys: bool) -> DeviceResult<Option<Arc<Handle>>> {
         limit.check()?;
-        let Some(entry) = self.scan()?.into_iter().find(|e| e.found.id == id && (!keys || e.input.is_some())) else { return Ok(None) };
+        let Some(entry) = self.scan(keys)?.into_iter().find(|e| e.found.id == id) else { return Ok(None) };
+        self.acquire(entry, options, limit, keys)
+    }
+
+    fn acquire(&self, entry: Entry, options: &Options, limit: &Limit, keys: bool) -> DeviceResult<Option<Arc<Handle>>> {
+        let id = &entry.found.id;
         let path = entry.info.path.clone();
         let mut devices = bounded(&self.devices, limit)?;
         devices.retain(|_, dev| dev.strong_count() != 0);
         if let Some(dev) = devices.get(&path).and_then(Weak::upgrade) {
             let mut roles = bounded(&dev.roles, limit)?;
             if roles.iter().any(|r| *r) && dev.check_input().is_ok() {
-                if dev.identity.id != id || dev.controls.as_ref().map(Controls::path) != entry.input.as_ref().map(|i| i.path.as_str()) {
+                if &dev.identity.id != id
+                    || dev.link.model.pid != entry.model.pid
+                    || dev.controls.as_ref().is_some_and(|c| Some(c.path()) != entry.input.as_ref().map(|i| i.path.as_str()))
+                {
                     return Err(gone());
+                }
+                if keys && dev.controls.is_none() {
+                    return Ok(None);
                 }
                 if roles[usize::from(keys)] {
                     return Err(DeviceError::not_allowed("This part of the device is already in use."));
@@ -167,6 +188,10 @@ impl LegacyFamily {
             }
         }
         let dev = self.connect(entry, options, limit)?;
+        if keys && dev.controls.is_none() {
+            dev.shutdown();
+            return Ok(None);
+        }
         lock(&dev.roles)[usize::from(keys)] = true;
         devices.insert(path, Arc::downgrade(&dev));
         Ok(Some(Arc::new(Handle { dev, keys, closed: AtomicBool::new(false) })))
@@ -174,7 +199,7 @@ impl LegacyFamily {
 
     fn connect(&self, entry: Entry, options: &Options, limit: &Limit) -> DeviceResult<Arc<Peripheral>> {
         let Entry { found, info, model, input } = entry;
-        if info.output_len != 65 || !(info.input_len == 65 || info.input_len == 0 && info.feature_len == 65) {
+        if !wire::control_reports(&info) {
             return Err(DeviceError::bad_reply("Unexpected report size for this device."));
         }
         limit.check()?;
@@ -188,18 +213,37 @@ impl LegacyFamily {
         let status = session.info(limit)?;
         let map = Map::new(model, status.iso);
         let mut settings = options::available(model, status.period);
-        let controls = if let Some(input) = input {
+        if model.format == Format::Unlit && settings.is_empty() {
+            return Err(DeviceError::bad_reply("Unknown keyboard polling rate."));
+        }
+        let listen = |input: HidInfo| {
             limit.check()?;
             let listener = self.hid.open(&input)?;
             if listener.info() != &input {
+                listener.close();
                 return Err(gone());
             }
-            let c = Controls::new(listener, model, &status, &map, limit)?;
-            options::controls(&mut settings, &c.bindings);
-            Some(c)
-        } else {
-            None
+            Controls::new(listener, model, &status, &map, limit)
         };
+        let controls = match input.map(listen).transpose() {
+            // These boards already support lights alone. A missing map or an inaccessible
+            // input collection must not revoke that capability or trigger any key writes.
+            Err(_) if matches!(model.block, Block::OptionalKeyboard(_)) => {
+                limit.check()?;
+                None
+            }
+            // A denied input collection still permits battery queries. Do not restore
+            // any mouse settings in this case, even if software DPI was enabled.
+            Err(_) if model.dark_core() => {
+                limit.check()?;
+                settings.clear();
+                None
+            }
+            result => result?,
+        };
+        if let Some(c) = &controls {
+            options::controls(model, &mut settings, &c.bindings);
+        }
         let commands = options::restore(model, &mut settings, options)?;
         // The listener must be running before the mouse can leave its own DPI settings.
         if controls.is_none() {
@@ -221,13 +265,13 @@ impl LegacyFamily {
 
 impl Family<dyn LightingDevice> for LegacyFamily {
     fn products(&self) -> Vec<u16> {
-        MODELS.iter().filter(|m| m.block == Block::Ready || m.has_controls()).map(|m| m.pid).collect()
+        MODELS.iter().map(|m| m.pid).collect()
     }
     fn name(&self) -> &str {
         "Corsair NXP"
     }
     fn find(&self) -> DeviceResult<Vec<Found>> {
-        Ok(self.scan()?.into_iter().map(|e| e.found).collect())
+        Ok(self.scan(false)?.into_iter().map(|e| e.found).collect())
     }
     fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn LightingDevice>>> {
         Ok(self.open_job(id, options, limit, false)?.map(|d| d as Arc<dyn LightingDevice>))
@@ -236,13 +280,13 @@ impl Family<dyn LightingDevice> for LegacyFamily {
 
 impl Family<dyn KeyDevice> for LegacyFamily {
     fn products(&self) -> Vec<u16> {
-        MODELS.iter().filter(|m| m.has_controls()).map(|m| m.pid).collect()
+        MODELS.iter().chain(SETTINGS).filter(|m| m.has_controls()).map(|m| m.pid).collect()
     }
     fn name(&self) -> &str {
         "Corsair NXP"
     }
     fn find(&self) -> DeviceResult<Vec<Found>> {
-        Ok(self.scan()?.into_iter().filter(|e| e.input.is_some()).map(|e| e.found).collect())
+        Ok(self.scan(true)?.into_iter().map(|e| e.found).collect())
     }
     fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn KeyDevice>>> {
         Ok(self.open_job(id, options, limit, true)?.map(|d| d as Arc<dyn KeyDevice>))
@@ -350,7 +394,7 @@ impl LightingDevice for Handle {
     }
     fn max_fps(&self) -> u32 {
         match self.link.model.format {
-            Format::Mouse(MouseKind::DarkCore { .. }) | Format::Full(_) | Format::Red(_) => 20,
+            Format::Full(_) | Format::Red(_) => 20,
             _ => 30,
         }
     }

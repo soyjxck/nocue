@@ -35,6 +35,8 @@ pub type Then = Box<dyn FnOnce(&mut App, Body)>;
 /// What a question shows besides its text.
 pub enum Body {
     Nothing,
+    /// Escape, Enter and the sole button all cancel the pending action.
+    Countdown,
     /// A line of text to fill in, and what may be wrong with it.
     Name {
         label: &'static str,
@@ -79,7 +81,7 @@ impl Question {
 
     pub fn can_accept(&self) -> bool {
         match &self.body {
-            Body::Nothing | Body::Review { .. } => true,
+            Body::Nothing | Body::Countdown | Body::Review { .. } => true,
             Body::Name { value, problem, .. } => problem(value).is_none(),
             Body::Import(plan) => plan.profiles.iter().chain(&plan.pictures).any(|t| t.on),
         }
@@ -187,11 +189,11 @@ impl Shell {
         data.set_title(question.title.as_str().into());
         data.set_text(question.text.as_str().into());
         data.set_accept(question.accept.into());
-        data.set_cancel("Cancel".into());
+        data.set_cancel(if matches!(question.body, Body::Countdown) { "" } else { "Cancel" }.into());
         data.set_can_accept(question.can_accept());
         let (mut entry, mut plan, mut notes, mut keys) = (None, None, &[][..], None);
         match &question.body {
-            Body::Nothing => {}
+            Body::Nothing | Body::Countdown => {}
             Body::Name { label, value, problem } => entry = Some((*label, value, problem(value))),
             Body::Import(import) => {
                 plan = Some(import);

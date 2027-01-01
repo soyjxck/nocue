@@ -13,11 +13,14 @@ use nocue_legacy::LegacyFamily;
 use nocue_nodes::LightingNodes;
 use nocue_peripheral::PeripheralFamily;
 
+const CONSUMER_HEADSETS: [u16; 12] = [0x0a06, 0x0a3b, 0x0a4d, 0x0a58, 0x0a5f, 0x0a61, 0x0a86, 0x0a87, 0x0a92, 0x1b1b, 0x1b1d, 0x2a13];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Core,
     Link,
     Hydro,
+    Asetek,
     Pro,
     Node,
     Lcd,
@@ -25,6 +28,7 @@ pub enum Kind {
     Legacy,
     Psu,
     Peripheral,
+    Scuf,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +46,10 @@ pub fn catalogue() -> Vec<Model> {
     let hid: Arc<dyn HidSystem> = Arc::new(World::new());
     let heads = HeadsetFamily::new(hid.clone());
     let radios = heads.receivers().products();
+    let meters = Family::<dyn MeterDevice>::products(&heads);
+    for pid in CONSUMER_HEADSETS {
+        assert!(meters.contains(&pid) && !radios.contains(&pid), "missing passive headset {pid:04x}");
+    }
     let legacy = LegacyFamily::new(hid.clone());
     let peripheral = PeripheralFamily::new(hid.clone());
     let mut result = Vec::new();
@@ -49,14 +57,12 @@ pub fn catalogue() -> Vec<Model> {
         (Core, nocue_cooler::commander_cores(hid.clone()).products(), &[][..]),
         (Link, nocue_link::link_hubs(hid.clone()).products(), &[]),
         (Hydro, nocue_hydro::hydros(hid.clone()).products(), &[0x0c2d, 0x0c14]),
+        (Asetek, nocue_hydro::AsetekCoolers::new(Arc::new(super::transport::asetek::Usb::default())).products(), &[]),
+        (Scuf, nocue_peripheral::SCUF_PRODUCTS.to_vec(), &[]),
         (Pro, nocue_nodes::commander_pros(hid.clone()).products(), &[]),
         (Node, LightingNodes::new(hid.clone()).products(), &[]),
         (Lcd, Family::<dyn ScreenDevice>::products(&LcdFamily::new(hid.clone())), &[]),
-        (
-            Headset,
-            [Family::<dyn LightingDevice>::products(&heads), Family::<dyn MeterDevice>::products(&heads), radios.clone()].concat(),
-            &[],
-        ),
+        (Headset, [Family::<dyn LightingDevice>::products(&heads), meters, radios.clone()].concat(), &[]),
         (
             Legacy,
             [
@@ -93,9 +99,19 @@ pub fn catalogue() -> Vec<Model> {
 }
 
 impl Model {
+    // The HS35 v3 has report 06 on interface 0. Other IDs use an arbitrary
+    // report number so a driver that guesses the HS35 layout fails this test.
+    pub fn consumer_report(self) -> Option<u8> {
+        (self.kind == Kind::Headset && CONSUMER_HEADSETS.contains(&self.pid)).then_some(if self.pid == 0x2a13 { 6 } else { 0x39 })
+    }
+
     /// These six use an ordinary input report. The DARK CORE SE uses features.
     pub fn legacy_battery_report(self) -> bool {
         self.kind == Kind::Legacy && matches!(self.pid, 0x1b35 | 0x1b64 | 0x1b45 | 0x1b50 | 0x1b8c | 0x1b8f)
+    }
+
+    pub fn dark_core_se(self) -> bool {
+        self.kind == Kind::Legacy && matches!(self.pid, 0x1b4b | 0x1b51)
     }
 
     pub fn sabre_v2(self) -> bool {
@@ -151,7 +167,7 @@ impl Model {
         match self.pid {
             0x1b3b | 0x0a34 => 0xc2,
             0x1b34 | 0x1b74 | 0x1b3c | 0x1b75 | 0x1b5d | 0x1b12 | 0x1b2e | 0x1b5a | 0x1b5c | 0x1b2f | 0x1b32 | 0x1b1e | 0x1b3e | 0x1b8b
-            | 0x1b4b | 0x1b51 => 0xc1,
+            | 0x1b4b | 0x1b51 | 0x1b22 | 0x1b14 | 0x1b19 => 0xc1,
             _ => 0xc0,
         }
     }
@@ -173,17 +189,23 @@ impl Model {
             }
             Link => (Some(0), 0xff42, 513, 513),
             Hydro => (Some(0), 0xff00, 65, 65),
+            Asetek => return vec![], // Bulk USB only. No HID interface.
+            Scuf => {
+                info.vendor_id = nocue_peripheral::SCUF_VENDOR;
+                (Some(4), 0xff42, 64, 64)
+            }
             Pro | Node => (Some(0), 0xffc0, 17, 65),
             Lcd => {
                 info.feature_len = 32;
                 (None, 0x0c, 512, 1024)
             }
             Psu => (None, 0xff00, 65, 65),
-            Legacy if matches!(pid, 0x1b4b | 0x1b51) => {
+            Legacy if self.dark_core_se() => {
                 info.feature_len = 65;
                 (Some(1), 0xffc2, 65, 65)
             }
             Legacy => (Some(u8::from(self.legacy_class() != 0xc2)), 0xffc2, 65, 65),
+            Headset if self.consumer_report().is_some() => (Some(if pid == 0x2a13 { 0 } else { interface }), 0x0c, 3, 0),
             Headset if self.format().is_some() => (Some(interface), 0xff42, 64, 64),
             Headset => (Some(interface), 0xffc5, 5, 20),
             Peripheral if self.sabre_v2() => {
@@ -210,8 +232,10 @@ impl Model {
         }
         for collection in &mut result {
             let mi = collection.interface.map_or_else(String::new, |n| format!("&mi_{n:02x}"));
-            collection.path =
-                format!(r"\\?\hid#vid_1b1c&pid_{pid:04x}{mi}#7&badcafe&{seed:016x}&0000#{{4d1e55b2-f16f-11cf-88cb-001111000030}}");
+            collection.path = format!(
+                r"\\?\hid#vid_{:04x}&pid_{pid:04x}{mi}#7&badcafe&{seed:016x}&0000#{{4d1e55b2-f16f-11cf-88cb-001111000030}}",
+                collection.vendor_id
+            );
         }
         result
     }

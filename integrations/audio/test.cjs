@@ -9,7 +9,7 @@ const vm = require("node:vm");
 const read = name => readFileSync(join(__dirname, name), "utf8");
 const page = read("index.html");
 const script = id => page.split('<script id="' + id + '">')[1].split("</script>")[0];
-const {render, reopen, curves} = vm.runInNewContext(script("filters") + "\n({render, reopen, curves})");
+const {render, reopen, curves, routeConfig} = vm.runInNewContext(script("filters") + "\n({render, reopen, curves, routeConfig})");
 const flat = {name: "Test", bands: curves.Flat, mix: "off", trim: 0};
 
 test("bundled filter files can be reopened and regenerated", () => {
@@ -50,6 +50,44 @@ test("rejects invalid gains, unexpected commands, paths and malformed profiles",
     for (const changed of [text.slice(0, -8), text + "Include: other.txt", text.replace("-2 dB", "12 dB"), "bad", "#".repeat(4097)]) {
         assert.throws(() => reopen(changed));
     }
+});
+
+const spare = "Speakers (Spare USB)";
+const headset = '耳机 (CORSAIR "MAX": USB)';
+test("Windows route uses distinct named stereo outputs and the preview's filter settings", () => {
+    for (const rate of [44100, 48000, 96000]) {
+        const bands = [-12, 12, 3, -2, 1, 0.5, -0.5, 1.5, 2, -1];
+        const config = JSON.parse(routeConfig({...flat, bands, trim: 2.5}, spare, headset, rate));
+        const {capture, playback, samplerate, resampler, enable_rate_adjust} = config.devices;
+        assert.equal(samplerate, rate);
+        assert.equal(enable_rate_adjust, true);
+        assert.equal(resampler.type, "AsyncSinc");
+        const wasapi = {type: "Wasapi", channels: 2, format: "F32", exclusive: false};
+        assert.deepEqual(capture, {...wasapi, device: spare, loopback: true});
+        assert.deepEqual(playback, {...wasapi, device: headset});
+        const frequencies = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+        const names = ["preamp", ...frequencies.map(hz => "eq" + hz)];
+        assert.deepEqual(config.pipeline, [{type: "Filter", channels: [0, 1], names}]);
+        assert.deepEqual(config.filters.preamp, {type: "Gain", parameters: {gain: -14.5}});
+        frequencies.forEach((freq, i) => assert.deepEqual(config.filters["eq" + freq], {
+            type: "Biquad", parameters: {type: "Peaking", freq, gain: bands[i], q: 1.4},
+        }));
+    }
+    const bypass = JSON.parse(routeConfig(flat, spare, headset, 48000));
+    assert.deepEqual(bypass.filters, {preamp: {type: "Gain", parameters: {gain: 0}}});
+});
+
+test("refuses default routes, feedback, substitutions, invalid profiles and unsupported mixes", () => {
+    for (const bad of ["", "default", spare, spare.toUpperCase(), "Speakers   (Spare USB)", "Speakers (USB\n)", "X ($samplerate$)",
+        "A".repeat(257) + " (USB)", "Speakers (USB)\u2028", null, ["Mic (USB)"]]) {
+        assert.throws(() => routeConfig(flat, spare, bad, 48000));
+    }
+    for (const rate of [-1, "48000", 22050, 0, NaN]) assert.throws(() => routeConfig(flat, spare, headset, rate));
+    for (const mix of ["stereo", "five", "seven"]) {
+        assert.throws(() => routeConfig({...flat, mix}, spare, headset, 48000), /Keep channel layout/);
+    }
+    assert.throws(() => routeConfig({...flat, trim: -1}, spare, headset, 48000));
+    assert.throws(() => routeConfig({...flat, bands: []}, spare, headset, 48000));
 });
 
 // DC gain only. Treat high shelves and delays as unity and evaluate exported
@@ -116,10 +154,25 @@ test("offline editor exports the displayed filters and reopens a selected file",
     vm.runInNewContext(script("filters") + "\n" + script("editor"), context);
     assert.equal(get("bands").children.length, 10);
     get("presets").children[1].onclick();
+    assert.ok(get("save-route").disabled);
+    get("spare").value = spare;
+    get("headphones").value = headset;
+    get("rate").value = "48000";
+    get("rate").onchange();
+    assert.equal(get("save-route").disabled, false);
+    assert.equal(get("wav-command").textContent, '.\\nocue-eq.exe "noCUE-My headset.txt" input.wav output.wav');
+    assert.equal(get("stream-command").textContent, '.\\nocue-eq.exe --stream "noCUE-My headset.txt" f32le 48000');
+    assert.equal(get("route-check").textContent, '.\\camilladsp.exe --check "noCUE-My headset.yml"');
+    get("save-route").onclick();
+    assert.equal(context.document.body.children[0].download, "noCUE-My headset.yml");
+    assert.equal(await blob.text(), get("route-preview").textContent);
+    assert.equal(JSON.parse(await blob.text()).filters.eq32.parameters.gain, curves.Bass[0]);
     get("mix").value = "seven";
     get("mix").onchange();
+    assert.ok(get("save-route").disabled);
+    assert.equal(get("route-preview").textContent, "");
     get("download").onclick();
-    assert.equal(context.document.body.children[0].download, "noCUE-My headset.txt");
+    assert.equal(context.document.body.children[1].download, "noCUE-My headset.txt");
     assert.equal(await blob.text(), get("preview").textContent);
     assert.equal(reopen(await blob.text()).mix, "seven");
     assert.equal(reopen(await blob.text()).bands[0], curves.Bass[0]);

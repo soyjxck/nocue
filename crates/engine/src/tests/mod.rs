@@ -278,6 +278,7 @@ impl Any {
         ChannelRule {
             kind: if self.chance(0.75) { RuleKind::Curve } else { RuleKind::Fixed },
             fixed_percent: self.percent(),
+            target_rpm: None,
             sensor_id: self.sensor(),
             points: self.many(9, |any| CurvePoint::new(any.temperature(), any.percent())),
         }

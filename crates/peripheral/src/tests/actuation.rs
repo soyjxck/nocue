@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Magnetic keyboards must confirm each table before a single primary assignment can change.
+//! Magnetic keyboards must confirm each table before a single assignment can change.
 use super::bench::*;
 use crate::model::by_product;
 use nocue_core::{color::Rgb, device::Fault, option::OptionValue};
@@ -9,7 +9,7 @@ use std::time::Duration;
 struct Magnetic {
     base: Bragi,
     at: usize,
-    on_primary: bool,
+    file: Option<u16>,
     data: Vec<u8>,
     size: usize,
     writes: usize,
@@ -20,19 +20,24 @@ impl Firmware for Magnetic {
     fn report(&mut self, bytes: &[u8], now: Duration) -> Vec<Vec<u8>> {
         let at = self.at;
         let q = &bytes[at..];
-        if q[..3] == [0x0D, 2, 0x32] {
-            self.on_primary = true;
+        if q[..2] == [0x0D, 2] && matches!(q[2], 0x32 | 0x38 | 0x33 | 0x39 | 0x48) {
+            self.file = Some(q[2].into());
+            if q[2] == 0x48 {
+                assert_eq!(&bytes[..at], &[0, 0, 1, 2]);
+            }
         }
         if q[..3] == [5, 1, 2] {
-            self.on_primary = false;
+            self.file = None;
         }
-        if self.on_primary && matches!(q[0], 6 | 7) {
+        if let Some(id) = self.file
+            && matches!(q[0], 6 | 7)
+        {
             assert_eq!(q[1], 2);
             assert_eq!(self.base.main().mode, 2);
             let part = if q[0] == 6 {
                 self.data.clear();
                 self.size = u32::from_le_bytes(q[2..6].try_into().unwrap()) as usize;
-                assert_eq!(self.size, self.base.main().files[&0x32].len());
+                assert_eq!(self.size, self.base.main().files[&id].len());
                 &q[6..]
             } else {
                 &q[2..]
@@ -41,10 +46,10 @@ impl Firmware for Magnetic {
             self.data.extend_from_slice(&part[..count]);
             assert!(part[count..].iter().all(|&byte| byte == 0));
             if self.size == self.data.len() {
-                assert_eq!(&self.data[..2], &[0x30, 0]);
+                assert_eq!(&self.data[..2], &[if id == 0x48 { 0x63 } else { 0x30 }, 0]);
                 self.writes += 1;
                 if !self.ignore {
-                    self.base.main().files.insert(0x32, self.data.clone());
+                    self.base.main().files.insert(id, self.data.clone());
                 }
             }
             let mut reply = vec![0; bytes.len()];
@@ -84,7 +89,7 @@ fn all_supported_keyboards_preserve_other_keys_and_confirm_the_change() {
             base.main().files.insert(id, table(product, mm));
         }
         let [main, events] = infos_of(product, "ABC123", width);
-        let plug = world.plug(main, Magnetic { base, at, on_primary: false, data: vec![], size: 0, writes: 0, ignore: false });
+        let plug = world.plug(main, Magnetic { base, at, file: None, data: vec![], size: 0, writes: 0, ignore: false });
         world.plug(events, Bragi::new(format(model), width));
         let family = family(&world, CALM);
         let id = family.found_lights()[0].id.clone();
@@ -110,17 +115,117 @@ fn all_supported_keyboards_preserve_other_keys_and_confirm_the_change() {
         expected[5] = 19;
         assert_eq!(plug.firmware.lock().unwrap().base.main().files[&0x32], expected);
         assert_eq!(plug.firmware.lock().unwrap().writes, 1);
+        let set = |id, n| lights.set_option(id, &OptionValue::Number(n), &soon());
+        assert_eq!(set("actuation.reset.4", 19).unwrap_err().fault, Fault::NotAllowed);
+        assert_eq!(set("actuation.secondary.4", 34).unwrap_err().fault, Fault::NotAllowed);
+        for (id, file, original, changed) in
+            [("actuation.reset.4", 0x38, 12, 18), ("actuation.secondary.reset.4", 0x39, 34, 15), ("actuation.secondary.4", 0x33, 35, 23)]
+        {
+            set(id, changed).unwrap();
+            set(id, changed).unwrap();
+            let mut expected = table(product, original);
+            expected[5] = changed as u8;
+            assert_eq!(plug.firmware.lock().unwrap().base.main().files[&file], expected);
+        }
+        assert_eq!(plug.firmware.lock().unwrap().writes, 4);
+        assert!(options().is_none()); // The two constraints leave just one choice.
+        let dual = |on| lights.set_option("actuation.dual.4", &switch(on), &soon());
+        dual(false).unwrap();
+        assert!(set("actuation.secondary.4", 35).is_err());
+        assert!(set("actuation.secondary.reset.4", 16).is_err());
+        change(20).unwrap();
+        assert!(dual(true).is_err());
+        change(19).unwrap();
+        dual(true).unwrap();
+        set("actuation.secondary.4", 35).unwrap();
+        set("actuation.reset.4", 12).unwrap();
+        let writes = plug.firmware.lock().unwrap().writes;
         plug.firmware.lock().unwrap().ignore = true;
         assert_eq!(change(21).unwrap_err().fault, Fault::BadReply);
         assert_eq!(options().unwrap().value, OptionValue::Number(19));
+        plug.firmware.lock().unwrap().base.main().files.get_mut(&0x39).unwrap()[4] = 0;
+        assert_eq!(change(22).unwrap_err().fault, Fault::BadReply);
+        plug.firmware.lock().unwrap().base.main().files.get_mut(&0x39).unwrap()[4] = 1;
         plug.firmware.lock().unwrap().base.main().files.get_mut(&0x33).unwrap()[3] = 0xFF;
         assert_eq!(change(22).unwrap_err().fault, Fault::BadReply);
-        assert_eq!(plug.firmware.lock().unwrap().writes, 2);
+        assert_eq!(plug.firmware.lock().unwrap().writes, writes + 1);
         lights.release(&soon()).unwrap();
         drop(hands);
         assert!(options().is_none());
         assert_eq!(plug.firmware.lock().unwrap().base.main().mode, 1);
     }
+}
+
+#[test]
+fn game_mode_rapid_trigger_is_scoped_to_the_checked_vanguard_pro_record() {
+    let world = World::new();
+    let model = by_product(0x2B0E).unwrap();
+    let mut base = Bragi::new(format(model), 1025);
+    fill(base.main(), model);
+    for (id, mm) in [(0x32, 20), (0x38, 12), (0x33, 35), (0x39, 34)] {
+        base.main().files.insert(id, table(0x2B0E, mm));
+    }
+    let initial = vec![0x63, 0, 1, 10, 0, 19, 0, 37, 0, 34, 0, 10, 5, 5];
+    base.main().files.insert(0x48, initial.clone());
+    base.main().properties.insert(0xe1, vec![1]);
+    let [main, events] = infos_of(0x2B0E, "ABC123", 1025);
+    let plug = world.plug(main, Magnetic { base, at: 4, file: None, data: vec![], size: 0, writes: 0, ignore: false });
+    let events = world.plug(events, Bragi::new(format(model), 1025));
+    let family = family(&world, CALM);
+    let id = family.found_lights()[0].id.clone();
+    let lights = family.lights(&id);
+    let keys = family.keys(&id);
+    let _hands = Hands::on(&keys);
+    let change = |id, value| lights.set_option(id, &value, &soon());
+    let toggle = |enabled| change("rapid.enabled", switch(enabled));
+    let number = |n| OptionValue::Number(n);
+    assert!(toggle(true).is_err());
+    eventually("rapid trigger", || {
+        lights.show(&vec![Rgb::WHITE; lights.led_count()], &soon()).unwrap();
+        lights.options().iter().any(|o| o.id == "rapid.enabled")
+    });
+    assert!(change("rapid.press", number(1)).is_err());
+    toggle(true).unwrap();
+    toggle(true).unwrap();
+    assert!(change("rapid.press", number(0)).is_err());
+    assert!(change("rapid.release", number(11)).is_err());
+    change("rapid.press", number(1)).unwrap();
+    change("rapid.release", number(10)).unwrap();
+    let mut expected = initial.clone();
+    expected[5] = 9;
+    expected[10] = 1;
+    expected[12..].copy_from_slice(&[1, 10]);
+    assert_eq!(plug.firmware.lock().unwrap().base.main().files[&0x48], expected);
+    change("rapid.press", number(5)).unwrap();
+    change("rapid.release", number(5)).unwrap();
+    toggle(false).unwrap();
+    assert_eq!(plug.firmware.lock().unwrap().base.main().files[&0x48], initial);
+    plug.firmware.lock().unwrap().ignore = true;
+    assert_eq!(toggle(true).unwrap_err().fault, Fault::BadReply);
+    assert!(!lights.options().iter().any(|o| o.id == "rapid.press"));
+    for index in [0, 2, 4, 5, 6, 8, 10, 11, 12, 13] {
+        let mut bad = initial.clone();
+        bad[index] = 0xff;
+        plug.firmware.lock().unwrap().base.main().files.insert(0x48, bad);
+        assert_eq!(toggle(true).unwrap_err().fault, Fault::BadReply);
+    }
+    plug.firmware.lock().unwrap().base.main().properties.insert(0xe1, vec![0]);
+    assert_eq!(toggle(true).unwrap_err().fault, Fault::NotAllowed);
+    let notify = || events.inject(event(format(model), 0, 1, &[0xe1, 0, 1, 0]));
+    notify(); // The notification alone must not turn a feature on.
+    eventually("hide Rapid Trigger outside Game Mode", || !lights.options().iter().any(|o| o.id.starts_with("rapid.")));
+    let mut active = initial;
+    active[3] = 20;
+    active[10] = 1;
+    active[11] = 20;
+    plug.firmware.lock().unwrap().base.main().files.insert(0x48, active);
+    plug.firmware.lock().unwrap().base.main().properties.insert(0xe1, vec![1]);
+    notify();
+    eventually("sensitivity only", || lights.options().iter().any(|o| o.id == "rapid.press"));
+    assert_eq!(toggle(false).unwrap_err().fault, Fault::NotAllowed);
+    assert_eq!(plug.firmware.lock().unwrap().writes, 7);
+    lights.release(&soon()).unwrap();
+    assert!(!lights.options().iter().any(|o| o.id.starts_with("rapid.")));
 }
 
 #[test]
@@ -141,4 +246,35 @@ fn flash_tap_checks_both_keys_and_never_assigns_the_same_key_twice() {
     assert_eq!(toy.property(0xFF), [22]);
     assert_eq!(toy.firmware().main().kept_writes, 2);
     assert_eq!(toy.mode(), 1);
+}
+
+#[test]
+fn flash_tap_uses_physical_keys_in_each_model_and_preserves_layout_specific_positions() {
+    for product in [0x1BC0, 0x2B14, 0x2B31, 0x2B0C, 0x2B0D, 0x2B0E, 0x2B0F, 0x2B21] {
+        let world = World::new();
+        let compact = product == 0x2B31;
+        let toy = Toy::plug_with(&world, by_product(product).unwrap(), "ABC123", |target| {
+            target.properties.insert(0xfe, vec![if compact { 44 } else { 80 }]);
+            target.properties.insert(0xff, vec![if compact { 40 } else { 79 }]);
+        });
+        let family = family(&world, CALM);
+        let lights = family.lights(&family.found_lights()[0].id);
+        let select = |key| lights.set_option("flash.key1", &choice(key), &soon());
+        let first = lights.options().into_iter().find(|o| o.id == "flash.key1").unwrap();
+        assert_eq!(first.kind.fits(&choice("82")), !compact);
+        assert_eq!(first.kind.fits(&choice("58")), !compact);
+        assert_eq!(first.kind.fits(&choice("89")), !matches!(product, 0x2B14 | 0x2B31 | 0x2B0C));
+        assert_eq!(first.kind.fits(&choice("73")), matches!(product, 0x1BC0 | 0x2B14 | 0x2B0C));
+        for key in ["49", "50", "57", "71", "83", "100", "108", "122", "130", "255"] {
+            assert_eq!(select(key).unwrap_err().fault, Fault::NotAllowed);
+        }
+        assert_eq!(select(if compact { "40" } else { "79" }).unwrap_err().fault, Fault::NotAllowed);
+        assert_eq!(toy.kept_writes(), 0);
+        select(if compact { "43" } else { "82" }).unwrap();
+        assert_eq!(toy.property(0xfe), [if compact { 43 } else { 82 }]);
+        toy.firmware().main().properties.insert(0xff, vec![255]);
+        assert_eq!(select("4").unwrap_err().fault, Fault::BadReply);
+        assert_eq!(toy.kept_writes(), 1);
+        assert_eq!(toy.mode(), 1);
+    }
 }

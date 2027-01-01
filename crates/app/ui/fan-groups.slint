@@ -81,6 +81,18 @@ export component FanGroupsPage inherits VerticalLayout {
         }
     }
     if root.has-group: Section {
+        Row {
+            title: "Case and radiator profile";
+            text: FanGroupsData.profile-hint;
+            is-first: true;
+            Button {
+                text: "Create profile";
+                enabled: root.editable && FanGroupsData.can-build-profile;
+                clicked => { FanGroupsData.build-profile(); }
+            }
+        }
+    }
+    if root.has-group: Section {
         title: "Fans";
         Soft {
             text: FanGroupsData.full ? "This group is full. Remove a fan to add another." :

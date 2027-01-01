@@ -7,7 +7,7 @@
 //! A receiver, and who is behind it.
 //!
 //! Only the receiver knows who is there, and it has to be asked. So it is a device of its own, and as long as it is open, its family finds what is
-//! behind it as well. It never pairs anything: iCUE does that, and the files 05 and 06, which hold the radio key, are never touched.
+//! behind it as well. It can confirm a new pairing made elsewhere while open. It never creates a pairing or opens the radio files 05 and 06.
 //!
 //! A mouse that sleeps does not answer. It counts as there for a while, so that nothing has to begin from the start when a hand comes back to it.
 use std::{
@@ -60,6 +60,21 @@ pub(crate) enum List {
     K57,
 }
 
+const K65_PLUS: &[u16] = &[0x2B10, 0x2B11, 0x2B23];
+
+impl Dongle {
+    // Check the dedicated receivers and the SLIPSTREAM generation without changing slot diagnostics.
+    fn can_verify(&self, child: &Child) -> bool {
+        match self.list {
+            List::One => K65_PLUS.contains(&child.product),
+            List::Many if self.products == [0x2B42] => child.product == 0x2B43,
+            List::Many if self.speech == Speech::First => child.model.speech == Speech::First && !K65_PLUS.contains(&child.product),
+            List::Many => child.model.speech != Speech::First,
+            List::K57 | List::Always(_) => false,
+        }
+    }
+}
+
 /// Everything goes to session 2, but for the login, which goes to session 1.
 const NEW: Speech = Speech::Session { number: 2, has_login: true };
 /// How long to wait for somebody who may well be asleep.
@@ -97,7 +112,7 @@ pub(crate) const DONGLES: &[Dongle] = &[
 pub(crate) struct Child {
     pub number: u8,
     pub model: &'static Model,
-    product: u16,
+    pub product: u16,
     /// What tells it from another one of its kind.
     pub key: Option<String>,
     presence: Presence,
@@ -116,9 +131,39 @@ struct Roster {
     unsupported: Vec<(u8, u16, u16)>,
     awake: u8,
     checked: Option<Instant>,
+    /// Slots added or replaced since the receiver opened, and the subset confirmed online at least once.
+    added: u8,
+    verified: u8,
 }
 
 impl Roster {
+    /// A second list must agree on slot, product and private identity in a poll that found the slot online.
+    /// A wake notification alone cannot confirm a pairing. After an unreadable list start with a fresh baseline.
+    fn track_pairings(&mut self, prior: &Self, dongle: &Dongle, online: u8) {
+        if prior.checked.is_none() || self.checked.is_none() {
+            return;
+        }
+        for child in &self.children {
+            if !dongle.can_verify(child)
+                || child.key.is_none()
+                || self.children.iter().any(|other| other.number != child.number && other.key == child.key)
+            {
+                continue;
+            }
+            let slot = 1 << child.number;
+            if prior.children.iter().any(|old| old.same(child)) {
+                self.added |= prior.added & slot;
+                self.verified |= prior.added & slot & (prior.verified | online);
+            } else {
+                // Multipoint can renumber the original peer. An anonymous entry may also have regained its ID.
+                let known = prior.children.iter().any(|old| old.key == child.key || old.key.is_none() && old.product == child.product);
+                if !known {
+                    self.added |= slot;
+                }
+            }
+        }
+    }
+
     fn readings(&self, list: List) -> Vec<Measured> {
         let flag = |id: String, name: String, on| Measured { id, name, kind: SensorKind::Switch, value: f64::from(on) };
         match list {
@@ -137,6 +182,14 @@ impl Roster {
                 // Neither the receiver's raw ID text nor a serial belongs in a reading.
                 let id = format!("radio.{slot}.{:04X}", child.product);
                 readings.push(flag(id, format!("{slot} · {} connected", child.model.name), connected));
+                if self.added & (1 << slot) != 0 {
+                    let id = format!("radio.new.{slot}.{:04X}", child.product);
+                    readings.push(flag(
+                        id,
+                        format!("{slot} · {} new pairing verified", child.model.name),
+                        self.verified & (1 << slot) != 0,
+                    ));
+                }
             } else if let Some((_, vendor, product)) = self.unsupported.iter().find(|(n, ..)| *n == slot) {
                 let id = format!("radio.{slot}.unsupported.{vendor:04X}.{product:04X}");
                 readings.push(flag(id, format!("{slot} · Unsupported {vendor:04X}:{product:04X} paired"), true));
@@ -207,12 +260,17 @@ impl Receiver {
             is_ending: AtomicBool::new(false),
             is_closed: AtomicBool::new(false),
         });
-        let result = receiver.ask_who_is_there(limit, true);
+        let result = receiver.ask_who_is_there(limit, None);
         // Without this it still tells the battery of everybody, but nobody would hear the buttons.
         if !matches!(dongle.list, List::K57)
-            && let Some(connection) = events.and_then(|info| hid.open(&info).ok())
+            && let Some(info) = events
+            && let Ok(connection) = hid.open(&info)
         {
-            *lock(&receiver.ear) = Ear::start(connection, Arc::downgrade(&receiver) as Weak<dyn Listener>).ok();
+            if connection.info() == &info {
+                *lock(&receiver.ear) = Ear::start(connection, Arc::downgrade(&receiver) as Weak<dyn Listener>).ok();
+            } else {
+                connection.close();
+            }
         }
         let result = result.and_then(|()| receiver.ask_who_is_awake(limit)).map(|bits| receiver.now_awake(bits, Duration::ZERO));
         if let Err(e) = result {
@@ -224,6 +282,33 @@ impl Receiver {
 
     pub fn can_hear(&self) -> bool {
         lock(&self.ear).is_some()
+    }
+
+    pub fn keyboard_keys(&self, child: &Child) -> bool {
+        matches!(self.dongle.list, List::Many | List::One)
+            && child.key.is_some()
+            && child.model.waits_for.is_none()
+            && child.model.products.contains(&child.product)
+            && self.button_reports()
+            && self.wire_to(child.number).ok().and_then(|wire| wire.wireless_keys(child.product)).is_some()
+    }
+
+    pub fn button_reports(&self) -> bool {
+        lock(&self.ear).as_ref().is_some_and(Ear::button_reports)
+    }
+
+    /// A slot can change owners between roster polls, even without a sleep event.
+    /// Check the original pairing again without calling back into units under their control locks.
+    pub fn confirm_child(&self, child: &Child, limit: &Limit) -> DeviceResult<()> {
+        let list = self.wire.call(limit).paired()?;
+        if child.key.is_some()
+            && self.is_awake(child.number)
+            && read_list(&list, self.dongle.list).is_some_and(|roster| roster.children.iter().any(|current| child.same(current)))
+        {
+            return Ok(());
+        }
+        self.ask_soon();
+        Err(DeviceError::lost("The wireless pairing changed. Reconnect the device."))
     }
 
     pub fn is_open(&self) -> bool {
@@ -357,7 +442,8 @@ impl Receiver {
         *lock(&self.due) = Instant::now();
     }
 
-    fn ask_who_is_there(&self, limit: &Limit, opening: bool) -> DeviceResult<()> {
+    /// At open there is no preceding poll of the connected slots.
+    fn ask_who_is_there(&self, limit: &Limit, online: Option<u8>) -> DeviceResult<()> {
         let next = match self.dongle.list {
             List::Always(model) => {
                 let child = Child { number: 1, model, product: 0, key: None, presence: Presence::Away };
@@ -368,13 +454,13 @@ impl Receiver {
                 // Some receivers require software mode to open the list initially.
                 // A background refresh must never take control or change a setting.
                 let list = match self.wire.call(limit).paired() {
-                    Err(e) if opening && e.fault == Fault::BadReply => {
+                    Err(e) if online.is_none() && e.fault == Fault::BadReply => {
                         self.take(limit)?;
                         self.wire.call(limit).paired()?
                     }
                     Err(e) if e.fault == Fault::BadReply => {
                         // The transport rejects impossible counts before we can parse the list.
-                        self.replace_roster(Roster::default());
+                        self.replace_roster(Roster::default(), 0);
                         return Ok(());
                     }
                     list => list?,
@@ -382,15 +468,16 @@ impl Receiver {
                 read_list(&list, kind).unwrap_or_default()
             }
         };
-        self.replace_roster(next);
+        self.replace_roster(next, online.unwrap_or_default());
         Ok(())
     }
 
-    fn replace_roster(&self, mut next: Roster) {
+    fn replace_roster(&self, mut next: Roster, online: u8) {
         let removed: Vec<_> = {
             // Keep attach() from registering a stale handle during the swap.
             let units = lock(&self.units);
             let mut previous = lock(&self.roster);
+            next.track_pairings(&previous, self.dongle, online);
             let mut unchanged = 0u8;
             for child in &mut next.children {
                 if let Some(old) = previous.children.iter().find(|old| child.same(old)) {
@@ -414,10 +501,12 @@ impl Receiver {
         }
         let refresh = {
             let roster = lock(&self.roster);
-            bits & !1 & !roster.awake != 0 || roster.checked.is_none_or(|when| when.elapsed() >= self.pace.roster)
+            // Confirm a new, connected peer at the next radio poll. Sleeping peers can wait until they wake.
+            let pending = roster.added & !roster.verified;
+            bits & !1 & (!roster.awake | pending) != 0 || roster.checked.is_none_or(|when| when.elapsed() >= self.pace.roster)
         };
         if refresh {
-            self.ask_who_is_there(limit, false)?;
+            self.ask_who_is_there(limit, Some(bits))?;
         }
         Ok(())
     }
@@ -434,9 +523,9 @@ impl Receiver {
         let mut bits = 0;
         for number in numbers {
             match greet(&self.wire_to(number)?, self.dongle.speech, &limit.at_most(ANSWER)) {
-                Ok(()) => bits |= 1 << number,
+                Ok(true) => bits |= 1 << number,
                 Err(e) if matches!(e.fault, Fault::ConnectionLost | Fault::Stopped) => return Err(e),
-                Err(_) => {}
+                Ok(false) | Err(_) => {}
             }
         }
         Ok(bits)
@@ -456,13 +545,13 @@ impl Receiver {
             || ask::<2>(&wire, 0x12, limit)? != Some(PRODUCT.to_le_bytes())
         {
             // A new or ambiguous identity is different from a keyboard that went to sleep.
-            self.replace_roster(Roster::default());
+            self.replace_roster(Roster::default(), 0);
             return Ok(0);
         }
         let Some(model) = by_product(PRODUCT) else { return Ok(0) };
         if !lock(&self.roster).children.iter().any(|child| child.number == number) {
             let child = Child { number, model, product: PRODUCT, key: None, presence: Presence::Away };
-            self.replace_roster(Roster { children: vec![child], ..Roster::default() });
+            self.replace_roster(Roster { children: vec![child], ..Roster::default() }, 0);
         }
         Ok(bits)
     }
@@ -506,11 +595,11 @@ impl Receiver {
     }
 }
 
-/// Without a word from the PC it may think that nobody is there.
-fn greet(wire: &Wire, speech: Speech, limit: &Limit) -> DeviceResult<()> {
+/// A refused heartbeat property is not evidence that a peer is online.
+fn greet(wire: &Wire, speech: Speech, limit: &Limit) -> DeviceResult<bool> {
     match speech {
-        Speech::First => wire.call(limit).ping(),
-        Speech::Session { .. } => ask::<1>(wire, 0xE1, limit).map(|_| ()),
+        Speech::First => wire.call(limit).ping().map(|()| true),
+        Speech::Session { .. } => ask::<1>(wire, 0xE1, limit).map(|reply| reply.is_some()),
     }
 }
 
@@ -624,7 +713,7 @@ fn read_list(list: &[u8], kind: List) -> Option<Roster> {
         addresses |= 1 << number;
         let vendor = u16::from_le_bytes(vendor);
         if vendor == crate::CORSAIR
-            && (!matches!(kind, List::One) || matches!(product, 0x2B10 | 0x2B11 | 0x2B23))
+            && (!matches!(kind, List::One) || K65_PLUS.contains(&product))
             && let Some(model) = by_product(product).filter(|model| model.has_battery)
         {
             let key = crate::sensible(std::str::from_utf8(id).ok());

@@ -1,0 +1,35 @@
+{
+  "devices": [
+    {
+      "type": "openrgb",
+      "vendor": "ASUS",
+      "name": "Example motherboard",
+      "leds": 12,
+      "default": "#FFE1BA",
+      "scenes": {
+        "night": "#000000",
+        "gaming": "#2277FF"
+      }
+    },
+    {
+      "type": "openrgb",
+      "vendor": "MSI",
+      "name": "Example graphics card",
+      "leds": 2,
+      "default": "#FFF0DD",
+      "scenes": {
+        "gaming": "#EE5544"
+      }
+    },
+    {
+      "type": "openrgb",
+      "vendor": "Gigabyte",
+      "name": "Example controller",
+      "leds": 8,
+      "default": "#FADCB9",
+      "scenes": {
+        "gaming": "#DD77FF"
+      }
+    }
+  ]
+}

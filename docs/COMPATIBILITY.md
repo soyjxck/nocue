@@ -2,13 +2,13 @@
 
 [Back to the README](../README.md) · [Cooling](#cooling) · [Cases](#cases) · [Power supplies](#power-supplies) · [Lighting and screens](#lighting-and-screens) · [Sensors](#sensors) · [Peripherals](#peripherals) · [Report a device](#report-a-device)
 
-**Windows x64 · 0.3.0 preview.** On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the 0.2.1 upgrade. That check covers one PC. The 0.2.2 and 0.3.0 additions have only been tested with simulated devices.
+**Windows x64 · [0.4.0 preview](DEVELOPMENT.md).** Changes since 0.3.0 have only been tested in simulation. On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the 0.2.1 upgrade. That check covers one PC. The 0.2.2 and 0.3.0 additions have only been tested with simulated devices.
 
 Search the [USB product index](USB.md) for an exact ID or check the [OpenLinkHub comparison](OPENLINKHUB.md) for gaps and limitations.
 
-For device versions, browser-based updates and the limits on cooling hardware, see [Device firmware without iCUE](FIRMWARE.md). noCUE's own updater only installs the Windows app and service.
+For device versions, browser-based updates and the limits on cooling hardware, see [Device firmware without iCUE](FIRMWARE.md) and [known limitations](BLOCKERS.md). noCUE's own updater only installs the Windows app and service.
 
-**0.3.0** · The service registers 254 of 301 named Corsair product IDs (242 in 0.2.2), including all 188 in OpenLinkHub’s registry. The count includes devices that only report readings and two deliberately refused coolers. Four SCUF IDs are counted separately.
+The 0.4.0 service registers 271 of 302 named Corsair product IDs (254 in 0.3.0), including all 188 in OpenLinkHub’s registry. The count includes devices that only report readings and two deliberately refused coolers. Four SCUF IDs are counted separately.
 
 ## Check your device
 
@@ -34,7 +34,7 @@ The Hydro driver uses three pump settings and runs fan curves on the cooler's ow
 
 **0.2.2 · [Older CoolIT Hydro models](../crates/hydro/src/coolit.rs)** — H80i, H100i, H100i GT, H110i GT and H110i on `0C04` can report coolant and firmware. A matching model code and exactly one temperature sensor are required. They appear under **Devices** as monitors. The driver leaves the fans, pump and lights alone. Other hardware with this ID, including Commander Mini, is excluded. The Asetek models with similar names use a different USB protocol.
 
-**0.2.2 · [Asetek Hydro models](../crates/hydro/src/asetek.rs)** — These nine models require an existing WinUSB connection. noCUE reads coolant temperature, pump speed and fan speeds. It leaves the pump, fan curves, alarms and lighting under the cooler’s control.
+**[Asetek Hydro models](../crates/hydro/src/asetek/control.rs)** require an existing WinUSB connection and fresh permission to control cooling. The 690LC driver programs one six-point coolant curve and a stepped pump. PRO uses seven points per fan and three pump modes. The cooler follows its own curves after handoff. There is no fan curve readback. Alarms and lighting stay unchanged.
 
 | Family | Models and USB product IDs | Fan speeds available |
 | --- | --- | --- |
@@ -60,7 +60,11 @@ Other cases can use supported controllers for attached fans or strips. For motor
 
 ## Power supplies
 
-**Monitoring only.** The PSU controls its fan and protection settings. A reported fan speed of 0 RPM is shown as a reading and does not trigger a case-fan alarm. A USB data connection or a supported LINK connection is required.
+Version 0.4.0 adds optional [rail voltage and current limits](../crates/psu/README.md) and a fixed-duty RPM check on supported USB HXi and RMi supplies. These checks leave the limits and fan mode unchanged.
+
+The PSU normally controls its own fan. Supported USB HXi and RMi models expose [fan recovery](../crates/psu/README.md) only after confirming an existing manual request. Protection settings remain read-only. A reported fan speed of 0 RPM is shown as a reading and does not trigger a case-fan alarm. A USB data connection or a supported LINK connection is required.
+
+In 0.4.0, USB HXi, RMi and AXi can preview a custom curve using the hottest PSU temperature. [Curve boost](../crates/psu/README.md) can only raise a verified manual request on an eligible HXi or RMi. AXi is preview-only. The last manual duty can persist after a disconnect or crash.
 
 | Connection | Supported models and USB product IDs |
 | --- | --- |
@@ -90,11 +94,13 @@ AXi monitoring requires a compatible serial or WinUSB driver already installed i
 
 **0.2.2** · Choose **Starting page** to open System, Cooling, Performance, Media controls or Custom. Each of the six Custom tiles can show a sensor, the lowest connected battery, a clock, the date or a preset button label. Unavailable readings show dashes. A blank tile ignores taps.
 
-Turn on **Allow taps, swipes and media controls** separately to swipe between pages and use the media buttons. Keep noCUE running and use [Key assignments](#key-assignments) to choose actions for the six shared status positions and the six media buttons. Touch requires a compatible input interface. Labels come from a list. Free text and brightness control are unavailable.
+Turn on **Allow taps, swipes and media controls** separately to swipe between pages and use the media buttons. Keep noCUE running and use [Key assignments](#key-assignments) to choose actions for the six shared status positions and the six media buttons. Touch requires a compatible input interface. Use the [display editor](../integrations/displays/README.md) to prepare six custom pages and import compatible OpenLinkHub layouts. Software dimming leaves hardware brightness unchanged.
 
 ## Sensors
 
-Windows supplies CPU and memory load. [Optional sensor sources](../crates/board/src/sensors.rs) include CPU temperature, CPU package power and memory temperatures through PawnIO, plus GPU readings through NVIDIA, AMD or Intel drivers. Available readings depend on the hardware and installed drivers.
+Version 0.4.0 can show [motherboard fan RPM](../crates/board/README.md#motherboard-fan-speeds) through selected WMI providers. The optional [Windows AIMB-788 inspector](../integrations/board-pwm/README.md) also reports firmware settings and temperature through SUSI4. Changing motherboard fan speeds on Windows requires a separate controller such as [Fan Control](../integrations/fan-control/README.md).
+
+Windows supplies CPU and memory load. The [sensor guide](../crates/board/README.md) covers GPU fallback, SSDs and optional external temperatures. Choose **Hotter of CPU and GPU** for a combined fan curve. [Optional sensor sources](../crates/board/src/sensors.rs) include CPU temperature, CPU package power and memory temperatures through PawnIO, plus GPU readings through NVIDIA, AMD or Intel drivers. Available readings depend on the hardware and installed drivers.
 
 **0.2.2** · The [dashboard, HTTP API, Prometheus and OpenRGB integrations](INTEGRATIONS.md) are optional and listen only on this PC’s loopback interface. Scenes can respond to the foreground app, running programs, session lock and display state.
 
@@ -105,6 +111,17 @@ Windows supplies CPU and memory load. [Optional sensor sources](../crates/board/
 | [USB and wireless mice and mats](../crates/peripheral/src/mice.rs), [keyboards](../crates/peripheral/src/keyboards.rs) and [receivers](../crates/peripheral/src/receiver.rs) | Selected models expose battery readings, lighting or settings such as DPI. MM700 RGB and MM700 3XL RGB have lighting support. Wireless keyboard features depend on the receiver. Check the wired USB ID for additional features. |
 | [Older USB peripherals](../crates/legacy/src/model.rs) | Examples include the MM800 RGB POLARIS, ST100 RGB and selected K65, K70, K95 and STRAFE models. Some require a second matching USB input interface. |
 | [Headsets and dedicated receivers](../crates/headset/src/model.rs) | Selected VOID, HS and VIRTUOSO models. Battery, microphone status, sidetone and lighting vary by model and connection. Where **Lights by noCUE** is offered, it starts off because turning it on can disable mute and volume controls. |
+
+### Additions in 0.4.0
+
+The [new controls by model](DEVELOPMENT.md#device-controls) include secondary actuation on four wired keyboards, Rapid Trigger on the wired VANGUARD 96 PRO, extra button assignments on selected wireless keyboards, SABRE V2 mouse remaps, SCUF controls and five more legacy device IDs. The versioned lists below describe earlier releases.
+
+- M65 RGB ULTRA, its wireless variant and DARKSTAR RGB WIRELESS add four configurable tilt gestures. Test the front and back directions before assigning important actions.
+- Twelve more headset or receiver IDs, including HS40 USB `0A06`, HS65 SURROUND `0A87` and the older [Gaming H2100 `1B1B` and H1500 `1B1D`](https://www.driverscloud.com/en/drivers/manufacturercat/557-23-1/corsair), can expose USB version and button activity through a matching input-only HID collection. The [HS35 v3 receiver report](https://github.com/Sapd/HeadsetControl/issues/594) documents one example. For the other eleven, the product ID alone identifies a candidate. Windows must provide a Consumer Control collection with no output or feature reports. An audio interface on its own is insufficient. None of these entries grants audio or firmware control.
+- **Devices → Pairing guide** offers Bluetooth pairing through Windows. [Start watch](CONTROL.md#wireless-pairing) checks new links after a physical shortcut on K70 CORE TKL WIRELESS `2B02`, VANGUARD 96 WIRELESS `2B0F` and VANGUARD AIR 99 `2B21`. A separate [experimental Windows tool](../integrations/slipstream/README.md) can repair an existing link between a wired IRONCLAW RGB WIRELESS `1B4C` and its original receiver `1B66`. It refuses replacements and Multipoint. An interrupted write may require vendor recovery.
+- The [onboard editor](../integrations/keyboard/README.md#onboard-lighting) supports names and static colours on K65 `1B17`, `1B37`, `1B39`, K70 `1B13`, `1B33`, `1B38`, original K95 `1B11` (three slots), K68 `1B4F` and original STRAFE `1B20` RGB keyboards. K63 `1B40`, K68 `1B3F` and STRAFE `1B15` and `1B44` have per-key red brightness. M65 `1B12`, M65 PRO RGB `1B2E`, original SCIMITAR RGB `1B1E` and SABRE RGB `1B14`, `1B19`, `1B2F` and `1B32` support per-stage colours, X/Y DPI and, with a fresh backup, a default enabled stage, lift distance and angle snapping. Check the firmware and layout restrictions before saving.
+- [noCUE Audio](../integrations/audio/README.md#single-output-eq-on-windows) supports one playback device through an existing Equalizer APO installation or a compatible stereo driver EQ. Driver adjustments last until you stop and restore them. A forced exit or disconnection can leave them in place.
+- The Windows [firmware helper](FIRMWARE.md) can audit historical packages for KATAR PRO XT, SABRE RGB PRO and SABRE PRO CS. It can prepare and verify one wired SABRE PRO CS `1B7A` upgrade. Only the separate Linux helper can request installation of that package through fwupd.
 
 ### Additions in 0.3.0
 
@@ -132,7 +149,7 @@ The [current USB index](USB.md) is generated from service registration. These ne
 - **[SABRE V2 PRO, MG and CF](../crates/peripheral/src/sabre.rs).** The cable and receiver IDs are `2B28` / `2B2A`, `2B29` / `2B34` and `2B25` / `2B35` respectively. Readings include battery, charging and receiver connection state. Available settings include five DPI stages with matching X and Y values, active stage, lift-off height, motion sync, angle snapping, ripple control and sleep. Polling rates from 1,000 to 8,000 Hz require the cable. noCUE checks the current value before changing an individual setting and verifies the result. It leaves profiles and button mappings alone.
 - **Headsets.** VOID, VOID PRO and VOID ELITE Surround `0A30`, `0A31`, `0A18`, `0A1E`, `0A1F`, `0A53` and `0A57` can report microphone boom position and firmware. Selected wireless VOID and HS70 models gain low battery indicators. HS80 RGB USB `0A88` can report the device version from its USB descriptor. It and selected VIRTUOSO and SE models can report microphone button activity. Neither a button press nor boom position confirms Windows mute status.
 - **Headset controls.** HS55 WIRELESS receiver `0A8F` and HS80 MAX and V2 receivers `0A97`, `2A0F`, `2A0C` and `2A1A` can offer a wheel-press assignment when Windows exposes the matching input interface and the headset sends events. VIRTUOSO XT, HS80 WIRELESS and HS80 MAX can light the microphone when unmuted during live lighting. A reported mute keeps it red. Headset EQ is unavailable.
-- **[SCUF ENVISION PRO](../crates/peripheral/src/scuf.rs).** Under vendor `2E95`, the original model uses cable `434D` or receiver `434E`. V2 uses cable `3A05` or receiver `3A08`. Both report battery and charging. The receiver must identify a matching controller on each read. noCUE leaves buttons, triggers, vibration and lighting unchanged.
+- **[SCUF ENVISION PRO](../crates/peripheral/src/scuf.rs).** Under vendor `2E95`, the original model uses cable `434D` or receiver `434E`. V2 uses cable `3A05` or receiver `3A08`. Both report battery and charging. The receiver must identify a matching controller on each read. After live consent and matching readback, supported settings include stick and trigger response, extra button assignments, static lighting and vibration.
 
 ### Key assignments
 

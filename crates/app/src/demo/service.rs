@@ -234,6 +234,9 @@ impl ServiceClient for DemoService {
                 Response::Error("Firmware updates are off in the demo.".into())
             }
             Request::StreamZone { .. } | Request::Identify { .. } | Request::CloseIcue | Request::Hands(_) => Response::Done,
+            Request::CalibrateFan { .. } => {
+                return Err("Active calibration needs a connected fan. The demo shows simulated readings.".into());
+            }
             Request::SetCooling(cooling) => {
                 config.cooling = cooling;
                 inside.store(config)
@@ -446,6 +449,7 @@ impl Inside {
         let catalog = Catalog::new();
         let config = NoCueConfig::clone(&self.config).with_group_rules();
         let profile = catalog.resolve(&config.cooling);
+        nocue_core::sensor::add_chip_max(&mut sensors, &mut values);
         let mut channels = Vec::new();
         for index in 0..=(if self.case == Case::SmallCooler { 3u8 } else { 6 }) {
             let is_pump = index == 0;
@@ -457,6 +461,7 @@ impl Inside {
             let (duty, follows) = match rule.kind {
                 _ if status != CoolingStatus::Normal => (100, None),
                 RuleKind::Fixed => (rule.fixed_percent, None),
+                RuleKind::Rpm => (super::rpm_duty(rule.target_rpm, 310.0, 17.4), None),
                 RuleKind::Curve => (values.get(sensor).map_or(100, |t| catalog.evaluate(&rule.points, *t)), Some(sensor.to_string())),
             };
             let duty = if is_pump { duty.max(MIN_PUMP_PERCENT) } else { duty };

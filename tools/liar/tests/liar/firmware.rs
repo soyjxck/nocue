@@ -37,6 +37,19 @@ impl Sim {
         }
     }
 
+    fn legacy_identity(&self) -> [u8; 65] {
+        let mut r = [0; 65];
+        r[1..3].copy_from_slice(&[0x0e, 1]);
+        // Earlier firmware on these keyboards cannot forward the optional keys.
+        let optional_keys = matches!(self.model.pid, 0x1b11 | 0x1b13 | 0x1b17 | 0x1b20 | 0x1b33 | 0x1b36 | 0x1b39);
+        r[9..11].copy_from_slice(&[if optional_keys { 0x30 } else { 23 }, 1]);
+        r[13..15].copy_from_slice(&[0x1c, 0x1b]);
+        r[15..17].copy_from_slice(&self.model.pid.to_le_bytes());
+        r[17] = 1;
+        r[21] = self.model.legacy_class();
+        r
+    }
+
     fn nodes(&mut self, q: &[u8]) -> Vec<u8> {
         let mut r = vec![0; 17];
         let port = usize::from(q[1]);
@@ -159,6 +172,30 @@ impl Firmware for Sim {
             Kind::Hydro => vec![self.hydro(q)],
             Kind::Node | Kind::Pro => vec![self.nodes(q)],
             Kind::Psu => vec![self.psu(q)],
+            Kind::Scuf => {
+                // A busy controller can report battery, but must never accept a settings or button write.
+                let paired = match model.pid {
+                    0x434e => Some(0x434du16),
+                    0x3a08 => Some(0x3a05),
+                    0x434d | 0x3a05 => None,
+                    _ => panic!("unrecognized SCUF model"),
+                };
+                let target = u8::from(paired.is_some());
+                assert_eq!(b.len(), 64);
+                assert_eq!(b[..3], [2, 8 | target, 2]);
+                assert!(b[4..].iter().all(|&byte| byte == 0));
+                let mut response = vec![0; 64];
+                response[..4].copy_from_slice(&[1, target, 2, 0]);
+                match (b[3], paired) {
+                    (0x13, None) => response[4..7].copy_from_slice(&[3, 7, 48]),
+                    (0x12, Some(child)) => response[4..6].copy_from_slice(&child.to_le_bytes()),
+                    (0x0f, _) => response[4..6].copy_from_slice(&782u16.to_le_bytes()),
+                    (0x10, _) => response[4] = 1,
+                    (3, _) => response[4] = 6,
+                    _ => panic!("forbidden SCUF command {:x?}", &b[..5]),
+                }
+                vec![response]
+            }
             Kind::Peripheral if model.sabre_v2() => {
                 let check = |bytes: &[u8]| bytes.iter().fold(0x55u8, |sum, &byte| sum.wrapping_sub(byte));
                 assert_eq!(b.len(), 17);
@@ -171,7 +208,9 @@ impl Firmware for Sim {
                     }
                     [8, 4, 0, 0, 0, 0] => response[5..10].copy_from_slice(&[4, 75, 0, 0x0f, 0xa0]),
                     // Invalid field checksums must disable settings without disabling battery readings.
-                    [8, 8, 0, 0, 0 | 2 | 4 | 10 | 0xab | 0xad | 0xaf | 0xb1, 2] | [8, 8, 0, 0, 12 | 16 | 20 | 24 | 28, 4] => {}
+                    [8, 8, 0, 0, 0 | 2 | 4 | 10 | 0xab | 0xad | 0xaf | 0xb1, 2]
+                    | [8, 8, 0, 0, 12 | 16 | 20 | 24 | 28 | 0x64 | 0x68 | 0x6c | 0x70, 4] => {}
+                    [8, 8, 0, 0, 0xa9, 2] if matches!(model.pid, 0x2b28 | 0x2b2a) => {}
                     _ => panic!("unexpected SABRE command {b:x?}"),
                 }
                 response[16] = check(&response[..16]);
@@ -196,17 +235,30 @@ impl Firmware for Sim {
                 answer[5..7].copy_from_slice(&[3, 1]);
                 vec![answer]
             }
-            Kind::Legacy => match q {
-                [0x0e, 1, ..] => {
-                    let mut r = vec![0; 65];
-                    r[1..3].copy_from_slice(&q[..2]);
-                    r[9..11].copy_from_slice(&[23, 1]);
-                    r[13..15].copy_from_slice(&[0x1c, 0x1b]);
-                    r[15..17].copy_from_slice(&model.pid.to_le_bytes());
-                    r[17] = 1;
-                    r[21] = model.legacy_class();
-                    vec![r]
+            Kind::Legacy if model.dark_core_se() => {
+                // The SE uses feature reports for reads. No lighting, pairing or profile writes.
+                match q {
+                    [7, 4, 1 | 2, ..]
+                    | [7, 0x13, 0xd0..=0xd3, 0, 0, ..]
+                    | [7, 0x13, 2, 0, 0..=3, ..]
+                    | [7, 0x13, 3, 0, 3..=4, ..]
+                    | [7, 0x13, 4, 0, 0..=1, ..] => {}
+                    [7, 0x0a, ..] if model.pid == 0x1b4b => {}
+                    [7, 0x40, 9, 0, ..] => {
+                        for [button, route] in q[4..22].as_chunks::<2>().0 {
+                            assert!(matches!(*route, 0xc0 | 0xc1 | 0x40));
+                            if *button <= 3 {
+                                assert_eq!(*route, 0xc0);
+                            }
+                        }
+                        assert!(q[22..].iter().all(|&b| b == 0));
+                    }
+                    _ => panic!("forbidden DARK CORE SE command {:x?}", &q[..5]),
                 }
+                vec![]
+            }
+            Kind::Legacy => match q {
+                [0x0e, 1, ..] => vec![self.legacy_identity().to_vec()],
                 [7, 4, 1 | 2, ..]
                 | [7, 5, 2, 0, 1 | 3 | 4, ..]
                 | [7, 0x22 | 0x25 | 0x28 | 0x27 | 0x0a | 0x13 | 0x30 | 0x40 | 0x48 | 0xa6 | 0xaa, ..]
@@ -226,9 +278,16 @@ impl Firmware for Sim {
 
     fn get_feature(&mut self, r: &mut [u8], _: Duration) -> DeviceResult<()> {
         if self.model.kind == Kind::Legacy {
+            assert!(self.model.dark_core_se());
+            assert_eq!(r, &[0; 65]);
             r[1] = 0x0e;
             r[2] = self.page as u8;
-            r[5] = if self.page == 0x51 { 2 } else { 3 };
+            match self.page {
+                1 => r.copy_from_slice(&self.legacy_identity()),
+                0x50 => r[5..7].copy_from_slice(&[3, 2]),
+                0x51 if self.model.pid == 0x1b51 => r[5] = 2,
+                _ => panic!("unexpected DARK CORE SE feature"),
+            }
             return Ok(());
         }
         assert_eq!(self.model.kind, Kind::Lcd);
@@ -241,8 +300,9 @@ impl Firmware for Sim {
     }
     fn set_feature(&mut self, q: &[u8], _: Duration) -> DeviceResult<()> {
         if self.model.kind == Kind::Legacy {
-            assert!(matches!(self.model.pid, 0x1b4b | 0x1b51));
-            assert!(matches!(q, [0, 0x0e, 0x50 | 0x51, ..]) && q[3..].iter().all(|&v| v == 0));
+            assert!(self.model.dark_core_se());
+            assert!(matches!(q, [0, 0x0e, 1 | 0x50 | 0x51, ..]) && q[3..].iter().all(|&v| v == 0));
+            assert!(q[2] != 0x51 || self.model.pid == 0x1b51);
             self.page = q[2].into();
             return Ok(());
         }

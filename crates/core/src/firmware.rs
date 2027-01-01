@@ -102,7 +102,9 @@ impl FirmwareState {
 
 pub trait FirmwareStore: Send + Sync {
     fn load(&self) -> Result<Option<FirmwareTarget>, String>;
-    fn save(&self, paused: Option<&FirmwareTarget>) -> Result<(), String>;
+    fn save(&self, paused: &FirmwareTarget) -> Result<(), String>;
+    /// Compare and clear under the same writer lock. Never erase a different reservation on resume.
+    fn clear_if(&self, expected: &FirmwareTarget) -> Result<(), String>;
 }
 
 pub trait FirmwareControl: Send + Sync {

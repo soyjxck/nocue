@@ -1,0 +1,135 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; base-uri 'none'; form-action 'none'">
+  <title>noCUE · Display editor</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="profiles.js"></script>
+  <script defer src="editor.js"></script>
+  <script defer src="elite.js"></script>
+</head>
+<body>
+  <header>
+    <strong>noCUE</strong>
+    <nav aria-label="Tools"><a href="#nexus">NEXUS</a><a href="#elite">ELITE LCD</a><a href="#keyboard">Keyboard artwork</a></nav>
+  </header>
+  <main>
+    <section id="nexus">
+      <div class="kicker">iCUE NEXUS · 640 × 48</div>
+      <h1>Build a display page</h1>
+      <p>This editor works offline. Start with the example, open a saved code or choose an OpenLinkHub JSON file.</p>
+      <details>
+        <summary>Import a profile or edit a page code</summary>
+        <div class="row">
+          <label>OpenLinkHub profile<input type="file" id="profile" accept=".json,application/json"></label>
+          <label id="choose" hidden>Choose a screen<select id="catalog"></select></label>
+        </div>
+        <div class="row">
+          <label class="stretch">Existing page code<input id="paste" maxlength="200" autocomplete="off" spellcheck="false"></label>
+          <button id="load">Open code</button>
+        </div>
+        <p id="importError" role="alert"></p>
+      </details>
+      <p id="warnings" role="status"></p>
+      <div class="row">
+        <label class="stretch">Page name<input id="name" maxlength="48" autocomplete="off"></label>
+        <label>Background<input type="color" id="background"></label>
+        <button id="add">+ Add tile</button>
+      </div>
+      <figure>
+        <canvas width="640" height="48" id="preview" aria-label="Approximate page preview with simulated values"></canvas>
+        <figcaption>Example readings · The device uses its own pixel font and live data.</figcaption>
+      </figure>
+      <div id="tiles"></div>
+      <p>Large values hide the label. Use the exact noCUE ID for a custom sensor. Imported buttons are text only. Only page links respond to taps on these pages.</p>
+      <div class="row">
+        <label class="stretch">Page code<textarea id="code" readonly rows="3" spellcheck="false"></textarea></label>
+        <button class="primary" id="copy">Copy code</button>
+      </div>
+      <p id="status" role="status"></p>
+      <ol>
+        <li>Open <b>Devices → iCUE NEXUS</b> in noCUE. Paste this code into a <b>Page 1–6 code</b> field and save it.</li>
+        <li>Choose that number as the <b>Starting page</b> and enable <b>Show dashboard</b>. Touch is optional.</li>
+      </ol>
+    </section>
+    <section id="elite">
+      <div class="kicker">ELITE LCD · 480 × 480</div>
+      <h2>Prepare a startup picture</h2>
+      <p>Frame a picture or animation for the round display. This editor works offline and only creates a file. Saving it to the cooler requires iCUE.</p>
+      <div class="art">
+        <div class="eliteControls">
+          <label>PNG, JPEG or GIF up to 32 MiB<input type="file" id="eliteFile" accept="image/png,image/jpeg,image/gif"></label>
+          <p id="eliteInfo"></p>
+          <fieldset id="eliteSettings" disabled>
+            <legend>Framing</legend>
+            <div class="row">
+              <label>Size<select id="eliteFit">
+                <option value="fill">Fill circle</option><option value="fit">Fit inside circle</option>
+              </select></label>
+              <label>Rotate<select id="eliteTurn">
+                <option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>
+              </select></label>
+              <label>Background<input type="color" id="eliteMatte" value="#000000"></label>
+            </div>
+            <div class="row">
+              <label>Zoom<input type="range" id="eliteZoom" min="100" max="300" value="100"></label>
+              <label>Horizontal position<input type="range" id="eliteX" min="-100" max="100" value="0"></label>
+              <label>Vertical position<input type="range" id="eliteY" min="-100" max="100" value="0"></label>
+            </div>
+            <div id="eliteMotion" class="row" hidden>
+              <label>Frame rate limit<select id="eliteRate">
+                <option value="25">25 fps</option><option value="20">20 fps</option><option value="10">10 fps</option><option value="5">5 fps</option>
+              </select></label>
+              <label>Last frame<input id="eliteLast" type="number" min="1" max="600" value="1"></label>
+            </div>
+          </fieldset>
+          <div class="row">
+            <button class="primary" id="eliteMake" disabled>Prepare GIF</button>
+            <button id="eliteCancel" hidden>Cancel</button>
+            <a id="eliteSave" download="noCUE-ELITE-480x480.gif" hidden>Save GIF</a>
+            <button id="elitePng" disabled>Save first frame as PNG</button>
+          </div>
+          <p id="eliteStatus" role="status"></p>
+        </div>
+        <figure>
+          <canvas width="480" height="480" id="elitePreview" aria-label="Round crop of the first frame"></canvas>
+          <img id="eliteResult" alt="Converted GIF on the round display" width="480" height="480" hidden>
+          <figcaption>Round preview · The file is square.</figcaption>
+          <button id="elitePlay" hidden>Play GIF</button>
+        </figure>
+      </div>
+      <ol>
+        <li>Choose <b>Prepare GIF</b> and then <b>Save GIF</b>. The editor limits the export to 30 MB.</li>
+        <li>Keep a copy of your previous artwork. Open iCUE and wait for noCUE to release control. In <b>Hardware Screen</b> for the ELITE LCD, import the GIF and choose <b>Save</b>. Look under <b>Device Memory Mode</b> in newer versions.</li>
+      </ol>
+    </section>
+    <section id="keyboard">
+      <div class="kicker">Keyboard displays · PNG</div>
+      <h2>Make a key or screen label</h2>
+      <p>Use the pixel size requested by your keyboard or key editor. This saves a static picture for you to import. It never connects to the keyboard.</p>
+      <div class="art">
+        <div id="fields">
+          <div class="row">
+            <label>Title<input id="title" value="Focus" maxlength="32"></label>
+            <label>Subtitle<input id="subtitle" value="DESK 01" maxlength="32"></label>
+          </div>
+          <div class="row">
+            <label>Width<input type="number" id="width" min="32" max="1024" value="144"></label>
+            <label>Height<input type="number" id="height" min="32" max="1024" value="144"></label>
+            <label>Ink<input type="color" id="ink" value="#73eed6"></label>
+            <label>Paper<input type="color" id="paper" value="#101a29"></label>
+          </div>
+          <div class="row">
+            <button id="png" class="primary">Save PNG</button>
+            <span id="artStatus" role="status"></span>
+          </div>
+        </div>
+        <canvas id="art" width="144" height="144" aria-label="Key or screen artwork preview"></canvas>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -3,6 +3,7 @@
 // renderImageToBytes, setupLCD, transfer and Stop (GPL-3.0-or-later).
 // https://github.com/jurkovic-nikola/OpenLinkHub
 mod dashboard;
+mod design;
 mod font;
 mod layout;
 mod touch;
@@ -283,7 +284,7 @@ impl ScreenDevice for Nexus {
     }
 
     fn show_jpeg(&self, _: &[u8], _: &Limit) -> DeviceResult<()> {
-        Err(DeviceError::not_allowed("The iCUE NEXUS shows system readings only."))
+        Err(DeviceError::not_allowed("Choose a dashboard page for the iCUE NEXUS."))
     }
 
     fn set_brightness(&self, percent: u8, limit: &Limit) -> DeviceResult<()> {

@@ -29,6 +29,22 @@ fn clean(cooling: CoolingConfig) -> CoolingConfig {
     RULES.normalize(NoCueConfig { cooling, ..Default::default() }).cooling
 }
 
+#[test]
+fn rpm_survives_settings_roundtrip_and_corrupt_targets_revert_to_full() {
+    let request = ChannelRule { kind: RuleKind::Rpm, fixed_percent: 10, target_rpm: Some(1350), ..Default::default() };
+    let config = NoCueConfig { cooling: with_fans(request.clone()), ..Default::default() };
+    let saved = RULES.to_json(&config);
+    assert_eq!(parse(&saved).cooling.profiles[0].fans, ChannelRule { fixed_percent: 100, ..request });
+    for invalid in ["0", "299", "6001"] {
+        let broken = saved.replace("1350", invalid);
+        assert_eq!(parse(&broken).cooling.profiles[0].fans, ChannelRule::default(), "{invalid}");
+    }
+    // A bad type or integer overflow invalidates the document so the settings store can try its backup.
+    for invalid in ["null", "-1", "65536", "1.25", "false"] {
+        assert!(RULES.parse(&saved.replace("1350", invalid)).is_err(), "{invalid}");
+    }
+}
+
 fn clean_points(points: &[(f64, u8)]) -> Vec<(f64, u8)> {
     clean(with_fans(curve(ids::COOLANT, points))).profiles[0].fans.points.iter().map(|p| (p.temperature, p.percent)).collect()
 }
@@ -258,7 +274,10 @@ fn is_device(id: &str) -> bool {
 #[track_caller]
 fn assert_rule(rule: &ChannelRule, lowest: u8) {
     assert!((lowest..=100).contains(&rule.fixed_percent) && (1..=401).contains(&rule.sensor_id.chars().count()), "{rule:?}");
-    assert!(rule.points.len() <= MAX_POINTS && (rule.kind == RuleKind::Fixed || !rule.points.is_empty()), "{rule:?}");
+    assert!(rule.points.len() <= MAX_POINTS && (rule.kind != RuleKind::Curve || !rule.points.is_empty()), "{rule:?}");
+    if rule.kind == RuleKind::Rpm {
+        assert!(rule.target_rpm.is_some_and(|rpm| nocue_core::config::FAN_RPM.contains(&rpm)), "{rule:?}");
+    }
     assert!(rule.points.iter().all(|p| (0.0..=120.0).contains(&p.temperature) && (lowest..=100).contains(&p.percent)), "{rule:?}");
     assert!(rule.points.windows(2).all(|p| p[0].temperature < p[1].temperature && p[0].percent <= p[1].percent), "{rule:?}");
 }

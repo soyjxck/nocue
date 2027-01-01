@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Passing key assignments. OpenLinkHub src/devices/{k55,k68rgb,k70rgbRF,k95platinum}/<model>.go
+// Passing key assignments. OpenLinkHub src/devices/{k55,k65rgb,k65rgbRF,k68rgb,k70rgb,k70rgbRF,
+// k70lux,k70luxrgb,k70mk2,k95,k95platinum,strafergb,strafergbmk2}/<model>.go
 // setupPerformance, setupKeyAssignment, setKeyControl, backendListener and triggerKeyAssignment.
-// src/devices/{m65prorgb,scimitarrgb,nightswordrgb,ironclaw,...}/<model>.go setSoftwareMode,
+// src/devices/{m65prorgb,scimitarrgb,nightswordrgb,ironclaw,darkcorergbseWU,darkcorergbseW,darkcorergbsesongle,...}/<model>.go setSoftwareMode,
 // writeKeyAssignmentData, toggleDPI, updateMouseDPI and backendListener (GPL-3.0-or-later).
+// First generation report ID boundary from ckb-next src/daemon/{keymap.c,usb.h,nxp_proto.h}
+// (GPL-2.0-only, protocol facts only).
 use crate::{
     Handle, Peripheral,
     bindings::{Action, Bindings},
@@ -41,7 +44,6 @@ pub(crate) struct KeyState {
     held: u32,
     sniper: bool,
     pending: VecDeque<KeyEvent>,
-    frame: Vec<Rgb>,
 }
 
 impl KeyState {
@@ -62,6 +64,7 @@ impl KeyState {
 
 pub(crate) struct Controls {
     pub bindings: Bindings,
+    dark_core: bool,
     input: Mutex<Box<dyn HidConnection>>,
     path: String,
     stop: Stop,
@@ -71,15 +74,28 @@ pub(crate) struct Controls {
     generation: AtomicU64,
 }
 
+enum Input {
+    Buttons(u32),
+    Status,
+}
+
 impl Controls {
     pub fn new(input: Box<dyn HidConnection>, model: Model, status: &Info, map: &Map, limit: &Limit) -> DeviceResult<Self> {
-        if let Block::KeyboardControls(kb) = model.block
-            && (status.layout > 1 || matches!(kb, Keyboard::K55 | Keyboard::Rapid) && status.iso)
+        // Early firmware on these boards has no report ID. The first byte of a
+        // typing bitmap could look like report 03. Keep independent lighting only.
+        if matches!(model.block, Block::OptionalKeyboard(_)) && status.revision < 0x0130 {
+            input.close();
+            return Err(DeviceError::bad_reply("This keyboard uses an older button report."));
+        }
+        if let Some(kb) = model.keyboard()
+            && (status.layout > 1 || (matches!(kb, Keyboard::K55 | Keyboard::Rapid) || model.pid == 0x1b33) && status.iso)
         {
+            input.close();
             return Err(DeviceError::bad_reply("This keyboard layout has no verified button map."));
         }
         let c = Self {
             bindings: Bindings::new(model, status.iso, map),
+            dark_core: model.dark_core(),
             path: input.info().path.clone(),
             input: Mutex::new(input),
             stop: Stop::new(),
@@ -87,8 +103,10 @@ impl Controls {
             generation: AtomicU64::new(0),
         };
         // An inaccessible input handle must fail before any takeover.
-        let _ = c.read(&limit.at_most(INPUT_WAIT), 0)?;
-        limit.check()?;
+        if let Err(e) = c.read(&limit.at_most(INPUT_WAIT), 0).and_then(|_| limit.check()) {
+            lock(&c.input).close();
+            return Err(e);
+        }
         Ok(c)
     }
 
@@ -124,7 +142,7 @@ impl Controls {
         None
     }
 
-    fn read(&self, limit: &Limit, generation: u64) -> DeviceResult<Option<u32>> {
+    fn read(&self, limit: &Limit, generation: u64) -> DeviceResult<Option<Input>> {
         let input = bounded(&self.input, limit)?;
         if self.generation.load(Ordering::Acquire) != generation {
             return Ok(None);
@@ -134,7 +152,8 @@ impl Controls {
         match input.read(&mut packet, limit) {
             Err(e) if e.fault == Fault::Timeout => Ok(None),
             Err(e) => Err(e),
-            Ok(n) if n == size && packet[0] == 3 => Ok(Some(self.bindings.pressed(&packet[..n]))),
+            Ok(n) if n == size && packet[0] == 3 => Ok(Some(Input::Buttons(self.bindings.pressed(&packet[..n])))),
+            Ok(n) if n == size && packet[0] == 4 && self.dark_core => Ok(Some(Input::Status)),
             Ok(n) if n > 0 && n <= size && matches!(packet[0], 1 | 2) => Ok(None),
             Ok(_) => Err(DeviceError::bad_reply("Unexpected button report.")),
         }
@@ -192,6 +211,19 @@ fn brightness(settings: &[DeviceOption]) -> &'static str {
     }
 }
 
+fn stage_id(model: Model, settings: &[DeviceOption]) -> &'static str {
+    match (model.dark_core(), value(settings, "profile")) {
+        (true, Some(OptionValue::Number(2))) => "stage2",
+        (true, Some(OptionValue::Number(3))) => "stage3",
+        _ => "stage",
+    }
+}
+
+fn stage(model: Model, settings: &[DeviceOption]) -> DeviceResult<u8> {
+    let Some(OptionValue::Number(n)) = value(settings, stage_id(model, settings)) else { return Err(options::invalid()) };
+    u8::try_from(*n).map_err(|_| options::invalid())
+}
+
 impl Peripheral {
     pub(crate) fn check_input(&self) -> DeviceResult<()> {
         if self.controls.as_ref().is_some_and(|c| c.stop.is_requested()) {
@@ -210,12 +242,12 @@ impl Peripheral {
     }
 
     pub(crate) fn give_back(&self, s: &mut Session<'_>, limit: &Limit) -> DeviceResult<()> {
+        s.state.frame.clear();
         if let Some(c) = &self.controls {
             c.end();
             let keys = &mut s.state.keys;
             keys.sniper = false;
             keys.held = 0;
-            keys.frame.clear();
             keys.pending.clear();
             let held = c.delivered.load(Ordering::Acquire);
             for key in 0..c.bindings.info.len() {
@@ -246,7 +278,13 @@ impl Peripheral {
         let k55 = self.link.model.block == Block::KeyboardControls(Keyboard::K55);
         if keyboard {
             let mode = if value(settings, "lock") == Some(&OptionValue::Switch(true)) {
-                0xa1
+                let mut flags = 0xa1;
+                for (id, bit) in [("lock.alt_tab", 2), ("lock.alt_f4", 4), ("lock.shift_tab", 8)] {
+                    if value(settings, id) == Some(&OptionValue::Switch(true)) {
+                        flags |= bit;
+                    }
+                }
+                flags
             } else if k55 {
                 0xa0
             } else {
@@ -256,7 +294,7 @@ impl Peripheral {
         }
         let none = BTreeSet::new();
         let keys = &s.state.keys;
-        let taken = if keys.until.is_some() { &keys.wanted } else { &none };
+        let taken = if keys.until.is_some_and(|end| end > Instant::now()) { &keys.wanted } else { &none };
         for packet in c.bindings.packets(keyboard, taken) {
             s.send(&packet, limit)?;
         }
@@ -273,40 +311,74 @@ impl Peripheral {
         }
         // A previous handback may have timed out.
         s.release(limit)?;
+        s.require_mouse(limit)?;
         bounded(&c.input, limit)?.discard_input()?;
         s.state.active = true;
         c.generation.fetch_add(1, Ordering::AcqRel);
         s.send(&[7, 4, 2], limit)?;
         self.assign(c, s, settings, limit)?;
         for item in settings.iter().filter(|o| o.id.starts_with("dpi") || matches!(o.id.as_str(), "stage" | "snap" | "lift")) {
+            if self.link.model.dark_core() && item.id == "stage" {
+                s.send(&[7, 0x13, 2, 0, stage(self.link.model, settings)?], limit)?;
+                continue;
+            }
             s.send(&options::packet(self.link.model, settings, item)?, limit)?;
+        }
+        limit.check()
+    }
+
+    pub(crate) fn resume_mouse(&self, s: &mut Session<'_>, limit: &Limit) -> DeviceResult<()> {
+        if let Some(c) = &self.controls
+            && self.link.model.dark_core()
+            && !s.state.active
+        {
+            let settings = lock(&self.settings).clone();
+            if value(&settings, "software") == Some(&OptionValue::Switch(true))
+                && let Err(e) = self.activate(c, s, &settings, limit)
+            {
+                let _ = self.give_back(s, &cleanup());
+                return Err(e);
+            }
         }
         Ok(())
     }
 
     pub(crate) fn frame(&self, s: &mut Session<'_>, frame: &[Rgb], limit: &Limit) -> DeviceResult<()> {
-        let Some(c) = &self.controls else { return s.show(&self.map.slots, frame, limit) };
-        self.expire(c, s, limit)?;
-        if c.bindings.needs_hands() && s.state.keys.until.is_none() {
-            return Ok(());
+        if let Some(c) = &self.controls {
+            self.expire(c, s, limit)?;
+            if c.bindings.needs_hands() && s.state.keys.until.is_none() {
+                return Ok(());
+            }
+        } else if !self.link.model.monochrome() {
+            return s.show(&self.map.slots, frame, limit);
         }
         let settings = lock(&self.settings).clone();
-        self.activate(c, s, &settings, limit)?;
-        if s.state.keys.frame.is_empty() {
-            lights::start(self.link.model, &mut |p| s.send(p, limit))?;
+        // A colour request alone must not take the extra keys on boards with an
+        // independent lighting path. Only a remap or the lock option needs that.
+        if let Some(c) = &self.controls
+            && (!matches!(self.link.model.block, Block::OptionalKeyboard(_))
+                || c.generation.load(Ordering::Acquire) % 2 == 1
+                || s.state.keys.until.is_some() && !s.state.keys.wanted.is_empty()
+                || value(&settings, "lock") == Some(&OptionValue::Switch(true)))
+        {
+            self.activate(c, s, &settings, limit)?;
+            if s.state.frame.is_empty() {
+                lights::start(self.link.model, &mut |p| s.send(p, limit))?;
+            }
         }
-        s.state.keys.frame.clear();
-        s.state.keys.frame.extend_from_slice(frame);
+        s.state.frame.clear();
+        s.state.frame.extend_from_slice(frame);
         self.paint(s, &settings, limit)?;
         limit.check()
     }
 
     fn paint(&self, s: &mut Session<'_>, settings: &[DeviceOption], limit: &Limit) -> DeviceResult<()> {
-        let mut frame = s.state.keys.frame.clone();
+        let mut frame = s.state.frame.clone();
         if frame.is_empty() {
             return Ok(());
         }
-        if let Some(OptionValue::Switch(on)) = value(settings, "lock")
+        if self.controls.as_ref().is_some_and(|c| c.generation.load(Ordering::Acquire) % 2 == 1)
+            && let Some(OptionValue::Switch(on)) = value(settings, "lock")
             && let Some(index) = self.map.slots.iter().position(|&slot| slot == 8)
         {
             frame[index] = if *on { Rgb::new(255, 255, 255) } else { Rgb::BLACK };
@@ -328,6 +400,9 @@ impl Peripheral {
                 frame[zone.offset] = *color;
             }
         }
+        if let Some(OptionValue::Choice(source)) = value(settings, "mono") {
+            lights::monochrome(&mut frame, source);
+        }
         if let Some(OptionValue::Number(n)) = value(settings, brightness(settings)) {
             for p in &mut frame {
                 *p = p.scale(f64::from(*n) / 100.0);
@@ -348,12 +423,48 @@ impl Peripheral {
         }
         if let Some(c) = &self.controls {
             self.expire(c, s, limit)?;
+            if self.link.model.dark_core() {
+                if item.id == "software" {
+                    return if item.value == OptionValue::Switch(true) {
+                        self.activate(c, s, settings, limit)
+                    } else {
+                        self.give_back(s, limit)
+                    };
+                }
+                if matches!(item.id.as_str(), "profile" | "stage" | "stage2" | "stage3") {
+                    if s.state.active && !s.state.keys.sniper && (item.id == "profile" || item.id == stage_id(self.link.model, settings)) {
+                        s.require_mouse(limit)?;
+                        s.send(&[7, 0x13, 2, 0, stage(self.link.model, settings)?], limit)?;
+                    }
+                    return Ok(());
+                }
+                if s.state.active {
+                    s.require_mouse(limit)?;
+                }
+            }
             // Stage changes made while sniping take effect on release.
             if !item.is_kept && (!s.state.active || item.id == "stage" && s.state.keys.sniper) {
                 return Ok(());
             }
-            if item.id == "lock" {
-                self.assign(c, s, settings, limit)?;
+            if item.id.starts_with("lock.") && value(settings, "lock") != Some(&OptionValue::Switch(true)) {
+                return Ok(());
+            }
+            if item.id == "lock" || item.id.starts_with("lock.") {
+                if matches!(self.link.model.block, Block::OptionalKeyboard(_))
+                    && value(settings, "lock") == Some(&OptionValue::Switch(false))
+                    && (s.state.keys.wanted.is_empty() || s.state.keys.until.is_none())
+                {
+                    let frame = std::mem::take(&mut s.state.frame);
+                    self.give_back(s, limit)?;
+                    s.state.frame = frame;
+                    return self.paint(s, settings, limit);
+                }
+                if c.generation.load(Ordering::Acquire) % 2 == 0 {
+                    self.activate(c, s, settings, limit)?;
+                    lights::start(self.link.model, &mut |p| s.send(p, limit))?;
+                } else {
+                    self.assign(c, s, settings, limit)?;
+                }
             }
         }
         if !options::local(&item.id) {
@@ -365,7 +476,7 @@ impl Peripheral {
         Ok(())
     }
 
-    fn buttons(&self, c: &Controls, generation: u64, pressed: DeviceResult<Option<u32>>) -> DeviceResult<()> {
+    fn buttons(&self, c: &Controls, generation: u64, pressed: DeviceResult<Option<Input>>) -> DeviceResult<()> {
         if c.generation.load(Ordering::Acquire) != generation {
             return Ok(());
         }
@@ -378,7 +489,11 @@ impl Peripheral {
         if !s.state.active {
             return Ok(());
         }
-        let Some(mask) = pressed? else { return Ok(()) };
+        let mask = match pressed? {
+            Some(Input::Buttons(mask)) => mask,
+            Some(Input::Status) => return s.require_mouse(&limit),
+            None => return Ok(()),
+        };
         let previous = s.state.keys.held;
         s.state.keys.held = mask;
         for (index, (binding, key)) in c.bindings.bindings.iter().zip(&c.bindings.info).enumerate() {
@@ -418,16 +533,16 @@ impl Peripheral {
         }
         let mut settings = lock(&self.settings).clone();
         if action == Action::Sniper {
-            let Some(OptionValue::Number(stage)) = value(&settings, "stage") else { return Err(options::invalid()) };
+            s.require_mouse(limit)?;
             s.state.keys.sniper = down;
-            s.send(&[7, 0x13, 2, 0, if down { 0 } else { *stage as u8 }], limit)?;
+            s.send(&[7, 0x13, 2, 0, if down { 0 } else { stage(self.link.model, &settings)? }], limit)?;
             return self.paint(s, &settings, limit);
         }
         let id = match action {
             Action::Brightness(_) => brightness(&settings),
             Action::Lock => "lock",
             Action::Profile => "profile",
-            _ => "stage",
+            _ => stage_id(self.link.model, &settings),
         };
         let item = settings.iter_mut().find(|o| o.id == id).ok_or_else(options::invalid)?;
         match (&mut item.value, &item.kind) {
@@ -487,6 +602,13 @@ impl KeyDevice for Handle {
             if let Err(e) = self.expire(c, &mut s, limit) {
                 let _ = self.give_back(&mut s, &cleanup());
                 return Err(e);
+            }
+            // A meter may have noticed a lost radio link between calls. Deliver the
+            // matching release before attempting another takeover of an offline mouse.
+            if !s.state.active
+                && let Some(event) = s.state.keys.pending.pop_front()
+            {
+                return Ok(Some(c.deliver(event)));
             }
             if start {
                 start = false;

@@ -37,6 +37,7 @@ pub struct Thing {
     keys: Vec<KeyInfo>,
     has_screen: bool,
     has_battery: bool,
+    receiver: Option<Mutex<Roster>>,
     is_there: AtomicBool,
     options: Mutex<Vec<DeviceOption>>,
     events: Mutex<VecDeque<KeyEvent>>,
@@ -46,6 +47,37 @@ pub struct Thing {
 }
 
 pub struct Usb(Vec<Arc<Thing>>);
+
+/// Only stdin changes this simulated K70 receiver. Separate observations let
+/// the CLI test wait for a real service event before advancing to the next one.
+#[derive(Clone, Copy)]
+enum Roster {
+    Empty,
+    Existing,
+    Observed,
+    Confirmed,
+    Asleep,
+    Unreadable,
+}
+
+impl Roster {
+    fn readings(self) -> Vec<Measured> {
+        let flag =
+            |id: &str, on| Measured { id: id.into(), name: "WATCH_PRIVATE_SENSOR".into(), kind: SensorKind::Switch, value: f64::from(on) };
+        if matches!(self, Self::Unreadable) {
+            return vec![flag("radio.readable", false)];
+        }
+        let paired = !matches!(self, Self::Empty);
+        let mut flags = vec![flag("radio.paired", paired)];
+        if paired {
+            flags.push(flag("radio.1.2B02", !matches!(self, Self::Asleep)));
+            if !matches!(self, Self::Existing) {
+                flags.push(flag("radio.new.1.2B02", !matches!(self, Self::Observed)));
+            }
+        }
+        flags
+    }
+}
 
 fn zone(id: &str, name: &str, shape: LedShape, offset: usize, count: usize) -> LedZone {
     LedZone { id: id.into(), name: name.into(), shape, offset, count, places: vec![] }
@@ -65,6 +97,7 @@ impl Usb {
             keys: vec![],
             has_screen: false,
             has_battery: false,
+            receiver: None,
             is_there: true.into(),
             options: Mutex::default(),
             events: Mutex::default(),
@@ -102,12 +135,33 @@ impl Usb {
             ],
             ..thing("keyboard", DeviceKind::Keyboard, "keyboard:FAKE", "K100 RGB", vec![field])
         };
-        Self([memory, screen, mouse, keyboard].map(Arc::new).into())
+        let receiver = Thing {
+            receiver: Some(Mutex::new(Roster::Empty)),
+            is_there: false.into(),
+            ..thing("receiver", DeviceKind::Accessory, "receiver:WATCH_PRIVATE_DEVICE", "SLIPSTREAM receiver", vec![])
+        };
+        Self([memory, screen, mouse, keyboard, receiver].map(Arc::new).into())
     }
 
     pub fn happen(&self, what: &str, how: &str) -> bool {
         let of = |word: &str| self.0.iter().find(|thing| thing.word == word);
         match (what, how) {
+            ("receiver", state) if state != "out" => {
+                let Some(receiver) = of("receiver") else { return false };
+                let Some(roster) = &receiver.receiver else { return false };
+                let next = match state {
+                    "in" | "empty" => Roster::Empty,
+                    "existing" => Roster::Existing,
+                    "observed" => Roster::Observed,
+                    "confirmed" => Roster::Confirmed,
+                    "asleep" => Roster::Asleep,
+                    "unreadable" => Roster::Unreadable,
+                    _ => return false,
+                };
+                *lock(roster) = next;
+                receiver.is_there.store(true, SeqCst);
+                true
+            }
             ("click", id) => self.0.iter().any(|thing| {
                 let Some(key) = thing.keys.iter().position(|key| key.id == id) else { return false };
                 lock(&thing.events).push_back(KeyEvent { key, change: KeyChange::Clicked });
@@ -191,10 +245,10 @@ impl ScreenDevice for Thing {
     }
 }
 
-/// The battery of the mouse. Its options belong to its lights.
-struct Battery(Arc<Thing>);
+/// The mouse's battery or the optional receiver's pairing list.
+struct Meter(Arc<Thing>);
 
-impl Device for Battery {
+impl Device for Meter {
     fn identity(&self) -> &DeviceIdentity {
         &self.0.identity
     }
@@ -204,9 +258,12 @@ impl Device for Battery {
     fn close(&self) {}
 }
 
-impl MeterDevice for Battery {
+impl MeterDevice for Meter {
     fn read(&self, _: &Limit) -> DeviceResult<Vec<Measured>> {
         self.0.check()?;
+        if let Some(roster) = &self.0.receiver {
+            return Ok(lock(roster).readings());
+        }
         Ok(vec![Measured { id: "battery".into(), name: "Battery".into(), kind: SensorKind::Battery, value: 73.0 }])
     }
 }
@@ -300,10 +357,10 @@ impl Family<dyn MeterDevice> for Plugged {
         "Simulated batteries"
     }
     fn find(&self) -> DeviceResult<Vec<Found>> {
-        self.find(|thing| thing.has_battery)
+        self.find(|thing| thing.has_battery || thing.receiver.is_some())
     }
     fn open(&self, id: &str, _: &Options, _: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
-        Ok(self.open(id, &Options::new()).map(|thing| Arc::new(Battery(thing)) as _))
+        Ok(self.open(id, &Options::new()).map(|thing| Arc::new(Meter(thing)) as _))
     }
 }
 

@@ -34,12 +34,15 @@ section, details { padding: clamp(1rem, 3vw, 1.75rem); background: var(--panel);
 .row, .choices { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem }
 .row { justify-content: space-between }
 [hidden] { display: none !important }
-#listening-panel > * + *, #compare > * + * { margin-top: .85rem }
+#listening-panel > * + *, #profile-panel > * + *, #compare > * + * { margin-top: .85rem }
 audio { display: block; width: 100% }
 #round { font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600 }
 #compare { border-top: 1px solid var(--line); padding-top: 1rem }
+#routing > * + * { margin-top: .8rem }
+#routing input { flex: 1; min-width: min(17rem, 100%) }
 #compare button { min-width: 6rem }
-#eq-panel[inert] { opacity: .55 }
+#eq-panel[inert], #profile-panel[inert] { opacity: .55 }
+#profile-curve { font-variant-numeric: tabular-nums; color: var(--soft); font-size: .9rem }
 button, select, input[type=text] {
     min-height: 2.65rem; font: inherit; color: inherit; background: var(--well);
     border: 1px solid transparent; border-radius: 2rem; padding: .4rem 1rem; max-width: 100%;
@@ -77,9 +80,9 @@ code { overflow-wrap: anywhere }
 </head>
 <body>
 <header>
-    <small>noCUE &nbsp; / &nbsp; Equalizer APO</small>
+    <small>noCUE &nbsp; / &nbsp; Audio</small>
     <h1>Headset EQ</h1>
-    <p>Listen to your own audio here and save a preset for Equalizer APO on Windows. This editor runs offline and leaves your headset and system settings alone.</p>
+    <p>Use a local track to tune your EQ. Save it for noCUE’s WAV or streaming filter, Equalizer APO or CamillaDSP. This editor runs offline and leaves your headset and system settings alone.</p>
 </header>
 <noscript>Turn on JavaScript to edit filters, or use a sample file from the audio folder.</noscript>
 <main>
@@ -95,7 +98,10 @@ code { overflow-wrap: anywhere }
         <p id="listening-note" role="status">Choose a local file you know well. Start at low volume. The audio stays in this tab.</p>
         <audio id="player" controls loop hidden aria-label="Local EQ preview"></audio>
         <div class="row" id="listen-actions" hidden>
-            <button id="start-test">Compare five pairs</button>
+            <div class="choices">
+                <button id="start-test">Compare five pairs</button>
+                <button id="refine">Refine ten bands</button>
+            </div>
             <button id="bypass" aria-pressed="false">Bypass EQ</button>
         </div>
         <div id="compare" hidden>
@@ -120,6 +126,25 @@ code { overflow-wrap: anywhere }
             </div>
         </div>
         <p><small>Preview approximates the ten EQ bands. Headphone mixes apply only in Equalizer APO. Disable existing EQ while comparing.</small></p>
+    </section>
+    <section id="profile-panel" aria-labelledby="profile-title">
+        <div class="row">
+            <h2 id="profile-title">Listening profile</h2>
+            <div class="choices">
+                <input type="file" id="profile-file" hidden accept=".json">
+                <button id="new-profile">Start profile</button>
+                <button id="open-profile">Open profile</button>
+            </div>
+        </div>
+        <p id="profile-note" role="status"></p>
+        <div id="profile-actions" hidden class="choices">
+            <label for="profile-name">Profile name</label>
+            <input type="text" id="profile-name" maxlength="32" size="14" autocomplete="off">
+            <button id="toggle-profile">Apply profile</button>
+            <button id="save-profile">Download profile</button>
+            <button id="clear-profile">Clear profile</button>
+        </div>
+        <p id="profile-curve"></p>
     </section>
     <section id="eq-panel" aria-labelledby="eq-title">
         <div class="row">
@@ -161,6 +186,46 @@ code { overflow-wrap: anywhere }
         <p id="name-note"><small>Use letters A–Z, digits, spaces, dashes or underscores. Open an exported noCUE file to edit it again.</small></p>
         <p id="status" role="status"></p>
     </section>
+    <details>
+        <summary>Filter a WAV file or PCM stream with noCUE</summary>
+        <ol>
+            <li>Select <strong>Keep channel layout</strong> and download your .txt preset.</li>
+            <li>Use the standalone <code>nocue-eq.exe</code> tool from the headset crate. It takes a stereo 16-bit PCM WAV file at 44.1–192 kHz.</li>
+            <li>Run <code id="wav-command"></code> in the folder containing the tool and files. Choose a new output filename. The tool leaves the original file alone.</li>
+        </ol>
+        <p>For a playback host with binary pipes, use <code id="stream-command"></code>. Match the host’s stereo PCM format (s16le or f32le) and sample rate. The host supplies the audio and handles playback.</p>
+    </details>
+    <details id="routing">
+        <summary>Apply EQ across Windows apps with CamillaDSP</summary>
+        <p>Requires CamillaDSP 4.1 and two different stereo playback devices. Use a spare output with no speakers connected as the source. Windows also plays the original sound there. Apps routed directly to your headset bypass the EQ.</p>
+        <p>Choose <strong>Keep channel layout</strong>. In Windows Sound, set both outputs to the same rate. Enter each full name as shown in the Playback list, including the device in parentheses.</p>
+        <div class="row">
+            <label for="spare">Spare output</label>
+            <input id="spare" type="text" maxlength="256" autocomplete="off" placeholder="Speakers (Spare audio device)">
+        </div>
+        <div class="row">
+            <label for="headphones">Headset output</label>
+            <input id="headphones" type="text" maxlength="256" autocomplete="off" placeholder="Headphones (USB headset)">
+        </div>
+        <div class="row">
+            <div class="choices">
+                <label for="rate">Sample rate</label>
+                <select id="rate">
+                    <option value="44100">44.1 kHz</option>
+                    <option value="48000" selected>48 kHz</option>
+                    <option value="96000">96 kHz</option>
+                </select>
+            </div>
+            <button id="save-route" disabled>Download .yml</button>
+        </div>
+        <p id="route-note" role="status"></p>
+        <ol>
+            <li>Turn down the volume. Check the file with <code id="route-check"></code>. Use the downloaded filename if your browser changed it.</li>
+            <li>Set the spare playback device as your Windows default output and start <code id="route-start"></code>. Keep CamillaDSP running. Use one EQ at a time.</li>
+            <li>To undo, stop CamillaDSP and restore your original Windows output.</li>
+        </ol>
+        <details><summary>CamillaDSP configuration</summary><pre id="route-preview"></pre></details>
+    </details>
     <details open>
         <summary>Apply in Equalizer APO</summary>
         <ol>
@@ -268,6 +333,50 @@ function reopen(text) {
     }
     return saved;
 }
+
+// A preference is the difference between two legal slider positions. Keep it
+// independent of the starting preset, track, output devices, trim and mix.
+function renderProfile(name, offsets) {
+    if (!validName(name) || !Array.isArray(offsets) || offsets.length !== frequencies.length ||
+        !frequencies.every((_, i) => Number.isFinite(offsets[i]) && Math.abs(offsets[i]) <= 24 &&
+            Number.isInteger(offsets[i] * 2))) throw new Error("Invalid profile");
+    return JSON.stringify({format: "noCUE listening profile v1", name, offsets}) + "\n";
+}
+
+function readProfile(text) {
+    if (text.length > maxFileSize) throw new Error("Large profile");
+    const {name, offsets} = JSON.parse(text);
+    if (renderProfile(name, offsets) !== text.replaceAll("\r\n", "\n")) throw new Error("Changed profile");
+    return {name, offsets};
+}
+
+// CamillaDSP 4.1, backend_wasapi.md. Use JSON syntax within YAML so endpoint
+// names are always literal values. No default devices, microphone or file inputs.
+function routeConfig(profile, source, destination, rate) {
+    render(profile);
+    if (profile.mix !== "off") throw new Error("Select Keep channel layout to export a stereo EQ.");
+    const valid = s => typeof s === "string" && s.length <= 256 && s === s.trim() &&
+        !/[\p{C}\p{Zl}\p{Zp}$]/u.test(s) && /^.+ \(.+\)$/.test(s);
+    if (!valid(source) || !valid(destination)) throw new Error("Enter the two full playback names.");
+    const key = s => s.normalize("NFKC").toUpperCase().replace(/\s+/g, " ");
+    if (key(source) === key(destination)) throw new Error("Choose different outputs to prevent feedback.");
+    if (![44100, 48000, 96000].includes(rate)) throw new Error("Choose a sample rate for both devices.");
+    const device = name => ({type: "Wasapi", channels: 2, device: name, format: "F32", exclusive: false});
+    const filters = {preamp: {type: "Gain", parameters: {gain: preamp(profile)}}};
+    frequencies.forEach((freq, i) => {
+        const gain = profile.bands[i];
+        if (gain) filters["eq" + freq] = {type: "Biquad", parameters: {type: "Peaking", freq, gain, q: 1.4}};
+    });
+    return JSON.stringify({
+        devices: {
+            samplerate: rate, chunksize: rate > 48000 ? 2048 : 1024,
+            enable_rate_adjust: true, resampler: {type: "AsyncSinc", profile: "Balanced"},
+            capture: {...device(source), loopback: true}, playback: device(destination),
+        },
+        filters,
+        pipeline: [{type: "Filter", channels: [0, 1], names: Object.keys(filters)}],
+    }, null, 2) + "\n";
+}
 </script>
 <script id="editor">
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -279,9 +388,15 @@ const mixField = byId("mix");
 const download = byId("download");
 const notice = byId("status");
 const fileField = byId("file");
+const saveRoute = byId("save-route");
+const routeNote = byId("route-note");
 let audition = () => false;
+const profileName = byId("profile-name");
+const profileNote = byId("profile-note");
+const profileFile = byId("profile-file");
+let profile, pendingRead;
 const signed = level => (level > 0 ? "+" : "") + level;
-const controls = frequencies.map(hz => {
+const controls = frequencies.map((hz, i) => {
     const label = document.createElement("div");
     const slider = document.createElement("input");
     const title = document.createElement("span");
@@ -295,7 +410,10 @@ const controls = frequencies.map(hz => {
     slider.value = 0;
     slider.setAttribute("aria-label", hz + " Hz gain");
     slider.setAttribute("aria-orientation", "vertical");
-    slider.oninput = update;
+    slider.oninput = () => {
+        if (profile?.base) profile.offsets[i] = Number(slider.value) - profile.base[i];
+        update();
+    };
     label.append(value, slider, title);
     byId("bands").append(label);
     return {slider, value};
@@ -304,10 +422,66 @@ function loadBands(bands) {
     controls.forEach(({slider}, i) => slider.value = bands[i]);
     update();
 }
+function applyProfile(base) {
+    profile.base = base;
+    loadBands(base.map((db, i) => Math.max(-12, Math.min(12, db + profile.offsets[i]))));
+}
+
+function startProfile(base) {
+    profileName.value = "Personal";
+    profile = {base, offsets: frequencies.map(() => 0)};
+}
+
+function updateProfile(comparing) {
+    byId("profile-panel").inert = comparing;
+    byId("profile-actions").hidden = !profile;
+    byId("new-profile").hidden = Boolean(profile);
+    const valid = profile && validName(profileName.value.trim());
+    byId("save-profile").disabled = comparing || !valid;
+    byId("open-profile").disabled = comparing;
+    if (!profile) {
+        profileNote.textContent = "Keep your adjustments across presets. Accept an A/B comparison or start a profile from the current EQ, then adjust the sliders.";
+        byId("profile-curve").textContent = "";
+        return;
+    }
+    const {base, offsets} = profile;
+    profileName.setAttribute("aria-invalid", !valid);
+    byId("toggle-profile").textContent = base ? "Use base EQ" : "Apply profile";
+    byId("profile-curve").textContent = frequencies.map((hz, i) => hz + " Hz " + signed(offsets[i]) + " dB").join(" · ");
+    const limited = base && frequencies.filter((_, i) => Math.abs(base[i] + offsets[i]) > 12);
+    profileNote.textContent = !valid ? "Use 1–32 letters A–Z, digits, spaces, dashes or underscores." :
+        !base ? "Profile off. Choose a starting EQ and apply the profile to add your adjustments." :
+        "Profile on. Preset buttons change the base EQ. Sliders and comparisons update your adjustments." +
+            (limited.length ? " The ±12 dB limit applies at " + limited.join(", ") + " Hz." : "");
+}
+
+byId("new-profile").onclick = () => {
+    startProfile(settings().bands);
+    update();
+    profileName.focus();
+};
+profileName.oninput = update;
+byId("toggle-profile").onclick = () => {
+    if (!profile.base) return applyProfile(settings().bands);
+    const base = profile.base;
+    profile.base = null;
+    loadBands(base);
+};
+byId("clear-profile").onclick = () => {
+    profile = null;
+    update();
+    byId("new-profile").focus();
+};
+byId("save-profile").onclick = () => {
+    if (byId("save-profile").disabled) return;
+    const name = profileName.value.trim();
+    saveText("noCUE-" + name + ".profile.json", renderProfile(name, profile.offsets));
+    profileNote.textContent = "Profile download requested. Use Download .txt to save the complete EQ for playback.";
+};
 const presets = Object.entries(curves).map(([title, curve]) => {
     const button = document.createElement("button");
     button.textContent = title;
-    button.onclick = () => loadBands(curve);
+    button.onclick = () => profile?.base ? applyProfile(curve) : loadBands(curve);
     byId("presets").append(button);
     return {button, curve};
 });
@@ -322,16 +496,45 @@ function settings() {
 function filename(profile) {
     return "noCUE-" + profile.name + ".txt";
 }
+function routeFile(profile) {
+    return "noCUE-" + profile.name + ".yml";
+}
+function updateRoute(current, comparing) {
+    const valid = validName(current.name);
+    const route = valid ? routeFile(current) : "your-preset.yml";
+    const eq = valid ? filename(current) : "your-preset.txt";
+    byId("route-check").textContent = '.\\camilladsp.exe --check "' + route + '"';
+    byId("route-start").textContent = '.\\camilladsp.exe "' + route + '"';
+    byId("wav-command").textContent = '.\\nocue-eq.exe "' + eq + '" input.wav output.wav';
+    byId("stream-command").textContent = '.\\nocue-eq.exe --stream "' + eq + '" f32le 48000';
+    saveRoute.disabled = true;
+    byId("route-preview").textContent = "";
+    if (!valid || comparing) {
+        routeNote.textContent = comparing ? "Finish the comparison before exporting." : "Choose a valid preset name.";
+        return;
+    }
+    try {
+        byId("route-preview").textContent = routeConfig(current, byId("spare").value,
+            byId("headphones").value, Number(byId("rate").value));
+        routeNote.textContent = "The file includes both device names. Keep a .txt preset to edit the EQ later.";
+        saveRoute.disabled = false;
+    } catch (e) {
+        routeNote.textContent = e.message;
+    }
+}
 function update() {
+    pendingRead = null;
     notice.textContent = "";
     const current = settings();
     const comparing = audition(current);
+    updateProfile(comparing);
+    updateRoute(current, comparing);
     controls.forEach(({slider, value}, i) => {
         value.textContent = signed(current.bands[i]);
         slider.setAttribute("aria-valuetext", value.textContent + " dB");
     });
     for (const {button, curve} of presets) {
-        button.setAttribute("aria-pressed", curve.every((value, i) => value === current.bands[i]));
+        button.setAttribute("aria-pressed", curve.every((value, i) => value === (profile?.base ?? current.bands)[i]));
     }
     byId("trim-value").textContent = current.trim + " dB";
     byId("preamp").textContent = preamp(current) + " dB";
@@ -358,35 +561,67 @@ function update() {
     byId("include").textContent = "Include: " + filename(current);
 }
 nameField.oninput = trimField.oninput = mixField.onchange = update;
-download.onclick = () => {
-    const current = settings();
-    const text = render(current);
+byId("spare").oninput = byId("headphones").oninput = byId("rate").onchange = update;
+function saveText(name, text) {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([text], {type: "text/plain;charset=utf-8"}));
-    link.download = filename(current);
+    link.download = name;
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+saveRoute.onclick = () => {
+    update();
+    if (saveRoute.disabled) return;
+    saveText(routeFile(settings()), byId("route-preview").textContent);
+    routeNote.textContent = "Download requested. Check the configuration before changing your Windows output.";
+};
+download.onclick = () => {
+    const current = settings();
+    saveText(filename(current), render(current));
     notice.textContent = "Download requested. Use the steps below to apply the file.";
 };
 byId("open").onclick = () => fileField.click();
-fileField.onchange = async () => {
-    const file = fileField.files[0];
+byId("open-profile").onclick = () => profileFile.click();
+async function openSettings(field) {
+    const file = field.files[0];
     if (!file) return;
-    fileField.value = "";
+    field.value = "";
+    if (byId("open").disabled) return;
+    const token = pendingRead = {};
     try {
         if (file.size > maxFileSize) throw new Error("Large file");
-        const saved = reopen(await file.text());
+        const text = await file.text();
+        // A later edit, comparison or file selection always wins.
+        if (pendingRead !== token) return;
+        if (field === profileFile) {
+            const {name, offsets} = readProfile(text);
+            const base = profile?.base ?? settings().bands;
+            profile = {base: null, offsets};
+            profileName.value = name;
+            loadBands(base);
+            return;
+        }
+        const saved = reopen(text);
+        // A .txt already contains the final gains, including any profile used to export it.
+        if (profile) profile.base = null;
         nameField.value = saved.name;
         trimField.value = saved.trim;
         mixField.value = saved.mix;
         loadBands(saved.bands);
         notice.textContent = "Preset opened for editing. Download it again to save changes.";
     } catch {
-        notice.textContent = "Couldn’t open that preset. Choose an unedited .txt file from this editor.";
+        if (pendingRead !== token) return;
+        if (field === profileFile) {
+            profileNote.textContent = "Couldn’t open that profile. Choose a .profile.json file from this editor.";
+        } else {
+            notice.textContent = "Couldn’t open that preset. Choose an unedited .txt file from this editor.";
+        }
     }
-};
+}
+fileField.onchange = () => openSettings(fileField);
+profileFile.onchange = () => openSettings(profileFile);
 update();
 </script>
 <script id="listening">
@@ -396,18 +631,18 @@ const player = byId("player");
 const track = byId("track");
 const listenNote = byId("listening-note");
 const start = byId("start-test");
+const refine = byId("refine");
 const bypass = byId("bypass");
 const hear = [byId("hear-a"), byId("hear-b")];
 const vote = [byId("prefer-a"), byId("prefer-b"), byId("same")];
-const rounds = frequencies.length / 2;
 let graph, sourceURL, trial;
 let dry = false;
 
-// Each pair changes just two adjacent bands, once each across the five rounds.
+// Compare adjacent bands in five rounds or refine each band in ten smaller steps.
 // The randomized order stays the same when going back to a previous pair.
-function pair(base, step, sign) {
+function pair(base, step, sign, width = 2) {
     return [sign, -sign].map(direction => base.map((gain, i) =>
-        Math.floor(i / 2) === step ? Math.max(-12, Math.min(12, gain + 3 * direction)) : gain));
+        Math.floor(i / width) === step ? Math.max(-12, Math.min(12, gain + 1.5 * width * direction)) : gain));
 }
 
 function makeGraph() {
@@ -436,7 +671,7 @@ function listen(current = settings()) {
     const {ctx, filters, level} = graph;
     const bands = trial ? trial.pair[trial.side] : dry ? curves.Flat : current.bands;
     // One conservative master gain for the whole comparison, including the final review.
-    const peak = trial ? Math.min(12, Math.max(...trial.original) + 3) : Math.max(...current.bands);
+    const peak = trial ? Math.min(12, Math.max(...trial.original) + 1.5 * trial.width) : Math.max(...current.bands);
     const db = -6 - current.trim - Math.max(0, peak);
     level.gain.setTargetAtTime(10 ** (db / 20), ctx.currentTime, .015);
     filters.forEach((filter, i) => filter.gain.setTargetAtTime(bands[i], ctx.currentTime, .015));
@@ -444,6 +679,8 @@ function listen(current = settings()) {
 
 function showEditor() {
     const testing = Boolean(trial);
+    if (testing) pendingRead = null;
+    updateProfile(testing);
     byId("eq-panel").inert = testing;
     byId("compare").hidden = !testing;
     byId("open").disabled = testing;
@@ -451,7 +688,8 @@ function showEditor() {
     byId("listen-actions").hidden = !sourceURL || testing;
     bypass.setAttribute("aria-pressed", dry);
     player.hidden = byId("remove-track").hidden = !sourceURL;
-    start.disabled = player.paused;
+    start.disabled = refine.disabled = player.paused;
+    updateRoute(settings(), testing);
 }
 
 function endTrial(message) {
@@ -481,14 +719,16 @@ function select(side) {
 
 function showRound() {
     const step = trial.history.length - 1;
+    const rounds = trial.order.length;
     const review = step === rounds;
     const base = trial.history[step];
     trial.heard = new Set();
-    trial.pair = review ? [trial.original, base] : pair(base, step, trial.order[step]);
+    trial.pair = review ? [trial.original, base] : pair(base, step, trial.order[step], trial.width);
     byId("back").disabled = step === 0;
     byId("votes").hidden = review;
     byId("keep").hidden = !review;
-    byId("round").textContent = review ? "Review your EQ" : "Pair " + (step + 1) + " of " + rounds;
+    byId("round").textContent = review ? "Review your EQ" : "Pair " + (step + 1) + " of " + rounds +
+        (trial.width === 1 ? " · " + frequencies[step] + " Hz" : "");
     hear[0].textContent = review ? "Original" : "Listen A";
     hear[1].textContent = review ? "Tuned" : "Listen B";
     listenNote.textContent = review ? "Switch between your starting EQ and the result. Use this EQ keeps the tuned version." :
@@ -496,16 +736,19 @@ function showRound() {
     select(review ? 1 : 0);
     hear[trial.side].focus();
 }
-start.onclick = () => {
+function compare(width) {
     if (!sourceURL || player.paused || trial) return;
     const original = settings().bands;
-    trial = {original, history: [original], order: Array.from({length: rounds}, () => Math.random() < .5 ? 1 : -1)};
+    const order = Array.from({length: frequencies.length / width}, () => Math.random() < .5 ? 1 : -1);
+    trial = {original, width, history: [original], order};
     showEditor();
     showRound();
-};
+}
+start.onclick = () => compare(2);
+refine.onclick = () => compare(1);
 hear.forEach((button, side) => button.onclick = () => select(side));
 vote.forEach((button, i) => button.onclick = () => {
-    if (!trial || trial.heard.size !== 2 || trial.history.length > rounds) return;
+    if (!trial || trial.heard.size !== 2 || trial.history.length > trial.order.length) return;
     trial.history.push(i === 2 ? trial.history.at(-1) : trial.pair[i]);
     showRound();
 });
@@ -515,10 +758,18 @@ byId("back").onclick = () => {
     showRound();
 };
 byId("keep").onclick = () => {
-    if (!trial || trial.history.length !== rounds + 1) return;
+    if (!trial || trial.history.length !== trial.order.length + 1) return;
     const tuned = trial.history.at(-1);
+    if (!profile) startProfile(trial.original);
+    if (profile.base) {
+        tuned.forEach((value, i) => {
+            // Keep the full adjustment for an unchanged band even if this base hit ±12 dB.
+            if (value !== trial.original[i]) profile.offsets[i] = value - profile.base[i];
+        });
+    }
     dry = false;
-    endTrial("Your EQ is ready. Fine-tune it below or download the preset to keep it.");
+    endTrial(profile.base ? "Your profile is ready. Download your adjustments or save the complete EQ as a preset." :
+        "Your EQ is ready. Download a preset to keep it. Your profile is still off.");
     loadBands(tuned);
     start.focus();
 };
@@ -578,7 +829,7 @@ player.onplay = async () => {
         if (selected === sourceURL) clearTrack("Couldn’t start playback. Check the browser’s audio permissions.");
     }
 };
-player.onpause = () => { start.disabled = true; };
+player.onpause = () => { start.disabled = refine.disabled = true; };
 player.onerror = () => {
     if (sourceURL && player.error) clearTrack("Couldn’t play this file. Try another audio format.");
 };

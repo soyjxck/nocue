@@ -22,7 +22,7 @@ use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Fault, Found, Measured, MeterDevice},
     hid::{HidConnection, HidInfo},
     limit::Limit,
-    option::{DeviceOption, OptionValue},
+    option::{DeviceOption, OptionKind, OptionValue},
     sensor::SensorKind,
     state::DeviceKind,
 };
@@ -163,11 +163,21 @@ impl Meter {
         if !self.receiver {
             fields.push(Field::Rate);
         }
-        if self.read_field(state, 2, 2, limit)? == [5, 0x50] {
+        if self.five_stages(state, limit)? {
             fields.extend((0..5).map(Field::Dpi));
             fields.push(Field::Stage);
         }
+        // The debounce tool documents just the original PRO, cable and receiver.
+        if matches!(self.hid.info().product_id, 0x2B28 | 0x2B2A) {
+            fields.push(Field::Debounce);
+        }
+        fields.extend(options::BUTTONS.iter().map(|b| Field::Button(b.0)));
         for field in fields {
+            // Another battery reading can finish discovery after a short deadline. Preserve the
+            // original values and any user edits already confirmed during this connection.
+            if state.settings.iter().any(|item| item.0 == field) {
+                continue;
+            }
             if field == Field::Stage && state.settings.iter().filter(|item| matches!(item.0, Field::Dpi(_))).count() != 5 {
                 continue;
             }
@@ -183,6 +193,36 @@ impl Meter {
         Ok(())
     }
 
+    fn five_stages(&self, state: &mut State, limit: &Limit) -> DeviceResult<bool> {
+        match self.read_field(state, 2, 2, limit) {
+            Ok(count) => Ok(count == [5, 0x50]),
+            Err(e) if e.fault == Fault::BadReply => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    // The right + back shortcut can select another stage without a command from noCUE.
+    // Only update the selector when the newly active stage also confirms a linked X/Y pair.
+    fn refresh_stage(&self, state: &mut State, limit: &Limit) -> DeviceResult<()> {
+        if !state.settings.iter().any(|item| item.0 == Field::Stage) || !self.five_stages(state, limit)? {
+            return Ok(());
+        }
+        let stage = self.read_field(state, 4, 2, limit)?;
+        let Some(selected) = Field::Stage.describe(&stage) else { return Ok(()) };
+        let Some(&index) = stage.first() else { return Ok(()) };
+        let active = Field::Dpi(index);
+        let Some((address, size)) = active.address() else { return Ok(()) };
+        let Some(dpi) = active.describe(&self.read_field(state, address, size, limit)?) else { return Ok(()) };
+        for (field, option) in &mut state.settings {
+            if *field == Field::Stage {
+                option.value = selected.value.clone();
+            } else if *field == active {
+                option.value = dpi.value.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// Kept values, one changed field at a time. A failed echo or read-back is never retried.
     fn change(&self, state: &mut State, field: Field, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         let invalid = || DeviceError::not_allowed("Choose a supported mouse setting.");
@@ -192,7 +232,7 @@ impl Meter {
         if self.receiver && self.ask(state, Query::Link, limit)?[6] != 1 {
             return Err(DeviceError::not_allowed("Wake the mouse and try again."));
         }
-        if matches!(field, Field::Stage | Field::Dpi(_)) && self.read_field(state, 2, 2, limit)? != [5, 0x50] {
+        if matches!(field, Field::Stage | Field::Dpi(_)) && !self.five_stages(state, limit)? {
             return Err(refused());
         }
         if field == Field::Stage {
@@ -206,7 +246,12 @@ impl Meter {
         if current == wanted {
             return Ok(());
         }
-        if field.describe(&current).is_none() || wanted.len() != usize::from(len) {
+        let before = field.describe(&current).ok_or_else(refused)?;
+        // An intervening profile change must not leave the user without the original mapping to restore.
+        if matches!(field, Field::Button(_)) && !state.settings.iter().any(|(f, o)| *f == field && o.value == before.value) {
+            return Err(refused());
+        }
+        if wanted.len() != usize::from(len) {
             return Err(refused());
         }
         let mut request = [0; REPORT];
@@ -232,7 +277,26 @@ impl Device for Meter {
     }
 
     fn options(&self) -> Vec<DeviceOption> {
-        crate::lock(&self.state).settings.iter().map(|(_, option)| option.clone()).collect()
+        let state = crate::lock(&self.state);
+        state
+            .settings
+            .iter()
+            .map(|(field, option)| {
+                let mut option = option.clone();
+                if *field == Field::Stage
+                    && let OptionKind::Choice(choices) = &mut option.kind
+                {
+                    for (n, choice) in (0u8..).zip(choices) {
+                        if let Some((_, stage)) = state.settings.iter().find(|item| item.0 == Field::Dpi(n))
+                            && let OptionValue::Number(dpi) = stage.value
+                        {
+                            choice.name = format!("{} ({dpi} DPI)", choice.id);
+                        }
+                    }
+                }
+                option
+            })
+            .collect()
     }
 
     fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
@@ -290,13 +354,14 @@ impl MeterDevice for Meter {
                     }
                     state.battery = Some((value, reply[7] == 1, u16::from_be_bytes([reply[8], reply[9]])));
                     if !state.checked {
-                        state.checked = true;
-                        if let Err(e) = self.discover(&mut state, &limit.at_most(Duration::from_millis(450)))
-                            && !matches!(e.fault, Fault::BadReply | Fault::Timeout)
-                        {
-                            return Err(e);
-                        }
+                        // Up to 18 spaced reads, bounded by the meter's own deadline as well.
+                        let result = self.discover(&mut state, &limit.at_most(Duration::from_millis(700)));
+                        state.checked = result.is_ok();
+                        result
+                    } else {
+                        self.refresh_stage(&mut state, &limit.at_most(Duration::from_millis(100)))
                     }
+                    .or_else(|e| if matches!(e.fault, Fault::BadReply | Fault::Timeout) { Ok(()) } else { Err(e) })?;
                     if self.receiver {
                         state.next = Query::Link;
                         state.due = Instant::now() + Duration::from_secs(1);

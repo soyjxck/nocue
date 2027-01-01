@@ -47,6 +47,7 @@ load <percent>       what the processor has to do
 pump <on|off>        the pump turns, or stands still
 cooler <in|out>      its USB cable
 mouse <in|out>       the same for the mouse, and so on for memory, screen and keyboard
+receiver <state>     opt-in K70 receiver: empty, existing, observed, confirmed, asleep, unreadable or out
 click <key>          somebody clicks g1, g2 or the dial of the keyboard: dial.left, dial.right
 dpi <number>         somebody presses the button of the mouse that changes its sensitivity
 quit";

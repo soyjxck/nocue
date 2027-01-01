@@ -4,6 +4,7 @@
 from collections import Counter
 from dataclasses import dataclass, field
 from math import isfinite
+import re
 from typing import Any
 
 
@@ -23,6 +24,7 @@ class Snapshot:
     active: list[str] = field(default_factory=list)
     settings: dict[str, str | int | bool] = field(default_factory=dict)
     choices: dict[str, dict[str, str]] = field(default_factory=dict)
+    zone_names: dict[str, str] = field(default_factory=dict)
 
 
 def _text(value: Any) -> str:
@@ -157,13 +159,11 @@ def _configuration(state: Snapshot, data: dict) -> None:
     if settings is None:
         # Live telemetry can arrive before the service sends the configuration.
         return
-    brightness = settings["brightness"]
-    if type(brightness) is not int or not 0 <= brightness <= 100:
-        raise ValueError("Invalid brightness")
-    state.settings = {"lights": _flag(settings["lights"]), "brightness": brightness}
+    state.settings = {"lights": _flag(settings["lights"]), "brightness": _percent(settings["brightness"])}
     for key in ("profile", "effect"):
         state.choices[key] = _catalog(_rows(settings[key + "s"]))
         state.settings[key] = _text(settings[key])
+    _extended(state, data)
 
     scenes = _rows(data["scenes"])
     state.scenes = _catalog(scenes)
@@ -172,6 +172,53 @@ def _configuration(state: Snapshot, data: dict) -> None:
         "Active scenes", "count", len(state.active),
         {"ids": state.active, "names": [state.scenes[key] for key in state.active]},
     )
+
+
+def _percent(value: Any) -> int:
+    if type(value) is not int or not 0 <= value <= 100:
+        raise ValueError("Invalid percentage")
+    return value
+
+
+def _extended(state: Snapshot, data: dict) -> None:
+    """Older dashboards don't advertise these optional controls."""
+    if (lcd := data.get("lcd")) is not None:
+        rotation = lcd["rotation"]
+        if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+            raise ValueError("Invalid rotation")
+        state.settings.update(
+            lcd=_flag(lcd["enabled"]), lcdBrightness=_percent(lcd["brightness"]),
+            lcdClock24=_flag(lcd["clock24"]), lcdFace=_text(lcd["face"]),
+            lcdRotation=str(rotation),
+        )
+        state.choices["lcdFace"] = {"gauge": "Gauge", "dual": "Dual reading", "clock": "Clock"}
+        state.choices["lcdRotation"] = {str(n): f"{n}°" for n in (0, 90, 180, 270)}
+        state.sensors["display"] = Reading(
+            "Default LCD face", "text", lcd["face"],
+            {key: lcd[key] for key in ("enabled", "brightness", "rotation", "clock24")},
+        )
+    if (extra := data.get("settings")) is not None:
+        if _flag(extra["hasSpeed"]):
+            state.settings["speed"] = _percent(extra["speed"])
+        if _flag(extra["hasDirection"]):
+            state.settings["reverse"] = _flag(extra["reverse"])
+    if (zones := data.get("zones")) is not None:
+        for row in _rows(zones):
+            zone = _text(row["id"])
+            key = "zone:" + zone
+            if not re.fullmatch(r"z[0-9a-f]{16}", zone) or key in state.zone_names:
+                raise ValueError("Invalid zone ID")
+            state.zone_names[key] = _text(row["name"])
+            effect = "inherit" if row["effect"] is None else _text(row["effect"])
+            state.choices[key] = {"inherit": "Inherit", **state.choices["effect"]}
+            if effect not in state.choices[key]:
+                raise ValueError("Invalid zone effect")
+            state.settings[key] = effect
+            state.sensors[key] = Reading(
+                state.zone_names[key] + " base effect", "text",
+                _text(row["inherited"]) if effect == "inherit" else effect,
+                {"inherited": effect == "inherit"},
+            )
 
 
 def parse_state(data: Any) -> Snapshot:

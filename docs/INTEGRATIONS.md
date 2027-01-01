@@ -1,6 +1,6 @@
 # Local connections
 
-Version 0.2.2 introduced the dashboard, HTTP API, metrics and OpenRGB. The 0.3.0 preview adds the lighting studio, [command line and MCP](CONTROL.md), and an [offline guide](../integrations/index.html). Use **Settings → Local connections → Open guide** in the installed app.
+Version 0.2.2 introduced the dashboard, HTTP API, metrics and OpenRGB. The 0.3.0 preview added the lighting studio, [command line and MCP](CONTROL.md), and an [offline guide](../integrations/index.html). Use **Settings → Local connections → Open guide** in the installed app.
 
 Enable the dashboard and OpenRGB separately under **Settings → Local connections**. Keep the app in the tray while you use them. Quitting turns both off. Neither listener runs at startup or in the demo. The CLI and MCP use the service directly with both listeners off.
 
@@ -28,7 +28,11 @@ Use HTTP/1.1 with host `127.0.0.1:6744`. Requests are bounded and each response 
 
 | Method and path | Response or action |
 | --- | --- |
-| `GET /api/state` | Cooling state, effective profile, EDGE preset and all of the resources below |
+| `GET /api/state` | Live state, effective profile, EDGE preset and settings. Request the profile catalogue separately. |
+| `GET /api/profiles` | Cooling profile catalogue with rule details |
+| `GET /api/settings` | Temperature units, cooling threshold and lighting settings |
+| `GET /api/lcd` | Default display settings and sensor keys |
+| `GET /api/zones` | Lighting zones and opaque IDs |
 | `GET /api/devices` | Device names, roles, firmware, connectivity and zone counts |
 | `GET /api/channels` | Fan and pump RPM, duty and target percentages |
 | `GET /api/sensors` | Sensor key, name, kind and numeric value or null. Temperature is in °C. Device-qualified keys are opaque. |
@@ -37,9 +41,10 @@ Use HTTP/1.1 with host `127.0.0.1:6744`. Requests are bounded and each response 
 | `GET /api/controls` | Available profiles and effects, base profile, lights, effect and brightness |
 | `GET /metrics` | Prometheus text exposition of cooling status, alerts, device counts, up to 128 channels and 512 sensor slots. Slots may change after a reconnect. |
 | `POST /api/scene` | Choose a saved scene by ID or send `{"id":null}` to clear the manual selection |
-| `POST /api/control` | Set exactly one of `profile`, `lights`, `brightness` or `effect` |
-| `GET /api/studio` | Eligible zone IDs, display names, LED counts, lights and brightness in 0.3.0 |
-| `POST /api/studio` | Send temporary colours to one or more complete zones in 0.3.0 |
+| `POST /api/control` | Change one setting. See the [request table](../crates/ctl/README.md#make-one-change) for lighting, units and LCD controls. |
+| `POST /api/zone` | Identify, set an effect or restore inheritance with `X-noCUE: zone` |
+| `GET /api/studio` | Eligible zone IDs, display names, LED counts, lights and brightness |
+| `POST /api/studio` | Send temporary colours to one or more complete zones |
 
 For a scene or control change, send JSON with `Content-Length` of 1 to 512 bytes, `Content-Type: application/json`, `Origin: http://127.0.0.1:6744` and `X-noCUE: control` or `X-noCUE: scene` matching the endpoint. The headers prevent accidental browser writes. They do not authenticate a local program. Use a listed profile or effect ID, a Boolean for lights and an integer from 0 to 100 for brightness. Selecting a different effect loads its usual colours and speed. No route accepts device reports, keystrokes, files or arbitrary fan duties.
 
@@ -60,11 +65,15 @@ For Prometheus, add the target `127.0.0.1:6744` with the usual `/metrics` path. 
 
 ## OpenRGB
 
-Enable **OpenRGB** and connect one OpenRGB SDK client to `127.0.0.1:6743`. If a separate SDK server is using that port, noCUE will report the conflict. Choose noCUE's Direct controllers in the client. Each connected lighting zone becomes a linear controller. Reconnect after adding or removing devices. The bridge accepts complete zone colours and individual LED updates. It does not expose firmware, stored effects, resizing or plugin execution.
+Enable **OpenRGB** and connect up to four local OpenRGB SDK clients to `127.0.0.1:6743`. If a separate SDK server is using that port, noCUE will report the conflict. Choose noCUE's Direct controllers in the client. Each connected lighting zone becomes a linear controller. Protocol v5 clients can refresh the device list after a hardware change, use Static with brightness, or select Saved to return control to the app. Older clients must reconnect after adding or removing devices. The bridge accepts complete zone colours and individual LED updates. It does not expose firmware, stored effects, resizing or plugin execution.
+
+A game and an editor can drive different zones simultaneously. The first client to send colours to a zone owns it until that client selects **Saved**, disconnects or resets its list after a hardware change. Discovery alone does not reserve a zone. Frames from another client for a busy zone are dropped. Send fresh colours after the previous client releases it.
 
 The bridge caps a controller at 4,096 LEDs and a connection at 256 zones. The saved brightness and global lights switch still apply. Live colours stay in memory. The service returns to the saved effect within about three seconds of the last update or keepalive, including after an unexpected exit. Identify flashes still take priority.
 
 ## Companion tools
+
+Version 0.4.0 has shortcuts under **Settings → Audio and onboard profiles**. **Edit EQ** and **Edit profiles** open local editors. **Open noCUE Audio** starts the playback menu. These tools work without the dashboard or OpenRGB server. The demo keeps the shortcuts disabled.
 
 | Guide | What you need |
 | --- | --- |
@@ -72,11 +81,13 @@ The bridge caps a controller at 4,096 LEDs and a connection at 256 zones. The sa
 | [Stream Deck](../integrations/stream-deck/README.md) | Windows Stream Deck 7.1 or newer, manual plugin setup and the dashboard API |
 | [Hue, Nanoleaf and Govee](../integrations/smart-lights/README.md) | Python bridge and configured lights on your network. Protect your local bridge settings and pairing keys. |
 | [Fan Control](../integrations/fan-control/README.md) | Edit supplemental case fan curves offline. Fan Control maps the plugin’s temperature and duty requests to motherboard outputs. |
-| [Game SDK](../integrations/game-sdk/README.md) | C++17 game source and the OpenRGB listener. Existing games require changes and a rebuild. |
-| [Keyboard editor](../integrations/keyboard/README.md) | Local browser editor for shortcut profiles and timed sequences. PowerToys handles supported typing-key remaps. |
-| [Headset audio](../integrations/audio/README.md) | Compare five pairs of settings with a local file and fine-tune ten EQ bands in the browser. Equalizer APO applies the exported EQ and headphone mix across Windows. |
-| [NEXUS and EDGE](../integrations/displays/README.md) | Supported USB device, or the dashboard for the EDGE layout |
-| [Profile migration](../integrations/migration/README.md) | Python, a trusted noCUE backup and an exported XML software profile |
-| [Firmware and recovery](../integrations/firmware/README.md) | Python and the device PID. Offline checks never open or flash devices. |
+| [AIMB-788 system fan](../integrations/board-pwm/README.md) | Build the read-only inspector with Advantech’s Windows SDK to list fan labels and speeds, compare four headers and check system fan settings. |
+| [Game SDK](../integrations/game-sdk/README.md) | C++17 game source and the OpenRGB listener. The adapter covers selected iCUE calls in rebuildable games and authorised extensions. |
+| [Keyboard editor](../integrations/keyboard/README.md) | Edit shortcuts, timed macros and app-specific remaps. The [onboard editor](../integrations/keyboard/onboard.html) and Python tool can change names and static colours on 13 keyboard IDs and seven mouse IDs. Four red-only keyboard IDs offer brightness per key. The mice also support DPI, lift distance and angle snapping. |
+| [Headset audio](../integrations/audio/README.md) | Compare EQ settings and export to CamillaDSP or Equalizer APO. **noCUE Audio** offers persistent presets through Equalizer APO, temporary driver EQ on supported stereo devices and two-output routing. Use `nocue-eq` for stereo WAV files and PCM streams. |
+| [NEXUS, EDGE and ELITE LCD](../integrations/displays/README.md) | Design display layouts or prepare a 480 × 480 ELITE LCD startup GIF. Writing that GIF to onboard memory requires iCUE. |
+| [Profile migration](../integrations/migration/README.md) | Python, a trusted noCUE backup and an exported XML software profile. Supply iCUE cooling XML separately to compare curves with saved noCUE profiles. |
+| [Firmware, recovery and pairing](../integrations/firmware/README.md) | Use **Devices** for Bluetooth pairing, live checks for three SLIPSTREAM keyboard shortcuts or a firmware handoff. Windows can audit three firmware packages and prepare and verify one SABRE PRO CS upgrade. Installing that package requires Linux with fwupd. |
+| [IRONCLAW link repair](../integrations/slipstream/README.md) | Experimental Windows utility for an existing `1B4C` mouse and `1B66` receiver pair only. Start with the check. Partial writes can require vendor recovery. |
 
 Protocol tests use simulated devices and in-memory traffic. Physical displays, live companion apps and browser capture on a real setup remain unverified.

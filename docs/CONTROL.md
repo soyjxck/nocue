@@ -1,6 +1,6 @@
 # Command line and MCP
 
-The 0.3.0 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.2.2 uses an older pipe protocol.
+The 0.4.0 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.4.0 uses pipe protocol 4. Update the app, CLI, service and Fan Control plugin together. See the [extended control reference](../crates/ctl/README.md) for examples.
 
 ## Try a read
 
@@ -20,12 +20,39 @@ Remove `--demo` for the installed service. Run `--help` to list commands. Output
 | `channels` | Fan and pump RPM, duty, target, assigned group and controlling sensor |
 | `sensors` | Sensor key, name, kind and value. Temperatures use °C. A missing reading is null. |
 | `devices` | Names, device kinds, reported versions, lighting zone counts and read-only firmware handoff status |
+| `pairing` | Receiver connections, paired slots and wireless links where the service can read them |
 | `alerts` | Active warnings and critical alerts |
 | `controls` | Base settings and available profile and effect IDs |
+| `profiles` | Base cooling rules, including RPM targets and curve points |
+| `settings` | Temperature units, critical coolant threshold and lighting settings |
+| `lcd` | Default LCD settings and sensor keys |
+| `zones` | Lighting zones, effects and opaque control IDs |
 | `scenes` | Scene names, IDs and active flags |
 | `history` | Minimum, maximum, mean and sample count for coolant, CPU and GPU during this process |
 
 A single CLI run normally captures one sample. A persistent MCP process keeps up to five minutes and 300 samples per temperature in memory from its first read. The history resets on disconnect. Samples over five seconds old cannot satisfy a current reading. For a longer record, use **Settings → Sensor history → Record to CSV** in the app.
+
+## Wireless pairing
+
+Open **Devices → Pairing guide** or try these commands. The first reads simulated receiver slots. The other two look up instructions offline using the four-digit USB product ID of each device **on its cable**.
+
+```powershell
+.\nocuectl.exe --demo pairing
+.\nocuectl.exe pairing bluetooth 1B98
+.\nocuectl.exe pairing 1B6E 1B98 0A69
+```
+
+For Bluetooth, select a model, put only the intended device in pairing mode and choose **Scan**. Select the nearby device, verify the name and check any code in the [Windows pairing prompt](https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/pair-devices). A name can be imitated. Resolve any firmware pause before scanning. Only the desktop app can request Bluetooth pairing.
+
+The MCP tool `nocue_pairing` takes `{}` for live readings or `{"mode":"bluetooth","pids":["1B98"]}` for offline instructions. A `hold` result means the selected combination needs checking. CLI and MCP are read-only for pairing.
+
+For K70 CORE TKL WIRELESS `2B02`, VANGUARD 96 WIRELESS `2B0F` or VANGUARD AIR 99 `2B21`, select **Start watch** in the Pairing guide or run `nocuectl pairing watch 2B02` with the matching cable ID. Leave just the original adapter connected and select 2.4 GHz on the unplugged keyboard. Wait for the prompt before holding **Fn + Delete** for two seconds. The [live watch](../crates/ctl/README.md) needs two stable readings before it starts. It then allows two minutes for a new pairing and a fresh online confirmation. **Stop watch** ends observation. It cannot undo pairing. Test typing wirelessly afterwards.
+
+In `nocuectl --json pairing`, each reported slot’s `association` can be `observed` for a new or changed occupant, `confirmed` once a fresh list shows the same peer online, or `null` without that evidence. A confirmed device can later sleep. Read `connected` separately. Losing the roster or reopening the receiver clears the comparison. The [report](../crates/ctl/README.md) omits private radio identifiers. The desktop app, service, CLI and MCP server leave SLIPSTREAM credentials unchanged.
+
+For K65 PLUS WIRELESS `2B10`, `2B11` or `2B23`, [the adapter goes in after the shortcut](../integrations/firmware/README.md#pair-a-wireless-device). The live watch would lose its starting comparison.
+
+For a broken link between the original IRONCLAW RGB WIRELESS `1B4C` and receiver `1B66`, there is a separate [experimental Windows repair tool](../integrations/slipstream/README.md). It requires matching existing identities, a single stored mouse and typed confirmation. An interruption can require vendor recovery.
 
 ## Firmware checks
 

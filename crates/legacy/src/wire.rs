@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenRGB (GPL-2.0-or-later), Controllers/CorsairPeripheralController/CorsairPeripheralController.cpp, ReadFirmwareInfo.
 // OpenLinkHub (GPL-3.0-or-later), src/devices/k95/k95.go transfer and k70rgb/k70rgb.go UpdatePollingRate.
+// DARK CORE SE feature reports from src/devices/darkcorergbseWU/darkcorergbseWU.go
+// and darkcorergbsesongle/darkcorergbsesongle.go, getDeviceFirmware and getDeviceStatus.
 use crate::{
     CORSAIR,
     keys::KeyState,
     lights,
-    model::{Format, Layout, Model, MouseKind},
+    model::{Format, Layout, Model},
 };
 use nocue_core::{
+    color::Rgb,
     device::{DeviceError, DeviceResult, Fault},
-    hid::HidConnection,
+    hid::{HidConnection, HidInfo},
     limit::Limit,
 };
 use std::{
@@ -23,9 +26,16 @@ use std::{
 
 pub(crate) struct Info {
     pub firmware: String,
+    pub revision: u16,
     pub period: u8,
     pub iso: bool,
     pub layout: u8,
+}
+
+// OpenRGB ReadFirmwareInfo accepts the identification reply over input or feature.
+// Settings and lighting still require a full output report.
+pub(crate) fn control_reports(info: &HidInfo) -> bool {
+    info.output_len == 65 && (info.input_len == 65 || info.input_len == 0 && info.feature_len == 65)
 }
 
 pub(crate) struct Link {
@@ -39,6 +49,8 @@ pub(crate) struct Link {
 pub(crate) struct State {
     next: Instant,
     pub active: bool,
+    // Retain the original colours so changing brightness or its source can repaint a static effect.
+    pub frame: Vec<Rgb>,
     pub keys: KeyState,
 }
 pub(crate) struct Session<'a> {
@@ -68,7 +80,7 @@ impl Link {
             hid,
             closed: AtomicBool::new(false),
             input_waiting: AtomicBool::new(false),
-            state: Mutex::new(State { next: Instant::now(), active: false, keys: KeyState::default() }),
+            state: Mutex::new(State { next: Instant::now(), active: false, frame: vec![], keys: KeyState::default() }),
         }
     }
     fn lock(&self, limit: &Limit, priority: bool) -> DeviceResult<Session<'_>> {
@@ -118,6 +130,17 @@ impl Drop for Link {
 }
 
 impl Session<'_> {
+    pub fn connection(&self) -> &dyn HidConnection {
+        &*self.link.hid
+    }
+
+    pub fn require_mouse(&self, limit: &Limit) -> DeviceResult<()> {
+        if self.link.model.receiver() && crate::dark_core::query(self.connection(), 0x51, limit)?[0] != 2 {
+            return Err(gone());
+        }
+        Ok(())
+    }
+
     fn check(&self, limit: &Limit) -> DeviceResult<()> {
         if self.link.closed.load(Ordering::Acquire) {
             return Err(gone());
@@ -133,8 +156,7 @@ impl Session<'_> {
         let mut report = [0; 65];
         report[1..1 + bytes.len()].copy_from_slice(bytes);
         self.link.hid.write(&report, limit)?;
-        // OLH k95.go transfer and darkcorergbseWU.go writeColor pace reports, including between frames.
-        let gap = if matches!(self.link.model.format, Format::Mouse(MouseKind::DarkCore { .. })) { 10 } else { 2 };
+        let gap = if self.link.model.dark_core() { 10 } else { 2 };
         self.state.next = Instant::now() + Duration::from_millis(gap);
         Ok(())
     }
@@ -145,7 +167,7 @@ impl Session<'_> {
         let hid = &self.link.hid;
         let mut report = [0; 65];
         self.check(limit)?;
-        if hid.info().input_len == 65 {
+        if !self.link.model.dark_core() && hid.info().input_len == 65 {
             // A cold MK.2 may need a second query. Never retry a write or a mismatched identity.
             let mut cold = self.link.model.format == Format::Full(Layout::Mk2);
             loop {
@@ -188,10 +210,16 @@ impl Session<'_> {
         if matches!(m.format, Format::Full(_) | Format::Limited(_) | Format::Red(_)) && data[23] > 4 {
             return Err(DeviceError::bad_reply("The keyboard did not report a known layout."));
         }
-        Ok(Info { firmware: format!("{}.{}", data[9], data[8]), period: data[16], iso: matches!(data[23], 1 | 2), layout: data[23] })
+        Ok(Info {
+            firmware: format!("{}.{}", data[9], data[8]),
+            revision: u16::from_le_bytes([data[8], data[9]]),
+            period: data[16],
+            iso: matches!(data[23], 1 | 2),
+            layout: data[23],
+        })
     }
 
-    pub fn show(&mut self, slots: &[u8], frame: &[nocue_core::color::Rgb], limit: &Limit) -> DeviceResult<()> {
+    pub fn show(&mut self, slots: &[u8], frame: &[Rgb], limit: &Limit) -> DeviceResult<()> {
         let model = self.link.model;
         if !self.state.active {
             self.state.active = true;

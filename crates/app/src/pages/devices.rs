@@ -2,6 +2,8 @@
 //! Every device: what it is, how it is, what the user calls it and its parts, and what can be set on it beyond cooling, lights and screens.
 //! The driver supplies every option and choice. Case lighting is grouped above the other settings.
 
+mod pairing;
+
 use std::{collections::BTreeMap, time::Duration};
 
 use nocue_core::{
@@ -60,6 +62,7 @@ pub struct DevicesPage {
     pub keys: crate::keys::Editor,
     pub groups: super::fan_groups::FanGroups,
     pub grouping: bool,
+    pub pairing: pairing::Guide,
     /// The one whose page is open, and the one that was open last.
     open: Option<String>,
     last: Option<String>,
@@ -105,6 +108,7 @@ impl DevicesPage {
         self.let_go(cx);
         self.keys = Default::default();
         self.grouping = false;
+        self.pairing = Default::default();
         self.open = None;
         self.picking = None;
         self.seen.clear();
@@ -114,6 +118,11 @@ impl DevicesPage {
     pub fn edit_groups(&mut self, cx: &mut Cx<'_>) {
         self.back(cx);
         self.grouping = true;
+    }
+
+    pub fn pairing_guide(&mut self, cx: &mut Cx<'_>) {
+        self.back(cx);
+        self.pairing.open = true;
     }
 
     pub fn rename(&mut self, cx: &mut Cx<'_>) {
@@ -173,23 +182,36 @@ impl DevicesPage {
         let (Some(device), Some(info)) = (self.open.clone(), self.option(&cx.core.session, option)) else { return };
         let OptionKind::Text { max } = info.kind else { return };
         let option = option.to_owned();
+        let page = option.starts_with("nexus.page");
+        let curve = option == "psu.fanCurve";
         cx.shell.ask(Question {
             title: info.name.clone(),
-            text: format!("Up to {max} characters. Leave empty to clear the label."),
+            text: if curve {
+                "Enter 2–8 points in °C and %, for example 30:40,45:65,60:100. Use increasing temperatures (1–125) and rising or equal speeds (30–100). End at 100%. Leave empty to clear. Saving a curve does not start the fan.".into()
+            } else if page {
+                format!("Paste a page code from the display editor, up to {max} characters. Leave empty to remove this page.")
+            } else {
+                format!("Up to {max} characters. Leave empty to clear the label.")
+            },
             accept: "Save",
             body: Body::Name {
-                label: "Label",
+                label: if curve { "Temperature : duty" } else if page { "Page code" } else { "Label" },
                 value,
                 problem: Box::new(move |value| {
-                    if !value.bytes().all(|b| (32..=126).contains(&b)) {
+                    if curve && nocue_core::option::psu_curve(value).is_none() {
+                        Some("Check the curve. Use points like 30:40,45:65,60:100.")
+                    } else if !value.bytes().all(|b| (32..=126).contains(&b)) {
                         Some("Use English letters, numbers, spaces or basic punctuation.")
                     } else {
-                        (value.len() > max).then_some("This label is too long.")
+                        (value.len() > max).then_some(if page { "This page code is too long." } else { "This label is too long." })
                     }
                 }),
             },
             then: Box::new(move |app, body| {
                 let Body::Name { value, .. } = body else { return };
+                if curve && nocue_core::option::psu_curve(&value).is_none() {
+                    return;
+                }
                 let session = &app.core.session;
                 let Some(info) = find(session, &device).and_then(|d| d.options.iter().find(|o| o.id == option)) else { return };
                 let value = OptionValue::Choice(value);
@@ -213,6 +235,28 @@ impl DevicesPage {
     pub fn set(&mut self, cx: &mut Cx<'_>, option: &str, value: OptionValue) {
         self.let_go(cx);
         if let Some(device) = self.open.clone() {
+            if option == "psu.fanAction" && matches!(&value, OptionValue::Choice(v) if v.starts_with("boost.")) {
+                if !self.option(&cx.core.session, option).is_some_and(|info| info.kind.fits(&value)) {
+                    return;
+                }
+                cx.shell.ask(Question::new(
+                    "Raise the power supply fan speed?",
+                    "This follows your curve only while it calls for more airflow. The fan can stay at the higher speed after stopping, disconnecting or closing noCUE. Choose automatic control to hand it back to the power supply.",
+                    "Start boost",
+                    move |app| {
+                        app.devices(|page, cx| {
+                            if page.open.as_deref() == Some(&device) && cx.core.session.can_change()
+                                && page.option(&cx.core.session, "psu.fanAction").is_some_and(|info| info.kind.fits(&value))
+                            {
+                                store(cx, &device, "psu.fanAction", value, Pace::Click);
+                            } else {
+                                cx.shell.complain("The fan setting changed. Check the readings before starting a boost.");
+                            }
+                        });
+                    },
+                ));
+                return;
+            }
             store(cx, &device, option, value, Pace::Click);
         }
     }
@@ -275,6 +319,13 @@ impl DevicesPage {
         let nothing = SystemState::default();
         let hardware = session.hardware().unwrap_or(&nothing);
         data.set_grouping(self.grouping);
+        data.set_pairing(self.pairing.open);
+        if self.pairing.open {
+            data.set_is_open(false);
+            data.set_can_undo(false);
+            self.pairing.show(&data, cx.core);
+            return;
+        }
         data.set_has_fans(!session.groups().is_empty() || hardware.channels.iter().any(|c| c.kind == nocue_core::device::ChannelKind::Fan));
         if self.grouping {
             data.set_is_open(false);

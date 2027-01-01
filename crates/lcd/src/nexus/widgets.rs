@@ -29,9 +29,27 @@ fn processor(name: &str, temp: Option<String>, load: Option<u8>) -> (String, Opt
     }
 }
 
+// Match nocue_engine::public::sensor_key without depending on the engine. The
+// public key lets a user copy a sensor from nocuectl without putting a device
+// serial in a page code. If a key is missing or ambiguous, keep the tile empty.
+fn source_id<'a>(sample: &'a SensorSnapshot, id: &'a str) -> Option<&'a str> {
+    let Some(hex) = id.strip_prefix("sensor-") else { return Some(id) };
+    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = u64::from_str_radix(hex, 16).ok()?;
+    let mut matches = sample
+        .values
+        .keys()
+        .filter(|name| name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |n, b| (n ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) == key);
+    let matched = matches.next()?;
+    matches.next().is_none().then_some(matched.as_str())
+}
+
 pub(super) fn tile(kind: &str, sample: &SensorSnapshot, clock: WallClock, fahrenheit: bool) -> Tile {
-    let celsius = |id: &str| sample.get(id).filter(|v| (-99.0..=200.0).contains(v));
-    let reading = |id: &str, max| sample.get(id).filter(|v| (0.0..=max).contains(v));
+    let get = |id: &str| source_id(sample, id).and_then(|key| sample.get(key));
+    let celsius = |id: &str| get(id).filter(|v| (-99.0..=200.0).contains(v));
+    let reading = |id: &str, max| get(id).filter(|v| (0.0..=max).contains(v));
     let power = |id| reading(id, 9999.);
     let rpm = |id: &str| reading(id, 65535.);
     let value = |label: &str, value, reading| Tile { name: label.into(), value, percent: None, reading };
@@ -41,7 +59,24 @@ pub(super) fn tile(kind: &str, sample: &SensorSnapshot, clock: WallClock, fahren
         let percent = load(reading);
         Tile { name: name.into(), value: percent.map(|v| format!("{v}%")), percent, reading: percent.and(reading) }
     };
+    // Device-qualified sources in a saved page have an explicit display unit.
+    // Never guess the unit from a serial number or fall back to another device.
+    if let Some((unit, id)) = kind.split_once('@') {
+        return match unit {
+            "temp" => degrees("TEMP", celsius(id)),
+            "rpm" => number("RPM", rpm(id)),
+            "percent" => usage("LEVEL", get(id)),
+            "watts" => number("WATTS", power(id)),
+            "volts" | "amps" => {
+                let n = reading(id, 999.);
+                value(if unit == "volts" { "VOLTS" } else { "AMPS" }, n.map(|v| format!("{v:.2}")), n)
+            }
+            _ => value("", None, None),
+        };
+    }
     match kind {
+        "cpu.temp" => degrees("CPU", celsius(ids::CPU_TEMPERATURE)),
+        "gpu.temp" => degrees("GPU", celsius(ids::GPU_TEMPERATURE)),
         "cpu" | "gpu" => {
             let (name, temp, usage) =
                 if kind == "cpu" { ("CPU", ids::CPU_TEMPERATURE, ids::CPU_LOAD) } else { ("GPU", ids::GPU_TEMPERATURE, ids::GPU_LOAD) };
@@ -69,6 +104,14 @@ pub(super) fn tile(kind: &str, sample: &SensorSnapshot, clock: WallClock, fahren
                 .then(|| format!("{:02}:{:02}:{:02}", clock.hour, clock.minute, clock.second)),
             None,
         ),
+        "time12" => value(
+            if clock.hour < 12 { "TIME AM" } else { "TIME PM" },
+            (clock.hour < 24 && clock.minute < 60).then(|| {
+                let hour = (clock.hour + 11) % 12 + 1;
+                format!("{hour}:{:02}{}", clock.minute, if clock.hour < 12 { "A" } else { "P" })
+            }),
+            None,
+        ),
         "date" => value(
             "DATE",
             (clock.year > 0 && (1..=12).contains(&clock.month) && (1..=31).contains(&clock.day))
@@ -85,6 +128,10 @@ pub(super) fn tile(kind: &str, sample: &SensorSnapshot, clock: WallClock, fahren
         "gpu.memory" => degrees("GPU VRAM", celsius(ids::GPU_MEMORY_TEMPERATURE)),
         "gpu.hotspot" => degrees("HOTSPOT", celsius(ids::GPU_HOTSPOT)),
         "gpu.fan" => number("GPU RPM", rpm(ids::GPU_FAN_RPM)),
+        "fan.min" | "fan.max" => {
+            let fans = (1..=12).filter_map(|n| rpm(&ids::fan_rpm(n)));
+            if kind == "fan.min" { number("MIN RPM", fans.reduce(f64::min)) } else { number("MAX RPM", fans.reduce(f64::max)) }
+        }
         // Do not hide a failed sensor by substituting zero or reporting a partial total.
         "cpu.gpu.power" => number("CPU+GPU W", power(ids::CPU_POWER).zip(power(ids::GPU_POWER)).map(|(a, b)| a + b)),
         "hottest" => degrees("HOTTEST", celsius(ids::CPU_TEMPERATURE).zip(celsius(ids::GPU_TEMPERATURE)).map(|(a, b)| a.max(b))),
@@ -112,6 +159,35 @@ mod tests {
         assert_eq!(processor("CPU", None, Some(0)), ("CPU LOAD".into(), Some("0%".into())));
         assert_eq!(processor("GPU", None, None), ("GPU".into(), None));
         assert_eq!(processor("CPU", Some("51°C".into()), Some(98)), ("CPU 98%".into(), Some("51°C".into())));
+    }
+
+    #[test]
+    fn named_sensor_units_min_max_and_twelve_hour_clock() {
+        let mut sample = SensorSnapshot::default();
+        sample.values.insert(ids::fan_rpm(1), 0.);
+        sample.values.insert(ids::fan_rpm(2), 1250.);
+        sample.values.insert(ids::fan_rpm(3), -1.);
+        sample.values.insert(ids::fan_rpm(12), f64::NAN);
+        sample.values.insert("dev/value".into(), 10.25);
+        for (kind, expected) in [
+            ("temp@dev/value", "50°F"),
+            ("temp@sensor-96aba7627d6bb0b6", "50°F"),
+            ("rpm@dev/value", "10"),
+            ("volts@dev/value", "10.25"),
+            ("amps@dev/value", "10.25"),
+            ("watts@dev/value", "10"),
+            ("percent@dev/value", "10%"),
+            ("fan.min", "0"),
+            ("fan.max", "1250"),
+        ] {
+            assert_eq!(tile(kind, &sample, WallClock::default(), true).value.as_deref(), Some(expected));
+        }
+        for key in ["temp@sensor-96aba7627d6bb0b7", "temp@sensor-bad", "percent@another/value"] {
+            assert_eq!(tile(key, &sample, WallClock::default(), true).value, None);
+        }
+        for (hour, expected) in [(0, Some("12:00A")), (12, Some("12:00P")), (23, Some("11:00P")), (255, None)] {
+            assert_eq!(tile("time12", &sample, WallClock { hour, ..Default::default() }, false).value.as_deref(), expected);
+        }
     }
 
     #[test]

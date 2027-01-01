@@ -300,6 +300,7 @@ const PRODUCTS: &[(u16, &str, DeviceKind)] = &[
     (0x2a0f, "HS80 MAX WIRELESS receiver", Accessory),
     (0x2a10, "VOID MAX WIRELESS V2", Headset),
     (0x2a12, "VOID MAX WIRELESS V2 receiver", Accessory),
+    (0x2a13, "HS35 v3 WIRELESS receiver", Accessory),
     (0x2a1a, "HS80 MAX V2 WIRELESS receiver", Accessory),
     (0x2a1b, "HS80 MAX V2 WIRELESS", Headset),
     (0x2b00, "SLIPSTREAM WIRELESS receiver", Accessory),

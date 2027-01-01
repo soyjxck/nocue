@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Hydro Platinum, RGB PRO XT and ELITE RGB. The last fan and pump settings stay
-//! in effect until replaced or power is lost. Fans only ever get full speed or a
-//! curve on the cooler's own sensor that reaches full speed by 60 °C. A second
-//! writer can freeze this controller until power is cut (liquidctl issue 274).
-//! Custody therefore never opens another connection to rescue it. Lighting shares
-//! the cooling connection, sequence number, mutex and minimum packet interval.
+//! Hydro Platinum, RGB PRO XT, ELITE RGB and Asetek. The last fan and pump
+//! settings stay in effect until replaced or power is lost. Fans only ever get
+//! full speed or a curve on the cooler's own sensor that reaches full speed
+//! by 60 °C. Recovery never opens a second connection. On the HID models a
+//! second writer can freeze the controller until power is cut (liquidctl
+//! issue 274). Their lights share the cooling connection, sequence number,
+//! mutex and minimum packet interval. Asetek uses exclusive WinUSB.
 //!
 //! All writes are passing. No persistent profiles, external sensor updates or
 //! firmware commands. On an orderly exit we end direct lighting and leave cooling
@@ -24,7 +25,7 @@ mod tests;
 
 use std::sync::Arc;
 
-pub use asetek::AsetekFamily;
+pub use asetek::{AsetekCoolers, AsetekFamily};
 pub use coolit::CoolitFamily;
 
 use nocue_core::{

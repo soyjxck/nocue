@@ -289,7 +289,7 @@ pub fn decides(session: &Session, rule: &ChannelRule, part: &Part, followers: &[
     if is_many && channels.iter().any(|c| matches!(status(c), CoolingStatus::Critical | CoolingStatus::Failsafe)) {
         return "At full speed right now, to be safe. The home page says why.".into();
     }
-    if rule.kind == RuleKind::Fixed {
+    if rule.kind != RuleKind::Curve {
         return String::new();
     }
     let hardware = session.hardware().unwrap_or(state);

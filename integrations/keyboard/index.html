@@ -14,6 +14,7 @@
   <header>
     <div><span class="brand">noCUE</span> <span class="local">Offline editor</span></div>
     <div class="tools">
+      <a href="onboard.html">Onboard profiles</a>
       <input type="file" id="file" accept=".json,application/json" hidden>
       <button id="import">Import JSON</button>
       <button id="save" class="primary">Save all profiles</button>
@@ -21,7 +22,7 @@
   </header>
   <main>
     <h1>Keyboard profiles</h1>
-    <p>Changes live in this tab until you download them. This page never listens for keystrokes or connects to your keyboard.</p>
+    <p>Changes stay in this tab until you download them. Only the focused recording pad can record a macro, after you press Start.</p>
     <noscript>Enable JavaScript to use this local editor.</noscript>
     <div class="tools profiles">
       <label for="profile">Profile</label>
@@ -38,6 +39,8 @@
     </nav>
 
     <div id="maps">
+      <p class="native">For temporary remaps in one app, open noCUE → Devices → your keyboard → Key assignments → Typing keys in one app.
+        Try <strong>game.exe: J=Left, L=Right</strong>. The PowerToys editor below is separate.</p>
       <div class="columns">
         <section>
           <h2 id="ruleTitle">Add a remap</h2>
@@ -115,10 +118,30 @@
           <label>Button label
             <input id="button" required maxlength="64" placeholder="G1 or dial press" spellcheck="false">
           </label>
-          <label>Keys and pauses
-            <textarea id="sequence" required maxlength="4096" rows="3" placeholder="Ctrl+C, 200ms, Ctrl+V" spellcheck="false"></textarea>
+          <label>Keys, pauses and mouse moves
+            <textarea id="sequence" required maxlength="4096" rows="5" placeholder="Ctrl+C, 200ms, Ctrl+V" spellcheck="false" autocomplete="off"></textarea>
           </label>
-          <p class="hint">Use + for simultaneous keys and commas for steps. Use PageUp and PageDown here. A sequence plays once.</p>
+          <div class="tools">
+            <label>Playback
+              <select id="play">
+                <option value="">Default</option>
+                <option value="once">Play once</option>
+                <option value="count">Repeat a set number</option>
+                <option value="hold">Repeat while pressed</option>
+                <option value="toggle">Repeat until pressed again</option>
+              </select>
+            </label>
+            <label id="countField" hidden>Total passes
+              <input id="passes" type="number" min="2" max="100" step="1" value="3" required disabled>
+            </label>
+          </div>
+          <p class="hint">A single shortcut stays down until release. A sequence plays once by default. Press again to stop a counted repeat or toggle. Hold and toggle stop after five minutes.</p>
+          <details>
+            <summary>How to edit a sequence</summary>
+            <p>Use US key positions, + for chords and commas between steps. Try <strong>Down Ctrl, 80ms, C, Up Ctrl</strong>.
+              Use <strong>Move 20 -5</strong> for a relative move right and up. Windows pointer settings affect travel.
+              Use PageUp and PageDown. Choose Stop all macros in noCUE to cancel playback.</p>
+          </details>
           <div class="tools">
             <button id="commitMacro" class="primary">Add macro</button>
             <button id="cancelMacro" type="button">Clear</button>
@@ -127,14 +150,32 @@
         </form>
         <ul id="sequences"></ul>
       </section>
-      <section>
-        <h2>Onboard controls</h2>
-        <p>Choose your exact model for manual steps. Check the active hardware profile before recording. Saving on the keyboard can overwrite a key’s current function.</p>
-        <label>Keyboard model<select id="model"></select></label>
-        <div id="guide"></div>
-        <p class="warning">These steps require hardware mode. If noCUE or another app controls the keyboard, the controls may behave differently. Stop if the indicators do not match your manual.</p>
-        <p class="hint">The library stores your model and sequence notes. It cannot read or write device memory, select a hardware slot or guarantee the timing of manual recordings.</p>
-      </section>
+      <div class="rail">
+        <section>
+          <h2>Record a macro</h2>
+          <p id="privacy" class="hint">Use only the pad below. Never type passwords here. Leaving the pad’s focus, hiding the tab or reaching 30 seconds discards the take.</p>
+          <label class="check"><input type="checkbox" id="motion" autocomplete="off"> Include mouse movement inside the pad</label>
+          <div class="tools">
+            <button type="button" id="start" class="primary">Start recording</button>
+            <button type="button" id="stop" disabled>Stop &amp; review</button>
+            <button type="button" id="discard" disabled>Discard</button>
+          </div>
+          <div id="pad" tabindex="-1" role="group" aria-label="Macro recording pad" aria-describedby="privacy">
+            <strong id="signal" role="status">Recording off</strong>
+            <span id="elapsed"></span>
+            <span id="prompt">Press Start to focus this pad.</span>
+          </div>
+          <p class="hint">Use Esc to stop and review, or Tab to discard. The recorder skips key repeats and system shortcuts. It records no clicks.</p>
+        </section>
+        <section>
+          <h2>Onboard controls</h2>
+          <p>Choose your exact model for manual steps. Check the active hardware profile before recording. Saving on the keyboard can overwrite a key’s current function.</p>
+          <label>Keyboard model<select id="model"></select></label>
+          <div id="guide"></div>
+          <p class="warning">These steps require hardware mode. If noCUE or another app controls the keyboard, the controls may behave differently. Stop if the indicators do not match your manual.</p>
+          <p class="hint">The library stores your model and sequence notes. It cannot read or write device memory, select a hardware slot or guarantee the timing of manual recordings.</p>
+        </section>
+      </div>
     </div>
   </main>
 </body>

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Package the sources on disk, including new files that Cargo uses before they are committed.
-param([switch]$Development)
+param([switch]$Development, [switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $root = Split-Path -Parent $PSScriptRoot
@@ -34,18 +34,21 @@ $required = @(
     'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1', 'tools/usb-report.py',
     'tools/sign-update.ps1', 'tools/verify-update.ps1', 'crates/app/assets/update-key.bin',
     'tools/firmware_report.py', 'tools/test_firmware_report.py', 'tools/test_control.py', 'tools/test_companions.py',
+    'tools/test_slipstream.py',
     'crates/app/app.manifest', 'crates/app/assets/noCUE.ico', 'crates/app/ui/app.slint',
     'crates/app/src/integrations/index.html', 'crates/app/src/integrations/dashboard.js',
     'crates/app/src/integrations/studio/index.html', 'crates/app/src/integrations/studio/style.css',
     'crates/app/src/integrations/studio/core.js', 'crates/app/src/integrations/studio/studio.js', 'crates/app/src/integrations/studio/test.cjs',
-    'installer/integrations.iss', 'crates/psu/README.md',
-    'integrations/audio/test.cjs', 'integrations/audio/listening.test.cjs', 'integrations/displays/edge.test.cjs',
+    'installer/integrations.iss', 'crates/psu/README.md', 'crates/ctl/README.md', 'crates/app/src/integrations/dashboard.test.cjs',
+    'integrations/audio/test.cjs', 'integrations/audio/listening.test.cjs', 'integrations/displays/edge.test.cjs', 'integrations/displays/editor.test.cjs',
+    'integrations/displays/elite.test.cjs',
     'integrations/fan-control/curves.test.cjs',
     'integrations/fan-control/.gitignore', 'integrations/fan-control/tests/Fakes.cs', 'integrations/fan-control/tests/Program.cs',
     'integrations/fan-control/tests/Simulation.csproj',
     'integrations/home-assistant/tests/fakes.py', 'integrations/home-assistant/tests/state.json', 'integrations/home-assistant/tests/test_nocue.py',
     'integrations/keyboard/editor.test.js', 'integrations/keyboard/profile.test.js',
-    'integrations/keyboard/fixtures/powertoys.json', 'integrations/keyboard/fixtures/unsupported.json',
+    'integrations/keyboard/onboard.test.js', 'integrations/keyboard/test_onboard.py',
+    'integrations/keyboard/fixtures/unsupported.json',
     'integrations/migration/fixtures/desk.cueprofile', 'integrations/migration/test_migrate.py',
     'integrations/smart-lights/.gitignore', 'integrations/smart-lights/test_bridge.py',
     'integrations/stream-deck/test/inspector.test.mjs', 'integrations/stream-deck/test/stream-deck.test.mjs',
@@ -150,6 +153,10 @@ try {
         }
     } finally { $zip.Dispose() }
 
+    if ($CheckOnly) {
+        Write-Host "Verified $($public.Count) source files in memory. No archive was written."
+        return
+    }
     $out = $root
     $folders = @('artifacts', 'package')
     if ($Development) { $folders += 'development' }

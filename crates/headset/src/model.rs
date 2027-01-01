@@ -2,7 +2,10 @@
 // OpenLinkHub src/devices/{headsetdongle,hs55dongle,hs80maxdongle,hs80maxV2dongle,virtuosomaxdongle,voidV2dongle}/
 // matching .go files, addDevices and Init (GPL-3.0-or-later). Wired ids from their USB drivers.
 // Linux drivers/hid/hid-corsair-void.c, corsair_void_devices (GPL-2.0-or-later). HS70 ids from USB protocol notes.
-use nocue_core::device::{LedShape, LedZone};
+use nocue_core::{
+    device::{LedShape, LedZone},
+    hid::HidInfo,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Series {
@@ -18,13 +21,14 @@ pub(crate) enum Series {
     Surround,
     Hs70,
     Hs80Usb,
+    Consumer,
 }
 use Series::*;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Model {
     pub usb: u16,
-    pub interface: u8,
+    pub interface: Option<u8>,
     // Zero for a cable. Older radios have no separate product id and use the receiver's.
     pub radio: u16,
     pub series: Series,
@@ -32,13 +36,19 @@ pub(crate) struct Model {
 }
 
 const fn cable(usb: u16, series: Series, name: &'static str) -> Model {
-    Model { usb, interface: 3, radio: 0, series, name }
+    Model { usb, interface: Some(3), radio: 0, series, name }
 }
 const fn wireless(usb: u16, interface: u8, radio: u16, series: Series, name: &'static str) -> Model {
-    Model { usb, interface, radio, series, name }
+    Model { usb, interface: Some(interface), radio, series, name }
 }
 const fn receiver(usb: u16, series: Series, name: &'static str) -> Model {
     wireless(usb, 3, usb, series, name)
+}
+
+// These IDs only identify a USB product. Require a standard Consumer Control
+// collection at discovery and let its own descriptor decode every input.
+const fn consumer(usb: u16, name: &'static str) -> Model {
+    Model { usb, interface: None, radio: 0, series: Consumer, name }
 }
 
 pub(crate) const MODELS: &[Model] = &[
@@ -97,6 +107,22 @@ pub(crate) const MODELS: &[Model] = &[
     cable(0x0a53, Surround, "VOID ELITE SURROUND"),
     cable(0x0a57, Surround, "VOID ELITE SURROUND"),
     cable(0x0a88, Hs80Usb, "HS80 RGB USB"),
+    consumer(0x0a06, "HS40 USB"),
+    consumer(0x0a3b, "HS60 SURROUND USB adapter"),
+    consumer(0x0a4d, "HS60 PRO SURROUND USB adapter"),
+    consumer(0x0a58, "HS45 SURROUND USB adapter"),
+    consumer(0x0a5f, "HS60 HAPTIC"),
+    consumer(0x0a61, "HS70 BLUETOOTH"),
+    consumer(0x0a86, "HS55 SURROUND USB adapter"),
+    consumer(0x0a87, "HS65 SURROUND USB adapter"),
+    consumer(0x0a92, "HS65 WIRELESS"),
+    // USB IDs only (https://www.driverscloud.com/en/drivers/manufacturercat/557-23-1/corsair).
+    // The audio interface alone cannot establish that a media control is present.
+    consumer(0x1b1b, "Gaming H2100"),
+    consumer(0x1b1d, "Gaming H1500"),
+    // Sapd/HeadsetControl issue 594, recorded HID descriptor and volume reports.
+    // Only the receiver's Consumer Control collection. Never open either vendor channel.
+    Model { interface: Some(0), ..consumer(0x2a13, "HS35 v3 WIRELESS receiver") },
 ];
 
 impl Model {
@@ -104,10 +130,25 @@ impl Model {
         self.radio != 0
     }
     pub fn bragi(self) -> bool {
-        !matches!(self.series, Void | Surround | Hs70 | Hs80Usb)
+        !matches!(self.series, Void | Surround | Hs70 | Hs80Usb | Consumer)
     }
     pub fn page(self) -> u16 {
-        if self.bragi() { 0xff42 } else { 0xffc5 }
+        match self.series {
+            Consumer => 0x0c,
+            _ if self.bragi() => 0xff42,
+            _ => 0xffc5,
+        }
+    }
+    pub fn matches(self, info: &HidInfo) -> bool {
+        self.usb == info.product_id
+            && info.usage_page == self.page()
+            && info.usage == 1
+            && (self.interface.is_none() || self.interface == info.interface)
+            && (self.series != Consumer
+                || (info.output_len == 0
+                    && info.feature_len == 0
+                    && (2..=64).contains(&info.input_len)
+                    && (self.usb != 0x2a13 || info.input_len == 3)))
     }
     pub fn mic(self) -> Option<u16> {
         match self.series {
@@ -123,7 +164,7 @@ impl Model {
         matches!(self.series, Virtuoso | Se | Xt | Hs80)
     }
     pub fn lights(self) -> bool {
-        !matches!(self.series, Hs55 | Hs70 | Surround | Hs80Usb)
+        !matches!(self.series, Hs55 | Hs70 | Surround | Hs80Usb | Consumer)
     }
     // saveDeviceProfile in each OLH driver. Planar models number the indicator before the microphone.
     pub fn zones(self) -> Vec<LedZone> {

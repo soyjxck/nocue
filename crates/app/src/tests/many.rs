@@ -408,7 +408,7 @@ fn the_page_of_a_device_says_everything_about_it() {
     assert_eq!((data.get_name().as_str(), data.get_facts().as_str()), ("HX1000i", "Power supply  ·  Connected"));
     let readings: Vec<_> = data.get_readings().iter().map(|r| r.spoken.to_string()).collect();
     assert!(readings.contains(&"Fan speed: 0 RPM".into()) && readings.contains(&"VRM temperature: 46 °C".into()), "{readings:?}");
-    assert_eq!((readings.len(), data.get_rails().row_count(), data.get_options().row_count()), (5, 3, 0));
+    assert_eq!((readings.len(), data.get_rails().row_count(), data.get_options().row_count()), (5, 3, 1));
     let supply = data.get_supply();
     let output = s.service.state().values[&format!("{POWER}/power.out")];
     assert_eq!(supply.rating, "1,000 W");
@@ -453,7 +453,8 @@ fn the_page_of_a_device_says_everything_about_it() {
 fn a_device_can_be_opened_and_left_with_the_keyboard() {
     let s = on(Case::Normal, Page::Devices);
     let data = s.data::<DevicesData>();
-    // Fan groups is the first button above the individual devices.
+    // Pairing guide and Fan groups precede the individual devices.
+    press(&s, Key::Tab);
     press(&s, Key::Tab);
     press(&s, Key::Tab);
     press(&s, Key::Tab);
@@ -466,6 +467,18 @@ fn a_device_can_be_opened_and_left_with_the_keyboard() {
     assert_eq!((data.get_is_open(), data.get_name().as_str()), (true, "iCUE LINK LCD"));
     press(&s, Key::Escape);
     assert!(!data.get_is_open());
+    assert_eq!(s.data::<ShellData>().get_page(), Page::Devices);
+}
+
+#[test]
+fn the_pairing_guide_is_reachable_with_the_keyboard() {
+    let s = on(Case::Normal, Page::Devices);
+    let data = s.data::<DevicesData>();
+    press(&s, Key::Tab);
+    press(&s, Key::Return);
+    assert!(data.get_pairing());
+    press(&s, Key::Escape);
+    assert!(!data.get_pairing());
     assert_eq!(s.data::<ShellData>().get_page(), Page::Devices);
 }
 
@@ -498,6 +511,83 @@ fn shortcuts_stay_on_the_selected_button_and_can_be_removed() {
     open(&s, HUB);
     assert_eq!(data.get_keys().items.row_count(), 0);
     assert!(!data.get_can_assign());
+}
+
+#[test]
+fn a_power_supply_boost_requires_confirmation_of_the_same_live_offer() {
+    use nocue_core::{
+        ipc::ServiceEvent,
+        option::{Choice, DeviceOption, OptionKind},
+    };
+    let s = on(Case::Normal, Page::Devices);
+    open(&s, POWER);
+    let (data, q) = (s.data::<DevicesData>(), s.data::<QuestionData>());
+    let id = "psu.fanAction";
+    let offer = |token: &str| {
+        let mut state = (*s.service.state()).clone();
+        let psu = state.devices.iter_mut().find(|d| d.id == POWER).unwrap();
+        let choices = ["keep", token].map(|id| Choice { id: id.into(), name: id.into() });
+        psu.options.push(DeviceOption {
+            id: id.into(),
+            group: "Power supply fan".into(),
+            name: "Existing manual setting".into(),
+            kind: OptionKind::Choice(choices.into()),
+            usual: OptionValue::Choice("keep".into()),
+            value: OptionValue::Choice("keep".into()),
+            is_kept: false,
+            reopens: false,
+        });
+        s.act(move |app| app.on_event(ServiceEvent::State(Arc::new(state))));
+    };
+    offer("boost.first");
+    data.invoke_choose(id.into(), "boost.first".into());
+    assert!(q.get_open() && q.get_text().contains("higher speed"));
+    q.invoke_refused();
+    assert!(!stored(&s, POWER).options.contains_key(id));
+    data.invoke_choose(id.into(), "boost.first".into());
+    assert!(q.get_open());
+    offer("boost.second");
+    q.invoke_accepted();
+    assert!(!stored(&s, POWER).options.contains_key(id));
+    assert!(s.notice().contains("fan setting changed"));
+    data.invoke_choose(id.into(), "boost.second".into());
+    assert!(q.get_open());
+    q.invoke_accepted();
+    s.catch_up();
+    assert_eq!(stored(&s, POWER).options.get(id), Some(&OptionValue::Choice("boost.second".into())));
+}
+
+#[test]
+fn power_supply_curve_checks_points_previews_the_requested_duty_and_clears() {
+    let s = on(Case::Normal, Page::Devices);
+    open(&s, POWER);
+    let (data, q) = (s.data::<DevicesData>(), s.data::<QuestionData>());
+    let id = "psu.fanCurve";
+    let key = format!("{POWER}/fan.curveDuty");
+    let text = "30:40,45:65,60:100";
+    data.invoke_edit_label(id.into(), option(&s, id).caption);
+    assert!(q.get_open() && q.get_text().contains(text));
+    for invalid in ["45:75,35:100", "45:75,55:90", "10:0,20:100"] {
+        q.invoke_entry_edited(invalid.into());
+        assert!(!q.get_can_accept());
+    }
+    q.invoke_entry_edited(text.into());
+    assert!(q.get_can_accept());
+    q.invoke_accepted();
+    s.catch_up();
+    s.pass(1);
+    let settings = stored(&s, POWER);
+    assert_eq!(settings.options[id], OptionValue::Choice(text.into()));
+    assert!(!settings.options.contains_key("psu.fanAction"));
+    assert_eq!(s.service.state().values[&key], 68.0);
+    assert_eq!(s.service.state().values[&format!("{POWER}/fan.manual")], 0.0);
+    data.invoke_edit_label(id.into(), option(&s, id).caption);
+    q.invoke_entry_edited("".into());
+    q.invoke_accepted();
+    s.catch_up();
+    s.pass(1);
+    assert!(!stored(&s, POWER).options.contains_key(id));
+    assert!(!s.service.state().values.contains_key(&key));
 }
 
 #[test]

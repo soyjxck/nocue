@@ -3,7 +3,9 @@
 #include "openrgb.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -16,16 +18,54 @@ namespace nocue {
 namespace {
 using openrgb::Rgb;
 constexpr unsigned ledsPerDevice = CORSAIR_DEVICE_LEDCOUNT_MAX;
-constexpr unsigned group = unsigned(CLG_DIY_Channel1) << 16;
 std::atomic<std::uint64_t> nextSession{1};
+
+std::optional<CorsairLedGroup> ledGroup(CorsairDeviceType type) {
+    switch (type) {
+    case CDT_Keyboard: return CLG_Keyboard;
+    case CDT_Mouse: return CLG_Mouse;
+    case CDT_Mousemat: return CLG_Mousemat;
+    case CDT_Headset: return CLG_Headset;
+    case CDT_HeadsetStand: return CLG_HeadsetStand;
+    case CDT_MemoryModule: return CLG_MemoryModule;
+    case CDT_Motherboard: return CLG_Motherboard;
+    case CDT_GraphicsCard: return CLG_GraphicsCard;
+    case CDT_Touchbar: return CLG_Touchbar;
+    case CDT_GameController: return CLG_GameController;
+    case CDT_LedController:
+    case CDT_FanLedController:
+    case CDT_Cooler: return CLG_DIY_Channel1;
+    default: return {};
+    }
+}
+
+struct Run {
+    unsigned first, end;
+};
 
 struct Device {
     CorsairDeviceInfo info{};
-    unsigned controller, offset;
+    unsigned controller, offset, length;
+    const ZoneLayout* layout;
 
-    std::optional<unsigned> pixel(CorsairLedLuid id) const {
-        if (id <= group || id > group + unsigned(info.ledCount)) return {};
-        return offset + (id - group - 1);
+    CorsairLedPosition position(unsigned i) const {
+        if (info.type == CDT_Keyboard) return layout->keys[i];
+        const auto group = unsigned(ledGroup(info.type).value_or(CLG_DIY_Channel1)) << 16;
+        return {group + i + 1, double(i), 0.0};
+    }
+
+    std::optional<Run> pixels(CorsairLedLuid id) const {
+        const auto count = unsigned(info.ledCount);
+        if (info.type == CDT_Keyboard) {
+            for (unsigned i = 0; i < count; ++i)
+                if (layout->keys[i].id == id)
+                    return Run{i * length / count, (i + 1) * length / count};
+            return {};
+        }
+        const auto first = position(0).id;
+        if (id < first || id >= first + count) return {};
+        const auto pixel = offset + id - first;
+        return Run{pixel, pixel + 1};
     }
 };
 
@@ -72,20 +112,37 @@ struct Lighting::Session {
     bool sending = false, stop = false;
     std::thread writer;
 
-    Session(std::uint16_t port, CorsairSessionStateChangedHandler callback, void* data)
+    Session(std::uint16_t port, const std::vector<ZoneLayout>& layouts, CorsairSessionStateChangedHandler callback,
+            void* data)
         : handler(callback), context(data), zones(bridge.discover(port)), staged(zones.size()) {
+        // OpenRGB indices can change between sessions. Never assign a mapping
+        // to a different strip because the desired label disappeared or repeats.
+        std::vector<const ZoneLayout*> mapped(zones.size());
+        for (const auto& layout : layouts) {
+            bool found = false;
+            for (unsigned i = 0; i < zones.size(); ++i) {
+                if (zones[i].label != layout.zone) continue;
+                if (found || layout.keys.size() > zones[i].pixels.size()) throw CE_InvalidArguments;
+                mapped[i] = &layout;
+                found = true;
+            }
+            if (!found) throw CE_DeviceNotFound;
+        }
         const auto prefix = "nocue-" + std::to_string(nextSession++) + "-";
         for (unsigned i = 0; i < zones.size(); ++i) {
             const auto& zone = zones[i];
             const auto count = static_cast<unsigned>(zone.pixels.size());
-            for (unsigned offset = 0; offset < count; offset += ledsPerDevice) {
+            const auto* layout = mapped[i];
+            const auto type = layout ? layout->type : CDT_LedController;
+            const auto span = type == CDT_Keyboard ? count : ledsPerDevice;
+            for (unsigned offset = 0; offset < count; offset += span) {
                 if (devices.size() == CORSAIR_DEVICE_COUNT_MAX) throw CE_IncompatibleProtocol;
-                Device d{{}, i, offset};
-                d.info.type = CDT_LedController;
-                d.info.channelCount = 1;
-                d.info.ledCount = static_cast<int>(std::min(ledsPerDevice, count - offset));
+                Device d{{}, i, offset, std::min(span, count - offset), layout};
+                d.info.type = type;
+                d.info.channelCount = ledGroup(type) == CLG_DIY_Channel1 ? 1 : 0;
+                d.info.ledCount = type == CDT_Keyboard ? int(layout->keys.size()) : int(d.length);
                 copyText(d.info.id, prefix + std::to_string(devices.size()));
-                auto part = count > ledsPerDevice ? "[" + std::to_string(1 + offset / ledsPerDevice) + "] " : "";
+                auto part = count > span ? "[" + std::to_string(1 + offset / span) + "] " : "";
                 copyText(d.info.model, part + zone.label);
                 devices.push_back(d);
             }
@@ -142,13 +199,14 @@ struct Lighting::Session {
         auto& pending = staged[index];
         bool changedColor = false;
         for (int i = 0; i < count; ++i) {
-            const auto pixel = d->pixel(colors[i].id);
-            if (!pixel) continue;
+            const auto run = d->pixels(colors[i].id);
+            if (!run) continue;
+            const auto color = opaque(colors[i]);
             if (buffer) {
                 if (pending.empty()) pending.resize(zone.pixels.size());
-                pending[*pixel] = opaque(colors[i]);
+                std::fill(pending.begin() + run->first, pending.begin() + run->end, color);
             } else {
-                zone.pixels[*pixel] = opaque(colors[i]);
+                std::fill(zone.pixels.begin() + run->first, zone.pixels.begin() + run->end, color);
             }
             changedColor = true;
         }
@@ -186,12 +244,38 @@ Lighting::Lighting(std::uint16_t port) : port_(port) {
 }
 Lighting::~Lighting() = default;
 
+CorsairError Lighting::setLayouts(std::vector<ZoneLayout> layouts) {
+    if (session_) return CE_InvalidOperation;
+    if (layouts.size() > CORSAIR_DEVICE_COUNT_MAX) return CE_InvalidArguments;
+    std::unordered_set<std::string> names;
+    for (const auto& layout : layouts) {
+        if (layout.zone.empty() || layout.zone.find('\0') != std::string::npos || !names.insert(layout.zone).second ||
+            !ledGroup(layout.type) || (layout.type == CDT_Keyboard) != !layout.keys.empty())
+            return CE_InvalidArguments;
+        std::unordered_set<CorsairLedLuid> ids;
+        for (const auto& key : layout.keys)
+            if (!key.id || key.id > CLK_Fn || !ids.insert(key.id).second ||
+                !std::isfinite(key.cx) || !std::isfinite(key.cy))
+                return CE_InvalidArguments;
+    }
+    layouts_ = std::move(layouts);
+    return CE_Success;
+}
+
+std::vector<std::string> Lighting::zoneNames() const {
+    std::vector<std::string> names;
+    if (session_ && !session_->lost)
+        for (const auto& zone : session_->zones)
+            names.push_back(zone.label);
+    return names;
+}
+
 CorsairError Lighting::CorsairConnect(CorsairSessionStateChangedHandler handler, void* context) {
     if (!handler || !port_) return CE_InvalidArguments;
     if (session_) return CE_InvalidOperation;
     notify(handler, context, CSS_Connecting);
     try {
-        session_ = std::make_unique<Session>(port_, handler, context);
+        session_ = std::make_unique<Session>(port_, layouts_, handler, context);
     } catch (CorsairError error) {
         notify(handler, context, CSS_ConnectionRefused);
         return error;
@@ -200,6 +284,12 @@ CorsairError Lighting::CorsairConnect(CorsairSessionStateChangedHandler handler,
         return CE_InvalidOperation;
     }
     notify(handler, context, CSS_Connected);
+    return CE_Success;
+}
+
+CorsairError Lighting::CorsairGetSessionDetails(CorsairSessionDetails* details) {
+    if (!details) return CE_InvalidArguments;
+    *details = {}; // No iCUE runtime is present. Match our session notifications.
     return CE_Success;
 }
 
@@ -217,10 +307,11 @@ CorsairError Lighting::CorsairGetDevices(const CorsairDeviceFilter* filter, int 
     if (!session_ || session_->lost) return CE_NotConnected;
     if (!filter || !filter->deviceTypeMask || !devices || !size || capacity < 0) return CE_InvalidArguments;
     *size = 0;
-    if (!(unsigned(filter->deviceTypeMask) & CDT_LedController)) return CE_Success;
-    if (unsigned(capacity) < session_->devices.size()) return CE_InvalidArguments;
-    for (const auto& d : session_->devices)
-        devices[(*size)++] = d.info;
+    const auto& all = session_->devices;
+    const auto matches = [&](const Device& d) { return (unsigned(filter->deviceTypeMask) & d.info.type) != 0; };
+    if (std::count_if(all.begin(), all.end(), matches) > capacity) return CE_InvalidArguments;
+    for (const auto& d : all)
+        if (matches(d)) devices[(*size)++] = d.info;
     return CE_Success;
 }
 
@@ -242,8 +333,24 @@ CorsairError Lighting::CorsairGetLedPositions(const CorsairDeviceId id, int capa
     if (!d) return CE_DeviceNotFound;
     if (capacity < d->info.ledCount) return CE_InvalidArguments;
     for (int i = 0; i < d->info.ledCount; ++i)
-        positions[i] = {group + 1 + unsigned(i), double(i), 0.0};
+        positions[i] = d->position(unsigned(i));
     *size = d->info.ledCount;
+    return CE_Success;
+}
+
+CorsairError Lighting::CorsairGetLedLuidForKeyName(const CorsairDeviceId id, char name, CorsairLedLuid* luid) {
+    if (!luid) return CE_InvalidArguments;
+    *luid = 0;
+    if (!session_ || session_->lost) return CE_NotConnected;
+    if (!id || name < 'A' || name > 'Z') return CE_InvalidArguments;
+    auto d = session_->find(id);
+    if (!d) return CE_DeviceNotFound;
+    static constexpr std::array<CorsairLedLuid, 26> qwerty{
+        CLK_A, CLK_B, CLK_C, CLK_D, CLK_E, CLK_F, CLK_G, CLK_H, CLK_I, CLK_J, CLK_K, CLK_L, CLK_M,
+        CLK_N, CLK_O, CLK_P, CLK_Q, CLK_R, CLK_S, CLK_T, CLK_U, CLK_V, CLK_W, CLK_X, CLK_Y, CLK_Z};
+    const auto key = qwerty[unsigned(name - 'A')];
+    if (d->info.type != CDT_Keyboard || !d->pixels(key)) return CE_InvalidArguments;
+    *luid = key;
     return CE_Success;
 }
 
@@ -281,8 +388,8 @@ CorsairError Lighting::CorsairGetLedColors(const CorsairDeviceId id, int size, C
     for (int i = 0; i < size; ++i)
         if (!seen.insert(colors[i].id).second) return CE_InvalidArguments;
     for (int i = 0; i < size; ++i) {
-        if (auto pixel = d->pixel(colors[i].id)) {
-            auto rgb = session_->zones[d->controller].pixels[*pixel];
+        if (auto run = d->pixels(colors[i].id)) {
+            auto rgb = session_->zones[d->controller].pixels[run->first];
             colors[i] = {colors[i].id, rgb.r, rgb.g, rgb.b, 255};
         }
     }

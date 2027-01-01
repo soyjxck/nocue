@@ -173,7 +173,7 @@ export component Question inherits Rectangle {
                                 enabled: QuestionData.can-accept;
                                 clicked => { QuestionData.accepted(); }
                             }
-                            Button {
+                            if QuestionData.cancel != "": Button {
                                 text: QuestionData.cancel;
                                 clicked => { QuestionData.refused(); }
                             }

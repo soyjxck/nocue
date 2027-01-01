@@ -10,6 +10,7 @@ import { DeviceSymbols } from "looks.slint";
 import { DeviceStage, Hardware } from "stage.slint";
 import { Section, Row } from "rows.slint";
 import { FanGroupsPage } from "fan-groups.slint";
+import { Pills } from "choices.slint";
 
 /// How full a battery is.
 component Battery inherits HorizontalLayout {
@@ -190,7 +191,11 @@ component OptionLine inherits VerticalLayout {
                 toggled(on) => { DevicesData.turn(root.option.id, on); }
             }
             if root.option.look == OptionLook.label: Button {
-                text: root.option.caption == "" ? "Set label…" : root.option.caption;
+                text: root.option.id == "psu.fanCurve" ?
+                    (root.option.caption == "" ? "Set curve…" : "Edit curve…") :
+                    root.option.id.starts-with("nexus.page") ?
+                    (root.option.caption == "" ? "Set page…" : "Edit page…") :
+                    (root.option.caption == "" ? "Set label…" : root.option.caption);
                 enabled: ShellData.can-change;
                 clicked => { DevicesData.edit-label(root.option.id, root.option.caption); }
             }
@@ -313,9 +318,9 @@ component FirmwarePanel inherits Section {
         title: DevicesData.firmware-title;
         text: DevicesData.firmware-note;
         result: DevicesData.firmware-status;
-        if DevicesData.firmware-action: VerticalLayout {
+        if DevicesData.firmware-action || DevicesData.can-copy-firmware: VerticalLayout {
             spacing: 4px;
-            Button {
+            if DevicesData.firmware-action: Button {
                 text: DevicesData.firmware-paused ? "Resume control" : "Check with Corsair";
                 primary: DevicesData.firmware-paused;
                 enabled: DevicesData.can-firmware;
@@ -331,6 +336,11 @@ component FirmwarePanel inherits Section {
                 text: "Clear pause";
                 quiet: true;
                 clicked => { DevicesData.clear-pause(); }
+            }
+            if DevicesData.can-copy-firmware: Button {
+                text: "Copy firmware report";
+                quiet: true;
+                clicked => { DevicesData.copy-firmware(); }
             }
         }
     }
@@ -497,9 +507,14 @@ component DevicePage inherits VerticalLayout {
     }
     if DevicesData.receiver: Section {
         title: "Wireless receiver";
-        Soft {
-            text: "noCUE checks for paired devices automatically. To pair a new device, use a USB cable and iCUE. Close iCUE afterwards so noCUE can reconnect.";
-            wrap: word-wrap;
+        Row {
+            is-first: true;
+            title: "Paired devices refresh automatically";
+            text: "Get instructions for a new device using its model or cable ID.";
+            Button {
+                text: "Pairing guide";
+                clicked => { DevicesData.pairing-guide(); }
+            }
         }
     }
     if DevicesData.readings.length > 0: Section {
@@ -644,20 +659,134 @@ component DevicePage inherits VerticalLayout {
     if DevicesData.firmware-title != "" && !DevicesData.firmware-action: FirmwarePanel {}
 }
 
+component PairingPage inherits VerticalLayout {
+    spacing: Density.compact ? 8px : 12px;
+    HorizontalLayout {
+        spacing: Theme.gap;
+        Middle {
+            IconButton {
+                icon: Icons.back;
+                label: "All devices";
+                floats: true;
+                clicked => { DevicesData.back(); }
+                init => { if Input.by-keys { self.focus(); } }
+            }
+        }
+        Title {
+            text: "Pairing guide";
+            horizontal-stretch: 1;
+        }
+        if DevicesData.pairing-can-copy: Button {
+            text: "Copy steps and links";
+            floats: true;
+            clicked => { DevicesData.pairing-copy(); }
+        }
+    }
+    Section {
+        Row {
+            title: "Connection";
+            text: "Use the keyboard shortcut or the receiver instructions. Bluetooth pairing requires your confirmation.";
+            is-first: true;
+            Pills {
+                label: "Wireless connection";
+                choices: DevicesData.pairing-modes;
+                choose-id(id) => { DevicesData.pairing-mode(id); }
+            }
+        }
+        Row {
+            title: "Device";
+            text: "Use the product ID shown with its USB cable attached. A receiver can have a different ID.";
+            Dropdown {
+                label: "Wireless device";
+                width: Density.compact ? 230px : 308px;
+                choices: DevicesData.pairing-first;
+                choose(id) => { DevicesData.pairing-model(0, id); }
+            }
+        }
+        if DevicesData.pairing-second.items.length > 0: Row {
+            title: "Share a receiver";
+            text: "Optional for SLIPSTREAM Multipoint.";
+            Dropdown {
+                label: "Second device";
+                width: Density.compact ? 230px : 308px;
+                choices: DevicesData.pairing-second;
+                choose(id) => { DevicesData.pairing-model(1, id); }
+            }
+        }
+        if DevicesData.pairing-third.items.length > 0: Row {
+            title: "Third device";
+            text: "A third device needs a compatible receiver.";
+            Dropdown {
+                label: "Third device";
+                width: Density.compact ? 230px : 308px;
+                choices: DevicesData.pairing-third;
+                choose(id) => { DevicesData.pairing-model(2, id); }
+            }
+        }
+    }
+    if DevicesData.watch-visible: Section {
+        Row {
+            is-first: true;
+            title: "Check a new receiver pairing";
+            text: DevicesData.watch-status;
+            Button {
+                text: DevicesData.watch-active ? "Stop watch" : "Start watch";
+                enabled: DevicesData.watch-ready || DevicesData.watch-active;
+                clicked => { DevicesData.watch-toggle(); }
+            }
+        }
+    }
+    Section {
+        Row {
+            is-first: true;
+            title: DevicesData.pairing-heading;
+            result: DevicesData.pairing-steps;
+        }
+    }
+    if DevicesData.bt-visible: Section {
+        Row {
+            is-first: true;
+            title: "Nearby Bluetooth devices";
+            text: DevicesData.bt-status;
+            Button {
+                text: "Scan";
+                enabled: DevicesData.bt-ready;
+                clicked => { DevicesData.bt-scan(); }
+            }
+        }
+        if DevicesData.bt-candidates.items.length > 1: Row {
+            title: "Windows device";
+            Dropdown {
+                label: "Nearby device";
+                width: Density.compact ? 216px : 284px;
+                choices: DevicesData.bt-candidates;
+                choose(id) => { DevicesData.bt-pick(id); }
+            }
+            Button {
+                text: "Pair…";
+                primary: true;
+                enabled: DevicesData.bt-ready && DevicesData.bt-candidates.current > 0;
+                clicked => { DevicesData.bt-pair(); }
+            }
+        }
+    }
+}
+
 export component DevicesPage inherits Scroller {
     content-height: body.preferred-height;
     body := VerticalLayout {
         x: (root.width - self.width) / 2;
         y: 0;
         // The page of one device is read line by line. The shelf takes whatever there is.
-        width: DevicesData.is-open || DevicesData.grouping ? min(root.width, Theme.column) : root.width;
+        width: DevicesData.is-open || DevicesData.grouping || DevicesData.pairing ? min(root.width, Theme.column) : root.width;
         height: self.preferred-height;
         padding-top: Theme.edge;
         padding-right: Theme.edge;
         padding-bottom: Theme.edge;
 
         if DevicesData.grouping: FanGroupsPage {}
-        if !DevicesData.is-open && !DevicesData.grouping: VerticalLayout {
+        if DevicesData.pairing: PairingPage {}
+        if !DevicesData.is-open && !DevicesData.grouping && !DevicesData.pairing: VerticalLayout {
             spacing: Density.compact ? 8px : 12px;
             HorizontalLayout {
                 padding-left: 4px;
@@ -665,6 +794,11 @@ export component DevicesPage inherits Scroller {
                     text: "Devices";
                     height: Theme.pill;
                     horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Pairing guide";
+                    floats: true;
+                    clicked => { DevicesData.pairing-guide(); }
                 }
                 if DevicesData.has-fans: Button {
                     icon: Icons.fan;

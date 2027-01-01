@@ -284,6 +284,53 @@ fn three_radiator_and_three_case_fans_follow_separate_curves_on_one_controller()
 }
 
 #[test]
+fn rpm_feedback_and_the_hottest_chip_share_one_controller_with_a_coolant_curve() {
+    use nocue_core::{
+        config::{CurvePoint, RuleKind},
+        sensor::ids,
+    };
+    let mut pc = Pc::new();
+    let curve = |sensor: &str| ChannelRule {
+        kind: RuleKind::Curve,
+        sensor_id: sensor.into(),
+        points: vec![CurvePoint::new(35.0, 40), CurvePoint::new(70.0, 90)],
+        ..Default::default()
+    };
+    let profile = CoolingProfile {
+        id: "feedback".into(),
+        name: "Feedback".into(),
+        pump: ChannelRule { fixed_percent: 75, ..Default::default() },
+        fans: curve(ids::COOLANT),
+        overrides: [
+            (channel_key(COOLER, "4"), curve(ids::CPU_GPU_TEMPERATURE)),
+            (channel_key(COOLER, "5"), curve(ids::CPU_GPU_TEMPERATURE)),
+            (channel_key(COOLER, "6"), ChannelRule { kind: RuleKind::Rpm, target_rpm: Some(2000), ..Default::default() }),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    pc.ask(Request::SetCooling(CoolingConfig { active_profile_id: profile.id.clone(), profiles: vec![profile], ..Default::default() }));
+    pc.until("the fan reaches 2000 RPM with all three sensor paths active", |heard| {
+        let state = &heard.state;
+        let active: Vec<_> = state.channels.iter().filter(|c| c.device_id == COOLER).collect();
+        active.len() == 7
+            && state.cooling == CoolingStatus::Normal
+            && active.iter().all(|c| match c.index {
+                0 => c.duty == Some(75),
+                1..=3 => c.follows.as_deref() == Some(ids::COOLANT),
+                4..=5 => c.follows.as_deref() == Some(ids::CPU_GPU_TEMPERATURE),
+                6 => c.rpm.is_some_and(|rpm| rpm.abs_diff(2000) <= 40) && c.follows.is_none(),
+                _ => false,
+            })
+    });
+    pc.happens("pump off");
+    pc.until("pump failure overrides RPM regulation too", |heard| {
+        heard.state.cooling == CoolingStatus::Critical
+            && heard.state.channels.iter().filter(|c| c.device_id == COOLER).map(|c| c.duty).eq([Some(100); 7])
+    });
+}
+
+#[test]
 fn keys_and_settings_of_devices_reach_the_app() {
     let mut pc = Pc::new();
     assert_eq!(pc.ask(Request::Hands([(KEYBOARD.to_owned(), ["g1".to_owned()].into())].into())), Response::Done);

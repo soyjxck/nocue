@@ -4,6 +4,8 @@
 // setupMicIndicatorStatus and writeColor (GPL-3.0-or-later).
 // OpenLinkHub src/devices/{hs80maxW,hs80maxdongle,virtuosoWU,voidV2W}/ matching .go files,
 // getDeviceFirmware (GPL-3.0-or-later).
+// VIRTUOSO XT behaviour measured in tothestars1/cueless docs/hardware-notes.md
+// (50c4f40, MIT) and Jegsu/corsair-virtuoso-wireless-ctl corsairvirtuosoctl.py (Apache-2.0).
 use crate::{
     battery, flag,
     model::{Model, Series},
@@ -33,9 +35,12 @@ fn confirmed(wire: &Wire, id: u16, limit: &Limit) -> DeviceResult<u32> {
 
 // Headsets and newer dongles use report bytes 4 to 6. Require matching replies as
 // for other GETs because the property ID is missing from the reply.
-pub(crate) fn firmware(wire: &Wire, limit: &Limit) -> DeviceResult<Option<String>> {
+pub(crate) fn firmware(wire: &Wire, receiver: bool, limit: &Limit) -> DeviceResult<Option<String>> {
     let [major, minor, patch, _] = confirmed(wire, 0x13, limit)?.to_le_bytes();
-    Ok((!matches!(major, 0 | 255) && minor != 255 && patch != 255).then(|| format!("{major}.{minor}.{patch}")))
+    // HeadsetControl tests/test_corsair_void_v2w.cpp records 0.16.118
+    // for the HS80 MAX receiver. Reject blank or switch-sized replies.
+    let valid_zero = receiver && wire.info().product_id == 0x0a97 && minor != 0 && patch != 0;
+    Ok(((major != 0 || valid_zero) && ![major, minor, patch].contains(&255)).then(|| format!("{major}.{minor}.{patch}")))
 }
 
 fn optional<T>(result: DeviceResult<T>, limit: &Limit) -> DeviceResult<Option<T>> {
@@ -58,8 +63,13 @@ pub(crate) fn readings(model: Model, wire: &Wire, limit: &Limit) -> DeviceResult
     if let Some(level) = level {
         out.push(battery(f64::from(level) / 10.0));
     }
-    if let Some(v @ 1..=2) = optional(confirmed(wire, 0x10, limit), limit)? {
-        out.push(flag("charging", "Charging", v == 1));
+    if let Some(v) = optional(confirmed(wire, 0x10, limit), limit)? {
+        if model.series == Series::Xt && (1..=3).contains(&v) {
+            out.push(flag("charging", "Charging", v == 1));
+            out.push(flag("battery.full", "Fully charged", v == 3));
+        } else if matches!(v, 1 | 2) {
+            out.push(flag("charging", "Charging", v == 1));
+        }
     }
     if let Some(id) = model.mic()
         && let Some(v @ 0..=1) = optional(confirmed(wire, id, limit), limit)?
@@ -105,9 +115,7 @@ impl Setting {
     fn supported(self, model: Model) -> bool {
         match self {
             Sleep => true,
-            // On XT the two references disagree about 46's polarity. Only change its volume.
-            Sidetone => model.sidetone() && model.series != Series::Xt,
-            Level => model.sidetone(),
+            Sidetone | Level => model.sidetone(),
             Brightness => matches!(model.series, Series::Xt | Series::Se),
             Noise | Left | Right | Indicator => model.series == Series::Max,
         }
@@ -206,6 +214,11 @@ pub(crate) fn change(model: Model, device: &Arc<SharedDevice>, id: &str, value: 
         return Ok(());
     }
     match (setting, value) {
+        // XT 46 mutes the sidetone when set. The headset itself sets it
+        // during microphone mute. Never undo that, even on profile restore.
+        (Sidetone, Switch(true)) if model.series == Series::Xt && confirmed(wire, 0x8e, limit)? != 0 => {
+            return Err(DeviceError::not_allowed("Unmute the headset microphone before turning on sidetone."));
+        }
         (Sidetone, Switch(true)) if matches!(model.series, Series::Max | Series::VoidV2) && confirmed(wire, 0xd1, limit)? != 0 => {
             return Err(DeviceError::not_allowed("Turn noise cancellation off before enabling sidetone."));
         }
@@ -218,12 +231,19 @@ pub(crate) fn change(model: Model, device: &Arc<SharedDevice>, id: &str, value: 
     let job = device.acquire(limit)?;
     let result = setting.write(wire, value, limit);
     let release = job.release(&Limit::time_only(Duration::from_millis(500)));
-    result.and(release)
+    result.and(release)?;
+    // A successful SET reply does not echo the property or prove the change
+    // stuck. Read the whole setting after handback, including both timer fields.
+    if setting.load(wire, limit)?.value != *value {
+        return Err(DeviceError::bad_reply("The headset did not keep that setting. Check the headset and try again."));
+    }
+    Ok(())
 }
 
 // Passing. The last colour on HS80 and XT belongs to the red mute indicator.
-pub(crate) fn frame(model: Model, wire: &Wire, frame: &[Rgb], show_mic: bool, limit: &Limit) -> DeviceResult<()> {
-    let mut colors = frame.to_vec();
+pub(crate) fn frame(model: Model, wire: &Wire, frame: &[Rgb], show_mic: bool, brightness: f64, limit: &Limit) -> DeviceResult<()> {
+    // Dimming a scene must never dim or hide the red mute indicator.
+    let mut colors: Vec<_> = frame.iter().map(|c| c.scale(brightness)).collect();
     if matches!(model.series, Series::Xt | Series::Hs80 | Series::Hs80Max)
         && let Some(id) = model.mic()
         && let Some(mic) = colors.last_mut()

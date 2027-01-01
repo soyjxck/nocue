@@ -280,6 +280,68 @@ fn one_fan_can_go_its_own_way_and_come_back() {
 }
 
 #[test]
+fn pairing_guide_works_without_a_receiver_and_never_contacts_the_service() {
+    let s = on(Case::Normal, Page::Devices);
+    s.service.take_asked();
+    let ui = s.data::<nocue_window::DevicesData>();
+    ui.invoke_pairing_guide();
+    assert!(ui.get_pairing());
+    assert!(!ui.get_pairing_can_copy());
+    ui.invoke_pairing_model(0, "2B02".into());
+    assert!(ui.get_pairing_steps().contains("Delete"));
+    assert!(ui.get_pairing_can_copy());
+    assert_eq!(ui.get_pairing_second().items.row_count(), 0);
+    ui.invoke_pairing_model(0, "1B6E".into());
+    ui.invoke_pairing_model(1, "1B98".into());
+    assert!(names(&ui.get_pairing_third()).iter().any(|s| s.contains("0A69")));
+    ui.invoke_pairing_mode("bluetooth".into());
+    assert!(ui.get_pairing_steps().contains("F6"));
+    assert!(ui.get_bt_visible() && !ui.get_bt_ready());
+    ui.invoke_bt_scan();
+    assert!(ui.get_bt_status().contains("demo"));
+    assert_eq!(ui.get_pairing_second().items.row_count(), 0);
+    ui.invoke_back();
+    assert!(!ui.get_pairing());
+    s.catch_up();
+    assert!(s.service.take_asked().is_empty());
+}
+
+#[test]
+fn measuring_a_fan_requires_confirming_the_specific_port_and_never_saves_a_profile() {
+    let s = cooling();
+    let ui = s.data::<CoolingData>();
+    let before = s.service.config();
+    ui.invoke_calibrate_fan(fan(0).into());
+    assert!(s.service.take_asked().is_empty());
+    ui.invoke_calibrate_fan(fan(5).into());
+    assert!(s.service.take_asked().is_empty());
+    s.data::<QuestionData>().invoke_accepted();
+    s.catch_up();
+    assert_eq!(s.service.take_asked(), [Request::CalibrateFan { fan: Some(fan(5)) }]);
+    assert_eq!(s.service.config(), before);
+}
+
+#[test]
+fn choose_a_case_fan_rpm_target_and_leave_the_pump_alone() {
+    let s = cooling();
+    let ui = s.data::<CoolingData>();
+    let before = s.service.config();
+    ui.invoke_add_single_fan(fan(5).into());
+    assert!(names(&ui.get_sensors()).iter().any(|s| s.contains("Hotter of CPU and GPU")));
+    ui.invoke_choose_kind("rpm".into());
+    assert_eq!(ui.get_fixed().unit, "RPM");
+    ui.invoke_set_fixed(1150);
+    s.wait(300);
+    let after = s.service.config();
+    let rule = &own(&after).overrides[&fan(5)];
+    assert_eq!((rule.kind, rule.target_rpm), (RuleKind::Rpm, Some(1150)));
+    assert_eq!(own(&after).pump, own(&before).pump);
+    assert_eq!(own(&after).fans, own(&before).fans);
+    ui.invoke_choose_part("*pumps".into());
+    assert!(!names(&ui.get_kinds()).contains(&"Target RPM".to_string()));
+}
+
+#[test]
 fn the_radiator_and_case_fans_can_run_at_different_speeds() {
     let s = cooling();
     let cooling = s.data::<CoolingData>();
@@ -921,6 +983,27 @@ fn diagnostics_hold_no_names() {
     assert!(s.notice().contains("Task Manager") && !s.data::<SettingsData>().get_starts_with_windows());
     s.data::<SettingsData>().invoke_read_licence();
     assert!(s.notice().contains("gnu.org"));
+}
+
+#[test]
+fn settings_companions_require_a_real_session_and_only_launch_the_selected_tool() {
+    use crate::parts::Companion;
+    let desk = Arc::new(DemoDesk::default());
+    let s = scene_with(Case::Normal, desk.clone());
+    s.open(Page::Settings);
+    let data = s.data::<SettingsData>();
+    let open_all = || {
+        data.invoke_open_integrations();
+        data.invoke_open_presets();
+        data.invoke_open_audio();
+        data.invoke_open_onboard();
+    };
+    open_all();
+    assert!(desk.companions.lock().unwrap().is_empty());
+    s.act(|app| app.core.integrations.available = true);
+    open_all();
+    assert_eq!(*desk.companions.lock().unwrap(), [Companion::Guide, Companion::Presets, Companion::Audio, Companion::Onboard]);
+    assert!(s.service.take_asked().is_empty());
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! Everything the app asks of Windows itself: one app per user, starting with Windows, its colours and country settings, choosing
 //! and opening files, the clipboard, and what notifications need. The only place in the app with unsafe code.
 
+pub(crate) mod bluetooth;
 pub(crate) mod update_http;
 mod update_signature;
 #[cfg(test)]
@@ -465,11 +466,19 @@ pub fn idle_time() -> Duration {
 
 /// The shell asks before overwriting a file. Keep the names of private backups out of Recent Items.
 pub fn choose_backup(owner: Option<WindowId>, save: bool) -> Result<Option<PathBuf>, String> {
+    choose_file(owner, save, false)
+}
+
+pub(crate) fn choose_application(owner: Option<WindowId>) -> Result<Option<PathBuf>, String> {
+    choose_file(owner, false, true)
+}
+
+fn choose_file(owner: Option<WindowId>, save: bool, application: bool) -> Result<Option<PathBuf>, String> {
     use windows::Win32::{
         Foundation::ERROR_CANCELLED,
         UI::Shell::{FOS_DONTADDTORECENT, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog, IFileDialog},
     };
-    const FAILED: &str = "Windows could not open the backup file picker. Try again.";
+    const FAILED: &str = "Windows could not open the file picker. Try again.";
     // SAFETY: all COM objects live on this worker thread and drop before CoUninitialize.
     // Windows owns the dialog. Its one allocated path is copied and freed once.
     let result = unsafe {
@@ -481,9 +490,17 @@ pub fn choose_backup(owner: Option<WindowId>, save: bool) -> Result<Option<PathB
             let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
             let mode = if save { FOS_OVERWRITEPROMPT } else { FOS_FILEMUSTEXIST };
             dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT | mode)?;
-            dialog.SetTitle(if save { w!("Save a noCUE backup") } else { w!("Review a noCUE backup") })?;
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("noCUE backups"), pszSpec: w!("*.nocue") }])?;
-            dialog.SetDefaultExtension(w!("nocue"))?;
+            if application {
+                use windows::Win32::UI::Shell::FOS_NODEREFERENCELINKS;
+                dialog.SetOptions(dialog.GetOptions()? | FOS_NODEREFERENCELINKS)?;
+                dialog.SetTitle(w!("Choose an application for a high temperature warning"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Applications"), pszSpec: w!("*.exe") }])?;
+                dialog.SetDefaultExtension(w!("exe"))?;
+            } else {
+                dialog.SetTitle(if save { w!("Save a noCUE backup") } else { w!("Review a noCUE backup") })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("noCUE backups"), pszSpec: w!("*.nocue") }])?;
+                dialog.SetDefaultExtension(w!("nocue"))?;
+            }
             if save {
                 dialog.SetFileName(w!("noCUE backup.nocue"))?;
             }
@@ -502,6 +519,42 @@ pub fn choose_backup(owner: Option<WindowId>, save: bool) -> Result<Option<PathB
         Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
         Err(_) => Err(FAILED.into()),
     }
+}
+
+/// A child process must never inherit administrator rights from an elevated window.
+pub(crate) fn ordinary_user() -> bool {
+    use windows::Win32::{
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::OpenProcessToken,
+    };
+    let mut token = HANDLE::default();
+    let mut flags = TOKEN_ELEVATION::default();
+    let size = size_of::<TOKEN_ELEVATION>() as u32;
+    let mut read = 0;
+    // SAFETY: query our own process, pass live storage of the exact requested size and close the token exactly once on success.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let result = GetTokenInformation(token, TokenElevation, Some((&raw mut flags).cast()), size, &mut read);
+        let _ = CloseHandle(token);
+        result.is_ok() && read == size && flags.TokenIsElevated == 0
+    }
+}
+
+pub(crate) fn fixed_drive(letter: u8) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    let root = HSTRING::from(format!("{}:\\", char::from(letter)));
+    // SAFETY: the root name is terminated and lives through this synchronous call. DRIVE_FIXED is 3.
+    unsafe { GetDriveTypeW(&root) == 3 }
+}
+
+pub(crate) fn system_directory() -> Option<PathBuf> {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = [0u16; 261];
+    // SAFETY: Windows writes no more than the buffer size passed by the binding.
+    let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+    (length != 0 && length < buffer.len()).then(|| PathBuf::from(OsString::from_wide(&buffer[..length])))
 }
 
 /// Lets the user choose pictures. Empty when they changed their mind.

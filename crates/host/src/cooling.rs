@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The loop that controls one cooler, once a second, and whoever makes one for each of them.
+mod calibration;
+pub(crate) use calibration::Calibration;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, atomic::Ordering::SeqCst},
@@ -184,6 +187,8 @@ pub(crate) struct Cooling {
     rules: Option<BTreeMap<u8, OwnRule>>,
     /// `last` is full speed for safety.
     is_urgent: bool,
+    /// Keep a fan that stalled during calibration at full duty until its tachometer confirms recovery.
+    stalled: Option<u8>,
     /// By their channels.
     pumps: BTreeMap<u8, Pump>,
     retry: Retry,
@@ -243,6 +248,7 @@ impl Cooling {
             last_write: Duration::ZERO,
             rules: None,
             is_urgent: false,
+            stalled: None,
             pumps: BTreeMap::new(),
             retry: Retry::default(),
             rest: Rest::No,
@@ -574,6 +580,7 @@ impl Cooling {
     }
 
     fn enter(&mut self, dev: &Arc<dyn CoolingDevice>, pass: &Limit) -> DeviceResult<()> {
+        self.forget_calibration();
         lock(&self.hub.lights).remove(&self.id);
         self.last.clear();
         self.rules = None;
@@ -809,6 +816,16 @@ impl Cooling {
             // Before the write, because it may arrive although nobody hears about it.
             self.full_at = Some(at);
         }
+        let healthy = !is_safety
+            && !missing
+            && !mismatch
+            && !unknown
+            && decision.reason.is_empty()
+            && self.full_at.is_none()
+            && decision.follows.values().all(|id| sample.sensors.get(id).is_some());
+        // Never delay an emergency write to resolve the profile.
+        let profile = healthy.then(|| self.profiles.resolve(&settings.config.cooling));
+        let floor = self.calibration_floor(dev.as_ref(), reading, &sample, profile.as_ref(), settings.config.cooling.critical_coolant);
         let write = pass.at_most(ms(2000));
         let target = if let Some((own, wanted)) = own.filter(|_| !is_safety) {
             // A reading that is missing for once changes nothing. It follows its own.
@@ -823,7 +840,12 @@ impl Cooling {
             self.rules = Some(wanted.rules);
             target
         } else {
-            let target = if is_safety { self.full.clone() } else { self.land(decision.duties, at) };
+            let mut target = if is_safety { self.full.clone() } else { self.land(decision.duties, at) };
+            if let Some((index, floor)) = floor
+                && let Some(duty) = target.get_mut(&index)
+            {
+                *duty = (*duty).max(floor);
+            }
             // A write may be acknowledged but lost or overwritten. Without readback the next safety pass must try again.
             let refresh = self.channels.iter().any(|c| !c.tells_duty)
                 && (is_safety || self.hub.clock.now().saturating_sub(self.last_write) >= REFRESH);
@@ -868,7 +890,7 @@ impl Cooling {
             options: dev.options(),
             ..self.hub.connected(DeviceKind::Cooler, dev.identity(), &[])
         };
-        let active_profile_id = self.profiles.resolve(&settings.config.cooling).id;
+        let active_profile_id = profile.unwrap_or_else(|| self.profiles.resolve(&settings.config.cooling)).id;
         self.hub.publish(
             &self.id,
             SystemState { cooling, channels, active_profile_id, devices: vec![device], ..Default::default() },
@@ -911,6 +933,7 @@ impl Cooling {
     /// Hands the cooler back through the handle that is open anyway. That is quick, and works even if Windows has nothing left for another
     /// one. Nobody relies on it: every cooler is asked again after that.
     fn release_with(&self, limit: &Limit) {
+        lock(&self.hub.calibration).forget(&self.id);
         lock(&self.hub.lights).remove(&self.id);
         if !limit.is_stopped()
             && let Some(dev) = &self.device
@@ -921,6 +944,7 @@ impl Cooling {
     }
 
     fn close(&mut self) {
+        self.forget_calibration();
         lock(&self.hub.lights).remove(&self.id);
         self.full.clear();
         self.hub.publish(&self.id, SystemState::default(), Readings::default());

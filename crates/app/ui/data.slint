@@ -264,6 +264,8 @@ export struct SpeedGroup {
 
 /// Two ends of a fan's observed response and an estimate at the chosen setting.
 export struct FanResponse {
+    id: string,
+    can-measure: bool,
     name: string,
     measured: string,
     estimate: string,
@@ -273,6 +275,8 @@ export global CoolingData {
     in property <[FanResponse]> fan-responses;
     in property <string> calibration-note;
     callback reset-calibration();
+    in property <string> calibrating-fan;
+    callback calibrate-fan(string);
     in property <Choices> profiles;
     in property <string> name;
     in property <bool> is-built-in;
@@ -649,13 +653,39 @@ export global DevicesData {
     in property <bool> firmware-paused;
     in property <bool> firmware-action;
     in property <bool> can-firmware;
+    in property <bool> can-copy-firmware;
     in property <bool> can-clear-pause;
     callback check-firmware();
+    callback copy-firmware();
     callback resume-firmware();
     callback clear-pause();
     in property <bool> has-fans;
     in property <bool> grouping;
     callback edit-groups();
+    in property <bool> pairing;
+    in property <Choices> pairing-modes;
+    in property <Choices> pairing-first;
+    in property <Choices> pairing-second;
+    in property <Choices> pairing-third;
+    in property <string> pairing-heading;
+    in property <string> pairing-steps;
+    in property <bool> pairing-can-copy;
+    in property <bool> watch-visible;
+    in property <bool> watch-ready;
+    in property <bool> watch-active;
+    in property <string> watch-status;
+    callback watch-toggle();
+    in property <bool> bt-visible;
+    in property <bool> bt-ready;
+    in property <string> bt-status;
+    in property <Choices> bt-candidates;
+    callback bt-scan();
+    callback bt-pick(string);
+    callback bt-pair();
+    callback pairing-guide();
+    callback pairing-copy();
+    callback pairing-mode(string);
+    callback pairing-model(int, string);
     in property <[DeviceRow]> devices;
     /// Why there are none. Empty when there are.
     in property <string> nothing;
@@ -761,6 +791,9 @@ export struct GroupFan {
 }
 
 export global FanGroupsData {
+    in property <string> profile-hint;
+    in property <bool> can-build-profile;
+    callback build-profile();
     in property <Choices> groups;
     in property <Choices> locations;
     in property <[GroupFan]> fans;
@@ -938,6 +971,17 @@ export global SensorsData {
 // Settings
 
 export global SettingsData {
+    in property <Choices> thermal-sources;
+    in property <Number> thermal-limit;
+    in property <string> thermal-reading;
+    in property <string> thermal-status;
+    in property <bool> thermal-armed;
+    in property <bool> thermal-edit;
+    in property <bool> thermal-ready;
+    callback choose-thermal-source(id: string);
+    callback set-thermal-limit(degrees: int);
+    callback arm-thermal(shutdown: bool);
+    callback disarm-thermal();
     in property <bool> can-backup;
     in property <string> backup-notice;
     in property <string> backup-status;
@@ -963,6 +1007,9 @@ export global SettingsData {
     callback set-recording(on: bool);
     callback set-web-enabled(on: bool);
     callback open-integrations();
+    callback open-audio();
+    callback open-presets();
+    callback open-onboard();
     callback set-rgb-enabled(on: bool);
     in property <Choices> units;
     in property <bool> starts-with-windows;

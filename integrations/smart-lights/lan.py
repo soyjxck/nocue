@@ -190,5 +190,7 @@ def apply(device, key, target):
         set_hue(device, key, target)
     elif device.kind == "nanoleaf":
         set_nanoleaf(device, key, target)
-    else:
+    elif device.kind == "govee":
         set_govee(device.ip, target)
+    else:
+        raise Error("Unsupported LAN light type.")

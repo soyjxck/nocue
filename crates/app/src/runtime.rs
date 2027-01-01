@@ -92,6 +92,22 @@ pub fn collect_mail() {
     }
 }
 
+/// The application is currently mutably borrowed by settle. Raise its window on the next turn.
+pub(crate) fn warn_about_heat() {
+    Timer::single_shot(Duration::ZERO, || {
+        if let Some(ui) = UI.with_borrow(Weak::upgrade) {
+            if !ui.app.try_borrow().is_ok_and(|app| app.core.thermal.warning()) {
+                return;
+            }
+            if ui.open_window().is_ok() {
+                ui.act(crate::thermal_actions::present);
+            } else {
+                ui.act(crate::thermal_actions::cancel);
+            }
+        }
+    });
+}
+
 /// A notification was clicked. Called on the window's thread, with what it leads to.
 pub fn follow(target: String) {
     if let Some(ui) = UI.with_borrow(Weak::upgrade) {
@@ -260,6 +276,9 @@ impl Ui {
     fn close_soon(&self, app: &mut App) {
         // What the user set last isn't lost.
         app.devices(DevicesPage::let_go);
+        if app.core.thermal.warning() {
+            crate::thermal_actions::cancel(app);
+        }
         let Some(open) = app.open.take() else { return };
         let window = open.window.window();
         self.was_maximized.set(window.is_maximized());
@@ -394,10 +413,13 @@ fn bring_forward(window: &MainWindow) {
 
 /// Whether somebody sees the window. `None` for one that exists only in memory.
 fn is_watched(app: &App) -> Option<bool> {
+    Some(foreground(app)? && desktop::idle_time() < STILL_THERE)
+}
+
+pub(crate) fn foreground(app: &App) -> Option<bool> {
     use slint::winit_030::WinitWindowAccessor;
     let window = app.open.as_ref()?.window.window();
-    let is_in_front = window.with_winit_window(|window| window.has_focus())? && !window.is_minimized();
-    Some(is_in_front && desktop::idle_time() < STILL_THERE)
+    Some(window.with_winit_window(|window| window.has_focus())? && !window.is_minimized())
 }
 
 /// On Windows 11 the title bar takes the colours of the window, so that both are one piece. Windows 10 ignores this.
@@ -545,6 +567,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
         on_set_fixed(percent) => |page, cx| page.set_fixed(cx, percent);
         on_set_limit(degrees) => |page, cx| page.set_limit(cx, degrees);
         on_reset_calibration() => |_page, cx| cx.core.calibration.clear();
+        on_calibrate_fan(fan) => |page, cx| page.calibrate(cx, &fan);
     );
     let curve = window.global::<CurveData>();
     wire!(curve, cooling:
@@ -635,6 +658,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     let devices = window.global::<DevicesData>();
     on_app!(devices,
         on_check_firmware() => |app| crate::firmware::ask(app, crate::firmware::Action::Check);
+        on_copy_firmware() => |app| crate::firmware::copy_report(app);
         on_resume_firmware() => |app| crate::firmware::ask(app, crate::firmware::Action::Resume);
         on_clear_pause() => |app| crate::firmware::ask(app, crate::firmware::Action::Clear);
         on_undo() => |app| app.undo();
@@ -651,6 +675,14 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     wire!(devices, devices:
         on_select_key(key) => |page, _cx| page.keys.select(key.into());
         on_edit_groups() => |page, cx| page.edit_groups(cx);
+        on_pairing_guide() => |page, cx| page.pairing_guide(cx);
+        on_pairing_copy() => |page, cx| page.pairing.copy(cx);
+        on_watch_toggle() => |page, cx| page.pairing.toggle_watch(cx.core);
+        on_bt_scan() => |page, cx| page.pairing.discover(cx);
+        on_bt_pick(id) => |page, _cx| page.pairing.pick(&id);
+        on_bt_pair() => |page, cx| page.pairing.ask(cx);
+        on_pairing_mode(id) => |page, _cx| page.pairing.mode(&id);
+        on_pairing_model(i, id) => |page, _cx| page.pairing.select(i, &id);
         on_open(id) => |page, cx| page.open(cx, &id);
         on_back() => |page, cx| page.back(cx);
         on_rename() => |page, cx| page.rename(cx);
@@ -669,6 +701,7 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
 
     let groups = window.global::<nocue_window::FanGroupsData>();
     wire!(groups, devices:
+        on_build_profile() => |_page, cx| crate::pages::cooling::split::create(cx);
         on_select(id) => |page, _cx| page.groups.selected = id.into();
         on_create() => |page, cx| page.groups.name(cx, true);
         on_rename() => |page, cx| page.groups.name(cx, false);
@@ -720,6 +753,10 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
 
     let settings = window.global::<SettingsData>();
     on_app!(settings,
+        on_choose_thermal_source(id) => |app| app.core.thermal.choose(id.as_str());
+        on_set_thermal_limit(value) => |app| app.core.thermal.limit(value, app.core.session.fahrenheit());
+        on_arm_thermal(shutdown) => |app| { let window = owner(app); crate::thermal_actions::arm(app, window, shutdown) };
+        on_disarm_thermal() => |app| crate::thermal_actions::cancel(app);
         on_save_backup() => |app| { let owner = owner(app); crate::pages::settings::backup::choose(app, owner, true) };
         on_restore_backup() => |app| { let owner = owner(app); crate::pages::settings::backup::choose(app, owner, false) };
         on_check_updates() => |app| crate::updates::Updates::check(&mut app.core,true);
@@ -733,7 +770,10 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     wire!(settings, settings:
         on_set_recording(on) => |page, cx| page.record(cx,on);
         on_set_web_enabled(on) => |page, cx| page.connect(cx, crate::integrations::Kind::Web, on);
-        on_open_integrations() => |page, cx| page.open_integrations(cx);
+        on_open_integrations() => |page, cx| page.open_companion(cx, crate::parts::Companion::Guide);
+        on_open_audio() => |page, cx| page.open_companion(cx, crate::parts::Companion::Audio);
+        on_open_presets() => |page, cx| page.open_companion(cx, crate::parts::Companion::Presets);
+        on_open_onboard() => |page, cx| page.open_companion(cx, crate::parts::Companion::Onboard);
         on_set_rgb_enabled(on) => |page, cx| page.connect(cx, crate::integrations::Kind::Rgb, on);
         on_choose_unit(id) => |page, cx| page.choose_unit(cx, &id);
         on_set_starts_with_windows(on) => |page, cx| page.set_starts_with_windows(cx, on);

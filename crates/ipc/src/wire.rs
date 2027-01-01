@@ -17,7 +17,8 @@ use crate::pipe::{Reader, Writer};
 /// Goes up with every change that an older version would not understand.
 // Version 3 adds scene conditions, text options and checked backup operations.
 // A v2 client cannot preserve those settings across edits.
-pub const VERSION: u16 = 3;
+// Version 4 adds fan RPM targets, temporary calibration and typed device adjustments.
+pub const VERSION: u16 = 4;
 
 /// A profile written as `{}`, or as `[]`, takes a hundred times as much memory as text. No settings that fit in a message need this many.
 const MAX_OBJECTS: usize = 30_000;

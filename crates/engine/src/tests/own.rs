@@ -89,12 +89,12 @@ fn any_profile_is_safe_for_ever(seed: u64) {
             let (wanted, least) = match rule.kind {
                 RuleKind::Fixed => (vec![(0.0, rule.fixed_percent)], least),
                 RuleKind::Curve if rule.sensor_id == ids::COOLANT => (plain(&rule.points), least),
-                RuleKind::Curve => {
+                RuleKind::Rpm | RuleKind::Curve => {
                     is_replaced = true;
                     let balanced = &Catalog.built_in()[1];
                     let usual = if channel.kind == ChannelKind::Pump { &balanced.pump } else { &balanced.fans };
                     let slowest = rule.points.iter().map(|point| f64::from(point.percent)).fold(100.0, f64::min);
-                    (plain(&usual.points), slowest.max(least))
+                    (plain(&usual.points), if rule.kind == RuleKind::Rpm { least } else { slowest.max(least) })
                 }
             };
             let wanted = |temperature: f64| if temperature >= limit { 100.0 } else { drawn(&wanted, temperature).max(least) };
@@ -563,10 +563,10 @@ fn any_channel_with_steps_gets_one_that_is_enough_and_never_goes_down_twice_in_a
                 let wanted = match rule.kind {
                     RuleKind::Fixed => f64::from(rule.fixed_percent),
                     RuleKind::Curve if rule.sensor_id == ids::COOLANT => drawn(&plain(&rule.points), temperature),
-                    RuleKind::Curve => {
+                    RuleKind::Rpm | RuleKind::Curve => {
                         let usual = if kind == ChannelKind::Pump { &balanced.pump } else { &balanced.fans };
                         let slowest = rule.points.iter().map(|point| f64::from(point.percent)).fold(100.0, f64::min);
-                        drawn(&plain(&usual.points), temperature).max(slowest)
+                        drawn(&plain(&usual.points), temperature).max(if rule.kind == RuleKind::Rpm { least } else { slowest })
                     }
                 };
                 let wanted = if temperature >= limit - 5.0 { 100.0 } else { wanted.max(least) };

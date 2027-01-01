@@ -85,6 +85,13 @@ impl Api {
             }
             Request::Config => Response::Config((*self.config()).clone()),
             Request::SetCooling(c) => self.update(|v| v.cooling.clone_from(&c))?,
+            Request::CalibrateFan { fan } => {
+                if fan.is_some() && self.host.active().is_none() {
+                    return Err("Wait for noCUE to control the fans before calibrating.".into());
+                }
+                hub.calibrate(session, fan)?;
+                Response::Done
+            }
             Request::SetLighting(c) => self.update(|v| v.lighting.clone_from(&c))?,
             Request::Adjust(change) => {
                 if !change.valid(&self.config()) {

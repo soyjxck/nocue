@@ -29,6 +29,8 @@ pub(crate) enum Event {
     Changed(Arc<Bindings>),
     Scenes(Vec<String>),
     Key(KeyNews),
+    DeviceGone(String),
+    StopMacros,
     Release,
     Quit,
     #[cfg(test)]
@@ -42,6 +44,7 @@ struct Macro {
     next: usize,
     text_offset: usize,
     due: Instant,
+    expires: Option<Instant>,
     held: Held,
 }
 
@@ -222,7 +225,9 @@ impl Player {
             }
             Job::Macro { steps, play } => {
                 let play = if clicked && play == Play::WhileHeld { Play::Once } else { play };
-                if play == Play::UntilPressedAgain && self.playing.iter().any(|m| m.source == source) {
+                // A second press must also be able to stop counted mouse
+                // motion, even when it is hard to reach the on-screen stop.
+                if matches!(play, Play::UntilPressedAgain | Play::Repeat(_)) && self.playing.iter().any(|m| m.source == source) {
                     self.up(&source, true);
                 } else if self.playing.len() < MAX_RUNNING {
                     self.playing.push_back(Macro {
@@ -232,6 +237,8 @@ impl Player {
                         next: 0,
                         text_offset: 0,
                         due: Instant::now(),
+                        expires: matches!(play, Play::WhileHeld | Play::UntilPressedAgain)
+                            .then(|| Instant::now() + Duration::from_secs(300)),
                         held: Held::new(),
                     });
                 }
@@ -254,6 +261,13 @@ impl Player {
 
     fn step(&mut self) {
         let now = Instant::now();
+        self.playing.retain_mut(|m| {
+            if m.expires.is_some_and(|end| now >= end) {
+                self.keyboard.release_keys(&mut m.held);
+                return false;
+            }
+            true
+        });
         let Some(i) = self.playing.iter().position(|m| m.due <= now) else { return };
         let Some(mut m) = self.playing.remove(i) else { return };
         if let Some(step) = m.steps.get(m.next) {
@@ -275,6 +289,7 @@ impl Player {
                 }
                 Step::Down(key) => self.keyboard.down(&mut m.held, *key),
                 Step::Up(key) => self.keyboard.up(&mut m.held, *key),
+                Step::Move { x, y } => self.keyboard.desktop.move_mouse(*x, *y),
                 Step::Pause(ms) => m.due = now + Duration::from_millis(u64::from(*ms)),
             }
             m.next += 1;
@@ -282,8 +297,10 @@ impl Player {
         // A final pause still counts, even if the macro ends with keys down.
         if m.next == m.steps.len() && m.due <= now {
             self.keyboard.release_keys(&mut m.held);
-            if m.play == Play::Once {
-                return;
+            match m.play {
+                Play::Once | Play::Repeat(0..=1) => return,
+                Play::Repeat(n) => m.play = Play::Repeat(n - 1),
+                Play::WhileHeld | Play::UntilPressedAgain => {}
             }
             m.next = 0;
             m.due = Instant::now() + BETWEEN_PASSES;
@@ -330,7 +347,23 @@ pub(crate) fn run(rx: Receiver<Event>, work: Work, desktop: Arc<dyn Desktop>, bi
                 player.apply(false);
             }
             Ok(Event::Key(news)) if player.connected() => player.key(news),
+            Ok(Event::DeviceGone(id)) if player.connected() => {
+                let missing: BTreeSet<_> =
+                    player.held.keys().chain(player.playing.iter().map(|m| &m.source)).filter(|source| source.0 == id).cloned().collect();
+                let waiting = player.until_up.len();
+                for source in missing {
+                    player.up(&source, true);
+                }
+                if waiting != player.until_up.len() {
+                    player.offer();
+                }
+            }
             Ok(Event::Release) => player.release(),
+            Ok(Event::StopMacros) => {
+                for mut m in player.playing.drain(..) {
+                    player.keyboard.release_keys(&mut m.held);
+                }
+            }
             Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             #[cfg(test)]
             Ok(Event::Heard(tx)) => {

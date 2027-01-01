@@ -7,13 +7,16 @@ mod job;
 mod native;
 mod output;
 mod player;
+mod remap;
 mod scan;
+mod shortcut;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod work;
 
 use std::{
+    collections::BTreeMap,
     io,
     path::PathBuf,
     sync::{
@@ -24,12 +27,17 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use nocue_core::ipc::{ServiceClient, ServiceEvent};
+use nocue_core::{
+    ipc::{ServiceClient, ServiceEvent},
+    state::DeviceKind,
+};
 use output::Desktop;
 use player::Event;
 
 pub use job::*;
+pub use remap::TypingMap;
 pub use scan::scan_code;
+pub use shortcut::{describe_shortcut, parse_shortcut};
 pub use storage::MAX_FILE_BYTES;
 
 /// For the app to show once alongside the key settings.
@@ -44,12 +52,15 @@ struct Front {
     jobs: Arc<Bindings>,
     live: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    remaps: Option<remap::Remaps>,
+    devices: BTreeMap<String, DeviceKind>,
 }
 
 /// One per app. Forward events from the existing listener. This library never
 /// installs another listener and never closes the app's pipe.
 pub struct Hands {
     folder: PathBuf,
+    desktop: Arc<dyn Desktop>,
     tx: Sender<Event>,
     front: Mutex<Front>,
     actions: Mutex<Option<Receiver<SceneAction>>>,
@@ -78,11 +89,12 @@ impl Hands {
         let (tx, rx) = mpsc::channel();
         let (notify, actions) = mpsc::channel();
         let ready = jobs.clone();
+        let output = desktop.clone();
         let worker = thread::Builder::new().name("extra keys".into()).spawn(move || {
-            player::run(rx, work, desktop, ready, notify);
+            player::run(rx, work, output, ready, notify);
         })?;
-        let front = Front { jobs, live: Arc::new(AtomicBool::new(false)), worker: Some(worker) };
-        Ok(Self { folder, tx, front: Mutex::new(front), actions: Mutex::new(Some(actions)), editing: Mutex::new(()) })
+        let front = Front { jobs, live: Arc::new(AtomicBool::new(false)), worker: Some(worker), remaps: None, devices: BTreeMap::new() };
+        Ok(Self { folder, desktop, tx, front: Mutex::new(front), actions: Mutex::new(Some(actions)), editing: Mutex::new(()) })
     }
 
     /// No calls into Windows, disk or the pipe on the caller's thread.
@@ -96,6 +108,10 @@ impl Hands {
                 // Cancel before queuing the boundary, including any macro or
                 // pending side effect that has not reached the front of its queue.
                 front.live.store(false, Ordering::Release);
+                front.devices.clear();
+                if let Some(remaps) = &front.remaps {
+                    remaps.stop();
+                }
                 front.live = Arc::new(AtomicBool::new(matches!(event, ServiceEvent::Connected)));
                 let _ = self.tx.send(Event::Connection(front.live.clone()));
             }
@@ -105,6 +121,25 @@ impl Hands {
                     let _ = self.tx.send(Event::Key(news.clone()));
                 }
             }
+            ServiceEvent::State(state) => {
+                let mut front = lock(&self.front);
+                if !front.live.load(Ordering::Acquire) {
+                    return;
+                }
+                let next: BTreeMap<_, _> = state.devices.iter().filter(|d| d.connected).map(|d| (d.id.clone(), d.kind)).collect();
+                if front.devices == next {
+                    return;
+                }
+                for id in front.devices.keys().filter(|id| !next.contains_key(*id)) {
+                    let _ = self.tx.send(Event::DeviceGone(id.clone()));
+                }
+                front.devices = next;
+                if let Some(remaps) = &front.remaps
+                    && front.devices.get(&remaps.owner) != Some(&DeviceKind::Keyboard)
+                {
+                    remaps.stop();
+                }
+            }
             _ => {}
         }
     }
@@ -112,7 +147,43 @@ impl Hands {
     /// Optional immediate notification on a Windows lock or session change.
     /// The worker also checks the session independently while a key is down.
     pub fn session_changed(&self) {
+        if let Some(remaps) = &lock(&self.front).remaps {
+            remaps.stop();
+        }
         let _ = self.tx.send(Event::Release);
+    }
+
+    /// One temporary Windows map across keyboards. The chosen device must
+    /// remain connected. Never enabled from a file, backup, scene or service.
+    /// Call on the settings worker as the old thread must release its hotkeys.
+    pub fn set_typing_map(&self, keyboard: &str, map: Option<TypingMap>) -> Result<(), &'static str> {
+        let _editing = lock(&self.editing);
+        let (old, live) = {
+            let mut front = lock(&self.front);
+            (front.remaps.take(), front.live.clone())
+        };
+        if let Some(old) = old {
+            old.finish();
+        }
+        if let Some(map) = map {
+            let mut front = lock(&self.front);
+            if front.devices.get(keyboard) != Some(&DeviceKind::Keyboard) || !live.load(Ordering::Acquire) || front.worker.is_none() {
+                return Err("Reconnect the keyboard first.");
+            }
+            front.remaps = Some(remap::Remaps::start(keyboard.into(), map, self.desktop.clone())?);
+        }
+        Ok(())
+    }
+
+    pub fn typing_map(&self) -> Result<Option<TypingMap>, &'static str> {
+        let front = lock(&self.front);
+        let Some(remaps) = &front.remaps else { return Ok(None) };
+        Ok(remaps.status()?.then(|| remaps.map.clone()))
+    }
+
+    /// Cancel even a long pause, without releasing independent shortcuts.
+    pub fn stop_macros(&self) {
+        let _ = self.tx.send(Event::StopMacros);
     }
 
     /// Take once and dispatch in order in the app. Held scenes also send
@@ -239,12 +310,15 @@ impl Hands {
     /// Wait only for the input worker to release its keys. A service call or
     /// Explorer action already in progress may still be returning.
     pub fn close(&self) {
-        let worker = {
+        let (worker, remaps) = {
             let mut front = lock(&self.front);
             front.live.store(false, Ordering::Release);
             let _ = self.tx.send(Event::Quit);
-            front.worker.take()
+            (front.worker.take(), front.remaps.take())
         };
+        if let Some(remaps) = remaps {
+            remaps.finish();
+        }
         if let Some(worker) = worker {
             let _ = worker.join();
         }

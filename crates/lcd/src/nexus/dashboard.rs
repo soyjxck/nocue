@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! NEXUS status page. Keep positions stable even when a sensor goes missing.
 use super::{
+    design::{SLOTS, Style},
     font::glyph,
     layout::{Cell, Page},
     widgets::{Tile, tile},
@@ -51,19 +52,32 @@ fn caption(text: &str, width: usize, second: u8) -> &str {
 }
 
 pub(super) fn draw(sample: &SensorSnapshot, clock: WallClock, fahrenheit: bool, page: &Page, history: &mut History) -> Vec<u8> {
-    let mut frame = Canvas(BACKGROUND.repeat(WIDTH * HEIGHT));
-    let charts = page.selected == "custom" && page.history;
-    if charts {
-        history.begin(sample.at);
+    let background = page.design().map_or(BACKGROUND, |d| [d.background.r, d.background.g, d.background.b, 255]);
+    let ink = if u32::from(background[0]) * 299 + u32::from(background[1]) * 587 + u32::from(background[2]) * 114 > 150000 {
+        BACKGROUND
+    } else {
+        INK
+    };
+    let mut frame = Canvas(background.repeat(WIDTH * HEIGHT));
+    if page.is_saved() && page.design().is_none() {
+        frame.text(0, WIDTH, 13, "EMPTY PAGE - ADD A CODE IN DEVICES", 3, INK);
     }
+    history.begin(sample.at);
     let mut left = 0;
-    for (index, (Cell { kind, label, accent, right }, points)) in page.cells().zip(&mut history.tiles).enumerate() {
+    for (index, (Cell { kind, label, accent, right, style }, points)) in page.cells().zip(&mut history.tiles).enumerate() {
         let width = right - left;
         let accent = [accent.r, accent.g, accent.b, 255];
         if left != 0 {
             frame.rect(left, 6, 1, 36, RULE);
         }
-        if kind == "button" || kind.starts_with(|c: char| c.is_ascii_uppercase()) {
+        if kind == "text" || matches!(kind, "next" | "prev") || SLOTS.contains(&kind) {
+            let title = if label.is_empty() { kind } else { label };
+            if kind != "text" && page.touch {
+                frame.rect(left + 4, 44, width - 8, 2, accent);
+            }
+            let scale = if style == Style::Large { 5 } else { 3 };
+            frame.text(left, width, (HEIGHT - 7 * scale) / 2, caption(title, width - 2, clock.second), scale, accent);
+        } else if kind == "button" || kind.starts_with(|c: char| c.is_ascii_uppercase()) {
             let color = if page.touch { accent } else { MISSING };
             let title = if !label.is_empty() {
                 label
@@ -79,14 +93,20 @@ pub(super) fn draw(sample: &SensorSnapshot, clock: WallClock, fahrenheit: bool, 
         } else if kind != "blank" {
             let Tile { name, value, percent, reading } = tile(kind, sample, clock, fahrenheit);
             let title = if label.is_empty() { &name } else { label };
-            frame.text(left, width, 3, caption(title, width - 2, clock.second), 2, accent);
+            if style != Style::Large {
+                frame.text(left, width, 3, caption(title, width - 2, clock.second), 2, accent);
+            }
             let mut text = value.as_deref().unwrap_or("--");
             // Keep hours and minutes (or day and month) even in the narrowest weighted slot.
             if width < 47 && matches!(kind, "date" | "time") {
                 text = text.get(..5).unwrap_or(text);
             }
-            let color = if value.is_some() { INK } else { MISSING };
-            if charts && let Some(number) = reading {
+            let color = if value.is_some() { ink } else { MISSING };
+            if style == Style::Large {
+                frame.text(left, width, 6, text, 5, if value.is_some() { accent } else { MISSING });
+            } else if style == Style::Chart
+                && let Some(number) = reading
+            {
                 if points.len() >= SAMPLES {
                     points.pop_front();
                 }

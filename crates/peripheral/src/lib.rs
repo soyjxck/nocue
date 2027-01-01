@@ -153,7 +153,9 @@ impl What {
     fn fits(&self, role: Role) -> bool {
         match self {
             Self::Cable { model, .. } => role.fits(model, true),
-            Self::Radio { child, .. } => role.fits(child.model, false),
+            Self::Radio { receiver, child } => {
+                role.fits(child.model, false) || (role == Role::Keys && child.model.keyboard().is_some() && receiver.keyboard_keys(child))
+            }
             Self::Receiver { .. } | Self::Sabre { .. } => false,
         }
     }
@@ -321,7 +323,7 @@ impl PeripheralFamily {
             What::Radio { receiver, child } => {
                 let (number, model) = (child.number, child.model);
                 let wire = receiver.wire_to(number)?;
-                let link = Link::Radio { receiver: receiver.clone(), number };
+                let link = Link::Radio { receiver: receiver.clone(), child: child.clone() };
                 let unit = Unit::open(Parts { id, origin, model, link, wire, hid, pace }, limit)?;
                 if !receiver.attach(&child, &unit) {
                     unit.fail();

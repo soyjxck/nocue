@@ -111,3 +111,17 @@ test("profile size limits apply to the actual UTF-8 download after formatting", 
     item.profile = api.mapping(api.names.filter(k => !["Ctrl", "Shift", "Win", "Alt"].includes(k)).map(from => ({...row, from})));
     assert.throws(() => api.library([item]), /1 MiB/);
 });
+
+test("advanced playback round trips with the same limits and reserved chords as the desktop", () => {
+    assert.equal(api.sequence(" 03X: down ctrl, 020ms, move +12 -03, rshift, up CTRL"),
+        "3x: Down Ctrl, 20ms, Move 12 -3, RShift, Up Ctrl");
+    for (const text of ["once: A", "hold: Move 10 20", "toggle: Down Shift, Comma, Up Shift",
+        "100x: Move -2048 2048, 3000ms", "Down, Up, Down Down, Up Down", "Down Ctrl, A, Up Ctrl"]) {
+        assert.equal(api.sequence(text), text);
+    }
+    for (const text of ["0x: A", "1x: A", "101x: A", "6x: A, 60000ms", "repeat: A", "hold: toggle: A",
+        "Move 2049 0", "Move -2049 0", "Move 0 0", "Move 1 2 3", "Move .5 1", "Up Shift", "Down A, Down A",
+        "Win+L", "RWin+L", "Down Ctrl, Alt+Delete", "Down Delete, Down Alt, Down RCtrl"]) {
+        assert.throws(() => api.sequence(text), text);
+    }
+});

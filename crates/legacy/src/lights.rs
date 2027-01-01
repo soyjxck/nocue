@@ -2,9 +2,13 @@
 // Passing lighting commands. OpenRGB, Controllers/CorsairPeripheralController/CorsairPeripheralController.cpp
 // (Adam Honse, GPL-2.0-or-later), SetLEDsKeyboardFull/Limited, StreamPacket, Submit*Colors.
 // OpenLinkHub src/devices/<model>/<model>.go writeColor, setDeviceColor (GPL-3.0-or-later).
-// K63 and 1B15 colour depths and packet lengths checked against ckb-next src/daemon/{usb.h,led_keyboard.c} (GPL-2.0, facts only).
+// Colour depths, packet lengths and zone numbers checked against ckb-next
+// src/daemon/{usb.h,led_keyboard.c,led_mouse.c,keymap.h} (GPL-2.0-only, facts only).
 use crate::model::{Format, Layout, Model, MouseKind};
-use nocue_core::{color::Rgb, device::DeviceResult};
+use nocue_core::{
+    color::Rgb,
+    device::{DeviceError, DeviceResult},
+};
 
 type SendPacket<'a> = &'a mut dyn FnMut(&[u8]) -> DeviceResult<()>;
 
@@ -12,6 +16,7 @@ pub(crate) fn start(model: Model, send: SendPacket<'_>) -> DeviceResult<()> {
     // OLH mm800.go setSoftwareMode, initLeds and st100.go setSoftwareMode.
     // Keyboards and mice that need special functions set them up with the input listener.
     match model.format {
+        Format::Unlit | Format::Mouse(MouseKind::DarkCore { .. }) => Err(no_lights()),
         Format::Mat => {
             send(&[7, 4, 2])?;
             send(&[7, 5, 2, 0, 4])
@@ -21,6 +26,10 @@ pub(crate) fn start(model: Model, send: SendPacket<'_>) -> DeviceResult<()> {
         Format::Mouse(_) => send(&[7, 5, 2, 0, 1]),
         _ => send(&[7, 5, 2, 0, 3]),
     }
+}
+
+fn no_lights() -> DeviceError {
+    DeviceError::not_allowed("This device has no live lighting control.")
 }
 
 // OpenRGB SwitchMode(false). Also sent on failure part way through setup or a frame.
@@ -38,6 +47,20 @@ fn stream(data: &[u8], send: SendPacket<'_>) -> DeviceResult<()> {
 
 fn components(rgb: Rgb) -> [u8; 3] {
     [rgb.r, rgb.g, rgb.b]
+}
+
+// OLH k70lux.setDeviceColor uses red. The other choices are host-side conversions
+// for effects whose green and blue regions would otherwise disappear entirely.
+pub(crate) fn monochrome(frame: &mut [Rgb], source: &str) {
+    for pixel in frame {
+        let Rgb { r, g, b } = *pixel;
+        let level = match source {
+            "max" => r.max(g).max(b),
+            "average" => ((u16::from(r) + u16::from(g) + u16::from(b) + 1) / 3) as u8,
+            _ => r,
+        };
+        *pixel = Rgb::new(level, 0, 0);
+    }
 }
 
 pub(crate) fn show(model: Model, slots: &[u8], frame: &[Rgb], send: SendPacket<'_>) -> DeviceResult<()> {
@@ -75,7 +98,8 @@ pub(crate) fn show(model: Model, slots: &[u8], frame: &[Rgb], send: SendPacket<'
         Full(_) | Red(_) => {
             // OLH k70lux/k70lux.go writeColor sends only the red plane, padded to 168 slots.
             let mono = matches!(model.format, Red(Layout::Lux | Layout::K63));
-            let length = if mono || model.format == Full(Layout::Platinum) { 168 } else { 144 };
+            // ckb-next lists 1B3A as full range without the short monochrome sequence.
+            let length = if mono || matches!(model.format, Full(Layout::Platinum) | Red(Layout::RapidRed)) { 168 } else { 144 };
             let planes = if mono { 1 } else { 3 };
             for plane in 0..planes {
                 let mut data = [0; 168];
@@ -91,13 +115,23 @@ pub(crate) fn show(model: Model, slots: &[u8], frame: &[Rgb], send: SendPacket<'
             }
             Ok(())
         }
-        // OLH darkcorergbseWU and darkcorergbseW use a separate constant colour per zone.
-        // Never offered until its persistence and key handling have been verified.
-        Mouse(MouseKind::DarkCore { .. }) => {
-            for ((slot, Rgb { r, g, b }), kind) in pixels.zip([3, 5, 4]) {
-                send(&[7, 0xaa, 0, 0, slot, 7, 0, 0, 100, r, g, b, r, g, b, kind])?;
+        Unlit | Mouse(MouseKind::DarkCore { .. }) => Err(no_lights()),
+        Mouse(kind @ (MouseKind::Katar | MouseKind::EarlySabre)) => {
+            // Six one-based addresses on the wire, including the unused ones.
+            report[..4].copy_from_slice(&[7, 0x22, 6, 1]);
+            for (i, zone) in report[4..28].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                zone[0] = i as u8 + 1;
             }
-            Ok(())
+            for (slot, rgb) in pixels {
+                let at = 1 + 4 * usize::from(slot);
+                // The original KATAR (CH-9000095) has one red logo.
+                if kind == MouseKind::Katar {
+                    report[at] = rgb.r;
+                } else {
+                    report[at..at + 3].copy_from_slice(&components(rgb));
+                }
+            }
+            send(&report)
         }
         Mouse(kind) => {
             if matches!(kind, MouseKind::Generic | MouseKind::Sabre) {

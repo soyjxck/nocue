@@ -95,6 +95,7 @@
                 editingMacro = i;
                 $("button").value = macro.button;
                 $("sequence").value = macro.sequence;
+                showMode();
                 $("commitMacro").textContent = "Save macro";
                 $("macroError").textContent = "";
                 $("button").focus();
@@ -257,9 +258,185 @@
         }
     };
 
+    const modePrefix = /^\s*(once|hold|toggle|(\d+)x)\s*:\s*/i;
+    function showMode() {
+        const mode = modePrefix.exec($("sequence").value);
+        $("play").value = mode?.[2] ? "count" : mode?.[1].toLowerCase() || "";
+        if (mode?.[2]) $("passes").value = mode[2];
+        $("countField").hidden = $("passes").disabled = $("play").value !== "count";
+    }
+    $("sequence").oninput = showMode;
+    $("play").onchange = $("passes").oninput = () => {
+        const mode = $("play").value;
+        $("countField").hidden = $("passes").disabled = mode !== "count";
+        if (mode === "count" && !/^\d+$/.test($("passes").value)) return;
+        const prefix = mode === "count" ? $("passes").value + "x" : mode;
+        const field = $("sequence");
+        field.value = (prefix ? prefix + ": " : "") + field.value.replace(modePrefix, "");
+    };
+
+    // Use physical positions only. Never read event.key, text or the clipboard.
+    const recordKeys = new Map([
+        ...[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map(k => ["Key" + k, k]),
+        ...[..."0123456789"].map(k => ["Digit" + k, k]),
+        ...["Left", "Right", "Down", "Up"].map(k => ["Arrow" + k, k]),
+        ...["Space", "Enter", "Backspace", "Insert", "Delete", "Home", "End", "PageUp", "PageDown",
+            "Minus", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash", "Backquote"].map(k => [k, k]),
+        ["Equal", "Equals"], ["BracketLeft", "LBracket"], ["BracketRight", "RBracket"],
+        ["ControlLeft", "Ctrl"], ["ControlRight", "RCtrl"], ["ShiftLeft", "Shift"], ["ShiftRight", "RShift"],
+    ]);
+
+    const pad = $("pad");
+    let take = null;
+    function endTake(message) {
+        if (!take) return;
+        clearInterval(take.timer);
+        take.listeners.abort();
+        take = null;
+        pad.onkeydown = pad.onkeyup = pad.onmousemove = pad.onmouseleave = pad.onblur = null;
+        pad.classList.toggle("live", false);
+        $("stop").disabled = $("discard").disabled = true;
+        $("start").disabled = $("motion").disabled = false;
+        $("signal").textContent = "Recording off";
+        $("elapsed").textContent = "";
+        $("prompt").textContent = message;
+    }
+
+    function ready() {
+        if (!take) return false;
+        const rect = $("signal").getBoundingClientRect();
+        if (document.visibilityState !== "visible" || !document.hasFocus() || document.activeElement !== pad ||
+            $("macros").hidden || !rect.width || rect.top < 0 || rect.bottom > window.innerHeight ||
+            rect.left < 0 || rect.right > window.innerWidth) {
+            endTake("The recording pad lost focus or visibility. Take discarded.");
+            return false;
+        }
+        const seconds = Math.floor((performance.now() - take.start) / 1000);
+        if (seconds >= 30) {
+            endTake("Time limit reached. Take discarded.");
+            return false;
+        }
+        $("elapsed").textContent = (30 - seconds) + " s left · " + take.steps.length + " steps";
+        return true;
+    }
+
+    function addStep(step, at) {
+        if (!take) return;
+        const pause = at - (take.last ?? at);
+        if (pause > 0) take.steps.push(pause + "ms");
+        take.steps.push(step);
+        take.last = at;
+        if (take.steps.length > 256 || take.steps.join(", ").length > 4096) {
+            endTake("Take too long. Try fewer keys or less movement.");
+        }
+    }
+
+    // Coalesce motion over 50 ms. Each visit to the pad has a fresh origin.
+    function flushMove() {
+        const point = take?.point;
+        if (!point) return;
+        const dx = point.x - point.startX, dy = point.y - point.startY;
+        if (dx || dy) addStep("Move " + dx + " " + dy, point.at);
+        point.startX = point.x;
+        point.startY = point.y;
+        point.since = point.at;
+    }
+
+    function move(event) {
+        if (!event.isTrusted || !ready()) return;
+        const x = Math.round(event.clientX), y = Math.round(event.clientY), at = Math.round(performance.now());
+        const rect = pad.getBoundingClientRect();
+        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) {
+            flushMove();
+            if (take) take.point = null;
+            return;
+        }
+        take.point ??= {startX: x, startY: y, since: at};
+        Object.assign(take.point, {x, y, at});
+        if (at - take.point.since >= 50) flushMove();
+    }
+
+    function review() {
+        if (!ready()) return;
+        flushMove();
+        if (!take) return;
+        const at = Math.round(performance.now());
+        for (const name of [...take.held].reverse()) addStep("Up " + name, at);
+        if (!take) return;
+        const steps = take.steps;
+        endTake(steps.length ? "Review the draft before adding it to the library." : "No supported input. Your draft is unchanged.");
+        if (!steps.length) return;
+        try {
+            $("sequence").value = api.sequence(steps.join(", "));
+            showMode();
+            $("macroError").textContent = "";
+            $("sequence").focus();
+        } catch (error) {
+            $("macroError").textContent = error.message;
+        }
+    }
+
+    function edge(event) {
+        if (!event.isTrusted || !ready() || event.isComposing) return;
+        if (event.code === "Escape") {
+            event.preventDefault();
+            review();
+            return;
+        }
+        if (event.code === "Tab" || event.altKey || event.metaKey || /^(Alt|Meta)/.test(event.code)) {
+            endTake("Left the pad or used a system shortcut. Take discarded.");
+            return;
+        }
+        const name = recordKeys.get(event.code);
+        if (!name) return;
+        event.preventDefault();
+        const down = event.type === "keydown";
+        if (event.repeat || take.held.has(name) === down) return;
+        flushMove();
+        if (!take) return;
+        if (down) take.held.add(name);
+        else take.held.delete(name);
+        addStep((down ? "Down " : "Up ") + name, Math.round(performance.now()));
+    }
+
+    $("start").onclick = event => {
+        if (!event.isTrusted || take || $("macros").hidden || document.visibilityState !== "visible" || !document.hasFocus()) return;
+        if ($("sequence").value && !confirm("Stopping this recording will replace the unfinished sequence. Continue?")) return;
+        pad.focus();
+        pad.scrollIntoView({block: "center"});
+        const listeners = new AbortController();
+        take = {listeners, start: performance.now(), held: new Set(), steps: [], timer: setInterval(ready, 200)};
+        pad.classList.toggle("live", true);
+        $("signal").textContent = "● Recording";
+        $("prompt").textContent = "Esc to stop and review · Tab to discard";
+        $("start").disabled = $("motion").disabled = true;
+        $("stop").disabled = $("discard").disabled = false;
+        if (!ready()) return;
+        const cancel = () => endTake("Recording interrupted. Take discarded.");
+        pad.onblur = cancel;
+        window.addEventListener("blur", cancel, {signal: listeners.signal});
+        window.addEventListener("pagehide", cancel, {signal: listeners.signal});
+        document.addEventListener("visibilitychange", cancel, {signal: listeners.signal});
+        pad.onkeydown = pad.onkeyup = edge;
+        if ($("motion").checked) {
+            pad.onmousemove = move;
+            pad.onmouseleave = () => {
+                if (!ready()) return;
+                flushMove();
+                if (take) take.point = null;
+            };
+        }
+    };
+    // Keep focus on the pad until the user has chosen how to finish.
+    $("stop").onpointerdown = $("discard").onpointerdown = event => event.preventDefault();
+    $("stop").onclick = review;
+    $("discard").onclick = () => endTake("Take discarded.");
+
     function clearMacro() {
+        endTake("Take discarded.");
         editingMacro = -1;
         $("macro").reset();
+        showMode();
         $("commitMacro").textContent = "Add macro";
         $("macroError").textContent = "";
     }
@@ -325,6 +502,7 @@
     };
     for (const id of ["windows", "board"]) {
         $(id).onclick = () => {
+            endTake("Take discarded.");
             $("maps").hidden = id !== "windows";
             $("macros").hidden = id !== "board";
             $("windows").setAttribute("aria-pressed", id === "windows");

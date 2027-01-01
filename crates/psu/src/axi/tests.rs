@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use nocue_core::{device::Fault, limit::Stop, option::OptionValue};
+use nocue_core::{device::Fault, limit::Stop, option::OptionValue, sensor::SensorKind};
 use std::thread;
 
 fn limit() -> Limit {
@@ -116,7 +116,7 @@ fn open(family: &AxiFamily) -> DeviceResult<Arc<dyn MeterDevice>> {
 
 #[test]
 fn identify_before_sampling_only_global_registers() {
-    for name in [*b"AX760i\0", *b"AX860I ", *b"AX1200i", *b"AX1500i"] {
+    for (name, rated) in [(*b"AX760i\0", 760.0), (*b"AX860I ", 860.0), (*b"AX1200i", 1200.0), (*b"AX1500i", 1500.0)] {
         let (family, board) = rig(name);
         assert_eq!(family.products(), [0x1c00, 0x1c02, 0x1c11]);
         let found = family.find().unwrap();
@@ -124,14 +124,16 @@ fn identify_before_sampling_only_global_registers() {
         assert!(!found[0].is_tested);
         assert_eq!(board.lock().unwrap().count, 0);
         let dev = open(&family).unwrap();
-        assert!(dev.options().is_empty());
+        assert_eq!(dev.options().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["psu.fanCurve"]);
         assert_eq!(dev.kind(), Some(DeviceKind::PowerSupply));
         assert_eq!(dev.identity().id, found[0].id);
         let list = dev.read(&limit()).unwrap();
-        assert_eq!(list.iter().map(|m| m.value).collect::<Vec<_>>(), [230.0, 45.5, 30.0, 0.0, 400.0, 45.5]);
+        assert_eq!(list.iter().map(|m| m.value).collect::<Vec<_>>(), [230.0, 45.5, 30.0, 0.0, 400.0, 45.5, rated, 40000.0 / rated]);
         assert_eq!(list[3].id, "fan.rpm");
         assert_eq!(list[5].id, "temperature.max");
         assert_eq!(list[5].kind, Temperature);
+        assert_eq!((list[6].id.as_str(), list[6].kind), ("power.rated", Power));
+        assert_eq!((list[7].id.as_str(), list[7].kind), ("load", SensorKind::Load));
         dev.close();
         assert!(dev.read(&limit()).unwrap_err().is_lost());
         drop(dev);
@@ -147,10 +149,32 @@ fn onboard_serial_bridge_requires_ax1500i_identity() {
     let (family, board) = rig(*b"AX1500i");
     let dev = serial(&family).unwrap().unwrap();
     assert_eq!(dev.identity().name, "AX1500i");
-    assert_eq!(dev.read(&limit()).unwrap().len(), 6);
+    assert_eq!(dev.read(&limit()).unwrap().len(), 8);
     assert_eq!(board.lock().unwrap().count, 12);
     assert!(serial(&rig(*b"AX1200i").0).is_err());
     assert!(serial(&rig(*b"AX1600i").0).is_err());
+}
+
+#[test]
+fn serial_load_preserves_zero_and_peaks_and_needs_a_real_total() {
+    for (raw, expected) in [
+        ([0x55, 0x55, 0x55, 0x55], Some(0.0)),
+        ([0x9a, 0xa6, 0x96, 0x55], Some(125.0)), // 950 W on an AX760i
+        ([0xaa, 0xaa, 0xaa, 0xaa], None),
+    ] {
+        let (family, board) = rig(*b"AX760i\0");
+        let dev = open(&family).unwrap();
+        let mut reply = vec![0xa8];
+        reply.extend(raw);
+        board.lock().unwrap().replace = Some((12, reply));
+        let list = dev.read(&limit()).unwrap();
+        let find = |id| list.iter().find(|m| m.id == id).map(|m| m.value);
+        assert_eq!(find("load"), expected);
+        assert_eq!(find("power.rated"), expected.map(|_| 760.0));
+        assert_eq!(find("temperature.max"), Some(45.5));
+        assert_eq!(dev.set_option("psu.fanAction", &OptionValue::Choice("auto".into()), &limit()).unwrap_err().fault, Fault::NotAllowed);
+        assert_eq!(board.lock().unwrap().count, 12);
+    }
 }
 
 #[test]
@@ -176,7 +200,7 @@ fn never_turn_bad_voltage_into_zero_and_stop_between_stages() {
     let dev = open(&family).unwrap();
     board.lock().unwrap().replace = Some((4, vec![0xa8, 0x55, 0x55, 0x55, 0x55]));
     let list = dev.read(&limit()).unwrap();
-    assert_eq!(list.len(), 5);
+    assert_eq!(list.len(), 7);
     assert!(list.iter().all(|m| m.kind != Voltage));
     let stop = Stop::new();
     board.lock().unwrap().stop = Some(stop.clone());
@@ -189,13 +213,39 @@ fn missing_axi_thermometer_drops_the_combined_reading_without_writing_a_fan_sett
     for step in [6, 8] {
         let (family, board) = rig(*b"AX860i\0");
         let dev = open(&family).unwrap();
+        dev.set_option(CURVE, &OptionValue::Choice("30:40,60:100".into()), &limit()).unwrap();
         assert_eq!(dev.set_option("fan", &OptionValue::Number(70), &limit()).unwrap_err().fault, Fault::NotAllowed);
         board.lock().unwrap().replace = Some((step, vec![0xa8, 0x55, 0x55, 0x55, 0x55]));
         let list = dev.read(&limit()).unwrap();
         assert_eq!(list.iter().filter(|m| m.kind == Temperature).count(), 1);
         assert!(!list.iter().any(|m| m.id == "temperature.max"));
+        assert!(!list.iter().any(|m| m.id.starts_with("fan.curve")));
         assert_eq!(board.lock().unwrap().count, 12);
     }
+}
+
+#[test]
+fn axi_saved_and_edited_curves_only_preview_and_use_no_extra_exchanges() {
+    let (family, board) = rig(*b"AX860i\0");
+    let options = Options::from([
+        (CURVE.into(), OptionValue::Choice("30:40,60:100".into())),
+        ("psu.fanAction".into(), OptionValue::Choice("boost.123".into())),
+    ]);
+    let dev = family.open("psu-axi:1C00@123", &options, &limit()).unwrap().unwrap();
+    for (curve, expected) in [(None, Some(71.0)), (Some("35:50,50:100"), Some(85.0)), (Some(""), None)] {
+        if let Some(curve) = curve {
+            dev.set_option(CURVE, &OptionValue::Choice(curve.into()), &limit()).unwrap();
+        }
+        let sample = dev.read(&limit()).unwrap();
+        assert_eq!(sample.iter().find(|m| m.id == "fan.curveDuty").map(|m| m.value), expected);
+        assert!(!sample.iter().any(|m| m.id == "fan.curveActive"));
+        assert_eq!(dev.options().len(), 1);
+        assert!(dev.set_option("psu.fanAction", &OptionValue::Choice("boost.123".into()), &limit()).is_err());
+    }
+    assert!(dev.set_option(CURVE, &OptionValue::Choice("30:90".into()), &limit()).is_err());
+    assert_eq!(board.lock().unwrap().count, 32);
+    dev.close();
+    assert!(dev.set_option(CURVE, &OptionValue::Choice(String::new()), &limit()).unwrap_err().is_lost());
 }
 
 #[test]
@@ -206,7 +256,7 @@ fn simultaneous_reads_never_mix_up_registers() {
         for _ in 0..4 {
             scope.spawn(|| {
                 for _ in 0..8 {
-                    assert_eq!(dev.read(&limit()).unwrap().len(), 6);
+                    assert_eq!(dev.read(&limit()).unwrap().len(), 8);
                 }
             });
         }
@@ -228,6 +278,7 @@ fn direct_ax1600i_has_a_trigger_terminator_and_native_input_power() {
     assert_eq!(list[4].id, "current.in");
     assert_eq!(list[5].id, "power.in");
     assert_eq!(list[6].id, "power.native");
+    assert!(!list.iter().any(|m| matches!(m.id.as_str(), "load" | "power.rated" | "power.out")));
     let board = board.lock().unwrap();
     assert_eq!(board.count, 25);
     for (i, pair) in board.stamps.windows(2).enumerate() {

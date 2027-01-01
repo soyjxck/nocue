@@ -14,11 +14,78 @@ MAGIC = b"noCUE backup\n"
 MIB = 1024 * 1024
 MAX_BACKUP = 128 * MIB
 LIMITS = {b"HEAD": 4096, b"SETT": MIB, b"KEYS": MIB, b"PICT": 4 + 4096 + 32 * MIB, b"DONE": 0}
+# EffectKind and EffectSettings in crates/core/src/config.rs. No imported executable
+# code, media, or device commands. Every new effect is normalised before review.
+EFFECTS = frozenset("""
+    off static gradient breathing heartbeat strobe colorCycle randomColors relay
+    rainbowWave pastelRainbow colorWave spiral marquee spinner arc visor pingPong
+    figureEight wipe gate stack rain ripple watercolor nebula flicker storm temperature
+""".split())
+DEFAULT_EFFECT = {"kind": "static", "colors": ["#FFFFFF"], "speed": 50, "reverse": False,
+                  "sensorId": "cooler.coolant", "low": 30.0, "high": 50.0}
 
 
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def clean(text, limit):
+    return (isinstance(text, str) and 0 < len(text) <= limit and text.strip() == text
+            and all(unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text))
+
+
+def device_id(text):
+    return clean(text, 200) and "/" not in text and text != "*"
+
+
+def effect(value):
+    require(isinstance(value, dict) and "kind" in value and value.keys() <= DEFAULT_EFFECT.keys(),
+            "Unknown or missing effect fields.")
+    result = {**DEFAULT_EFFECT, **value}
+    colors = result["colors"]
+    require(isinstance(result["kind"], str) and result["kind"] in EFFECTS
+            and isinstance(colors, list) and 1 <= len(colors) <= 8
+            and all(isinstance(c, str) and re.fullmatch("#[a-fA-F0-9]{6}", c) for c in colors)
+            and type(result["speed"]) is int and 0 <= result["speed"] <= 100
+            and isinstance(result["reverse"], bool) and clean(result["sensorId"], 401)
+            and all(type(result[k]) in (int, float) for k in ("low", "high"))
+            and 0 <= result["low"] <= 10000 and result["low"] + 1 <= result["high"] <= 10001,
+            "Invalid effect, palette, speed or sensor range.")
+    return result
+
+
+def lighting(value):
+    require(isinstance(value, dict) and set(value) == {"enabled", "brightness", "effect", "zoneOverrides"}
+            and isinstance(value["enabled"], bool) and type(value["brightness"]) is int
+            and 0 <= value["brightness"] <= 100 and isinstance(value["zoneOverrides"], dict)
+            and len(value["zoneOverrides"]) <= 500, "Invalid scene lighting.")
+    zones = {}
+    for target, setting in value["zoneOverrides"].items():
+        require(all(device_id(p) for p in target.split("/")) and target.count("/") <= 1,
+                "Invalid lighting target.")
+        zones[target] = effect(setting)
+    return {**value, "effect": effect(value["effect"]), "zoneOverrides": zones}
+
+
+def option(key, value):
+    """Only reversible mouse options with known scene types. Never arbitrary OptionValue data."""
+    require(isinstance(value, dict) and len(value) == 1, "Invalid mouse setting.")
+    kind, number = next(iter(value.items()))
+    if key in ("snap", "dpi.light", "dpi.separate"):
+        require(kind == "switch" and isinstance(number, bool), "Expected a mouse switch.")
+    elif key == "dpi.step":
+        require(kind == "choice" and isinstance(number, str) and number in ("1", "2", "3", "4", "5"),
+                "Invalid active DPI step.")
+    else:
+        require(key in ("stage", "dpi.count") or re.fullmatch(r"dpi(?:[0-5]|\.(?:sniper|(?:y\.)?[1-5]))", key),
+                "Only supported, reversible mouse options can be moved.")
+        require(kind == "number" and type(number) is int, "Expected a numeric mouse setting.")
+        if key in ("stage", "dpi.count"):
+            require(1 <= number <= 5, "Invalid DPI stage or count.")
+        else:
+            require(100 <= number <= 33000, "Unsupported DPI value.")
+    return value
 
 
 def encode(value):
@@ -27,27 +94,42 @@ def encode(value):
 
 def _object(pairs):
     value = dict(pairs)
-    require(len(value) == len(pairs), "The backup has duplicate JSON fields.")
+    require(len(value) == len(pairs), "Duplicate JSON fields.")
     return value
 
 
-def _decode(data):
+def _integer(value):
+    # Bound work even on Python builds without a decimal digit limit.
+    require(len(value) <= 20, "Oversized integer.")
+    return int(value)
+
+
+def decode(data, label="backup"):
     try:
-        obj = json.loads(bytes(data).decode(), object_pairs_hook=_object)
+        obj = json.loads(bytes(data).decode("utf-8-sig"), object_pairs_hook=_object, parse_int=_integer)
         require(isinstance(obj, dict), "Expected an object.")
+        # Also bound nesting before copying or pretty-printing any untrusted values.
+        pending = [(obj, 0)]
+        while pending:
+            node, depth = pending.pop()
+            require(depth <= 64, "JSON is too deeply nested.")
+            if isinstance(node, (dict, list)):
+                children = node.values() if isinstance(node, dict) else node
+                pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
         encode(obj)  # Refuse non-finite numbers and unpaired surrogates.
         return obj
     except (ValueError, RecursionError) as exc:
-        raise ValueError("Invalid backup JSON. Make a fresh backup.") from exc
+        raise ValueError(f"Invalid {label} JSON. Check the file.") from exc
 
 
 def _picture(data):
     require(len(data) >= 4, "Incomplete picture.")
     size, = struct.unpack_from("<I", data)
     require(size <= 4096 and 0 < len(data) - 4 - size <= 32 * MIB, "Invalid picture size.")
-    about = _decode(data[4:4 + size])
+    about = decode(data[4:4 + size])
     require(isinstance(about.get("name"), str) and isinstance(about.get("id"), str)
             and re.fullmatch("[a-f0-9]{32}", about["id"]), "Invalid picture metadata.")
+    return about["id"]
 
 
 def _sections(raw):
@@ -55,7 +137,7 @@ def _sections(raw):
     data = memoryview(raw)
     start = len(MAGIC)
     seen = set()
-    pictures = 0
+    pictures = set()
     while True:
         require(start + 16 <= len(data), "Incomplete backup.")
         tag, size = struct.unpack_from("<4sQ", data, start)
@@ -69,9 +151,9 @@ def _sections(raw):
         require(crc == zlib.crc32(data[start:end]), "Backup checksum failed. Make a fresh backup.")
         payload = data[start + 12:end]
         if tag == b"PICT":
-            pictures += 1
-            require(pictures <= 256, "Too many pictures.")
-            _picture(payload)
+            picture = _picture(payload)
+            require(picture not in pictures and len(pictures) < 256, "Duplicate or excessive pictures.")
+            pictures.add(picture)
         yield tag, payload
         start = end + 4
         if tag == b"DONE":
@@ -122,7 +204,7 @@ class Backup:
     @classmethod
     def read(cls, raw):
         sections = list(_sections(raw))
-        meta = {tag: _decode(data) for tag, data in sections if tag in (b"HEAD", b"KEYS", b"SETT")}
+        meta = {tag: decode(data) for tag, data in sections if tag in (b"HEAD", b"KEYS", b"SETT")}
         head, settings, keys = meta[b"HEAD"], meta[b"SETT"], meta.get(b"KEYS")
         for doc in (head, settings):
             require(type(doc.get("version")) is int and doc["version"] == 1, "Choose a v1 noCUE backup.")
@@ -130,36 +212,52 @@ class Backup:
                 "Invalid backup header.")
         for field in ("lighting", "devices", "scene", "cooling", "screens", "screen", "general"):
             require(isinstance(settings.get(field), dict), "Use a complete backup saved by noCUE.")
-        lighting = settings["lighting"]
-        require(isinstance(lighting.get("enabled"), bool) and type(lighting.get("brightness")) is int
-                and 0 <= lighting["brightness"] <= 100 and isinstance(lighting.get("effect"), dict)
-                and isinstance(lighting.get("zoneOverrides"), dict), "Invalid lighting settings.")
+        # Keep the original JSON, including omitted defaults, after validation.
+        lighting(settings["lighting"])
+        chosen = settings["scene"]
+        require((chosen.get("id") is None or clean(chosen.get("id"), 64))
+                and type(chosen.get("at", 0)) is int and 0 <= chosen.get("at", 0) < 2**64,
+                "Invalid active scene.")
         scenes = settings.get("scenes", [])
-        require(isinstance(scenes, list) and all(isinstance(s, dict) and isinstance(s.get("id"), str)
-                and isinstance(s.get("name"), str) for s in scenes), "Invalid scenes.")
+        require(isinstance(scenes, list) and len(scenes) <= 50
+                and all(isinstance(s, dict) and isinstance(s.get("id"), str) and 1 <= len(s["id"]) <= 64
+                        and isinstance(s.get("name"), str) and 1 <= len(s["name"]) <= 60 for s in scenes)
+                and len({s["id"].strip().lower() for s in scenes}) == len(scenes), "Invalid or duplicate scenes.")
+        require(all(isinstance(d, dict) and isinstance(d.get("options", {}), dict)
+                    and (d.get("control") is None or isinstance(d["control"], bool))
+                    for d in settings["devices"].values()), "Invalid device settings.")
         if keys is not None:
             _jobs(keys)
         return cls(settings, keys, sections)
 
-    def parts(self, scene, assignments):
-        """Prepare every change and check size limits before opening the destination."""
-        scenes = self.settings.get("scenes", [])
+    def add(self, scene, assignments):
+        """Stage changes in the in-memory snapshot. The original file stays read-only."""
+        scenes = self.settings.setdefault("scenes", [])
         require(len(scenes) < 50, "The backup already has 50 scenes.")
         require(all(s["name"].casefold() != scene["name"].casefold() for s in scenes),
                 "That scene name is taken. Choose a different --name.")
         sid = scene["id"]
         require(all(s["id"].strip().lower() != sid for s in scenes)
-                and self.settings["scene"].get("id") != sid
+                and (self.settings["scene"].get("id") or "").lower() != sid
                 and (self.keys is None or sid not in self.keys["scenes"]),
                 "This scene ID is already in use. Choose a different --name.")
-        head = {"version": 1, "program": "noCUE iCUE migration", "made": datetime.now().strftime("%Y-%m-%d %H:%M")}
-        updates = {b"HEAD": encode(head), b"SETT": encode({**self.settings, "scenes": [*scenes, scene]})}
-        require(len(updates[b"SETT"]) + len(b'{"restore":}') <= MIB, "The settings exceed the restore limit.")
+        scenes.append(scene)
+        require(len(encode(self.settings)) + len(b'{"restoreIfUnchanged":}') <= MIB,
+                "The settings exceed the restore limit.")
         if assignments:
             require(self.keys is not None, "The backup lacks key assignments. Save a fresh backup with keys.")
-            keys = {**self.keys, "scenes": {**self.keys["scenes"], sid: assignments}}
-            _jobs(keys)
-            updates[b"KEYS"] = encode(keys)
+            self.keys["scenes"][sid] = assignments
+            _jobs(self.keys)
+
+    def parts(self, keys_changed, matched_scenes):
+        """Check the complete output before opening a destination."""
+        head = {"version": 1, "program": "noCUE iCUE migration", "made": datetime.now().strftime("%Y-%m-%d %H:%M")}
+        if matched_scenes:
+            # Scene IDs have a fixed length. Even all 50 fit in the 4 KiB header.
+            head["matchedCooling"] = matched_scenes
+        updates = {b"HEAD": encode(head), b"SETT": encode(self.settings)}
+        if keys_changed:
+            updates[b"KEYS"] = encode(self.keys)
         chunks = [MAGIC]
         for tag, data in self.sections:
             payload = updates.get(tag, data)

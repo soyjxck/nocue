@@ -33,13 +33,24 @@ fn demo_exposes_two_fan_groups_and_a_separate_pump() {
 }
 
 #[test]
+fn demo_pairing_shows_both_an_active_and_a_sleeping_peer() {
+    let (mut session, mut demo) = initialized();
+    let reply = invoke(&mut session, &mut demo, &Access::Read, "tools/call", json!({"name":"nocue_pairing"}));
+    let receiver = &reply["result"]["structuredContent"]["pairing"]["receivers"][0];
+    assert_eq!(receiver["paired"], true);
+    assert_eq!(receiver["slots"][0]["connected"], true);
+    assert_eq!(receiver["slots"][1]["connected"], false);
+    assert!(!receiver.to_string().contains("receiver:simulated"));
+}
+
+#[test]
 fn no_access_until_initialized_and_no_implicit_permissions() {
     let (mut s, mut b) = (mcp::Session::default(), Demo::default());
     assert!(invoke(&mut s, &mut b, &Access::Read, "tools/list", json!({})).get("error").is_some());
     let (mut s, mut b) = initialized();
     let list = invoke(&mut s, &mut b, &Access::Read, "tools/list", json!({}));
     let items = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(items.len(), 9);
+    assert_eq!(items.len(), 14);
     for item in items {
         assert_eq!(item["annotations"]["readOnlyHint"], true);
         let response = invoke(&mut s, &mut b, &Access::Read, "tools/call", json!({"name":item["name"]}));
@@ -89,7 +100,7 @@ fn writes_are_exact_and_denial_keeps_the_entire_configuration() {
     ];
     let allow = Access::Confirm(|_| true);
     let deny = Access::Confirm(|_| false);
-    assert_eq!(commands::tools(allow.writable()).len(), 15);
+    assert_eq!(commands::tools(allow.writable()).len(), 32);
     for (key, args) in valid {
         let msg = json!({"name":format!("nocue_{key}"),"arguments":args});
         let previous = b.0.clone();
@@ -154,4 +165,163 @@ fn partial_adjustments_are_not_arbitrary_ipc() {
         let words = arg.split_whitespace().map(String::from).collect::<Vec<_>>();
         assert!(commands::parse(&words).is_err());
     }
+}
+
+#[test]
+fn new_controls_require_one_fresh_approval_and_preserve_private_data() {
+    use nocue_core::{color::Rgb, config::ScreenFace};
+    let (mut s, mut b) = initialized();
+    b.0.screen.media_id = Some("personal".into());
+    b.0.screens.insert("secret-screen".into(), b.0.screen.clone());
+    b.0.screen.primary_sensor_id = "device-secret/sensor".into();
+    let screens = b.0.screens.clone();
+    let zone = commands::run(&mut b, &Access::Read, "zones", &json!({})).unwrap()["zones"][0]["id"].as_str().unwrap().to_owned();
+    for command in [
+        "set lcd off",
+        "set lcd-face dual",
+        "set lcd-brightness 0",
+        "set lcd-rotation 270",
+        "set lcd-clock24 off",
+        "set fahrenheit on",
+        "set effect rainbowWave",
+        "set speed 67",
+        "set reverse on",
+        "set color #10a9EE",
+        &format!("identify {zone}"),
+        &format!("set zone {zone} spinner"),
+        &format!("clear-zone {zone}"),
+    ] {
+        let words = command.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let (key, args) = commands::parse(&words).unwrap();
+        let msg = json!({"name":format!("nocue_{key}"),"arguments":args});
+        let before = b.0.clone();
+        assert_eq!(invoke(&mut s, &mut b, &Access::Read, "tools/call", msg.clone())["error"]["code"], -32602);
+        assert_eq!(invoke(&mut s, &mut b, &Access::Confirm(|_| false), "tools/call", msg.clone())["result"]["isError"], true);
+        assert_eq!(b.0, before);
+        let response = invoke(&mut s, &mut b, &Access::Confirm(|_| true), "tools/call", msg);
+        assert_eq!(response["result"]["structuredContent"]["accepted"], true, "{command}: {response}");
+        if key == "set_reverse" {
+            assert_eq!(b.0.lighting.effect.speed, 67);
+            assert!(b.0.lighting.effect.reverse);
+        } else if key == "set_zone" {
+            assert_eq!(commands::run(&mut b, &Access::Read, "zones", &json!({})).unwrap()["zones"][0]["effect"], "spinner");
+        }
+    }
+    assert!(b.0.general.fahrenheit && !b.0.screen.clock_24_hour && !b.0.screen.enabled);
+    assert_eq!((b.0.screen.face, b.0.screen.rotation, b.0.screen.brightness), (ScreenFace::Dual, 270, 0));
+    assert_eq!(b.0.screen.media_id.as_deref(), Some("personal"));
+    assert_eq!(b.0.screens, screens);
+    assert_eq!(b.0.lighting.effect.colors, [Rgb::new(16, 169, 238)]);
+    assert!(b.0.lighting.zone_overrides.is_empty());
+    for key in ["lcd", "settings", "zones", "profiles"] {
+        let result = commands::run(&mut b, &Access::Read, key, &json!({})).unwrap().to_string();
+        for forbidden in ["personal", "secret", "simulated", "mediaId"] {
+            assert!(!result.contains(forbidden), "{result}");
+        }
+    }
+}
+
+#[test]
+fn rules_are_public_without_override_paths_and_invalid_controls_never_prompt() {
+    use nocue_core::config::{ChannelRule, CoolingProfile, RuleKind};
+    let mut b = Demo::default();
+    b.0.cooling.profiles.push(CoolingProfile {
+        id: "custom".into(),
+        name: "Custom".into(),
+        pump: ChannelRule { kind: RuleKind::Curve, sensor_id: "private/pump".into(), ..Default::default() },
+        fans: ChannelRule { kind: RuleKind::Rpm, target_rpm: Some(1200), ..Default::default() },
+        overrides: [("private/fan".into(), ChannelRule::default())].into(),
+        ..Default::default()
+    });
+    let rows = commands::run(&mut b, &Access::Read, "profiles", &json!({})).unwrap();
+    assert!(!rows.to_string().contains("private"));
+    let custom = rows["profiles"].as_array().unwrap().last().unwrap();
+    assert_eq!(custom["fans"]["targetRpm"], 1200);
+    assert_eq!(custom["overrides"], 1);
+    let original = b.0.clone();
+    for (key, args) in [
+        ("set_lcd", json!({"enabled":1})),
+        ("set_lcd_face", json!({"face":"image"})),
+        ("set_lcd_face", json!({"face":"design"})),
+        ("set_lcd_rotation", json!({"degrees":360})),
+        ("set_lcd_rotation", json!({"degrees":65536})),
+        ("set_lcd_brightness", json!({"percent":101})),
+        ("set_lcd_clock24", json!({"enabled":true,"command":"anything"})),
+        ("set_speed", json!({"percent":5})),
+        ("set_reverse", json!({"enabled":true})),
+        ("set_color", json!({"hex":"#+12345"})),
+        ("set_fahrenheit", json!({"enabled":"true"})),
+        ("set_zone", json!({"id":"simulated/ring","effect":"static"})),
+        ("identify", json!({"id":"simulated/ring"})),
+        ("clear_zone", json!({"id":"z0000000000000000"})),
+        ("set_zone", json!({"id":"z0000000000000000"})),
+    ] {
+        assert!(commands::run(&mut b, &Access::Confirm(|_| panic!("must not prompt")), key, &args).is_err(), "{key} {args}");
+    }
+    assert_eq!(b.0, original);
+}
+
+#[test]
+fn disappearing_device_or_consent_change_cancels_an_approval() {
+    struct Unavailable(Demo, bool);
+    impl Backend for Unavailable {
+        fn snapshot(&mut self) -> Result<monitor::Snapshot, String> {
+            let mut live = self.0.snapshot()?;
+            std::sync::Arc::make_mut(&mut live.state).devices[0].needs_consent = self.1;
+            self.1 = true;
+            Ok(live)
+        }
+        fn apply(&mut self, _: Request) -> Result<(), String> {
+            panic!("must not send a stale request")
+        }
+    }
+    let mut b = Demo::default();
+    let id = commands::run(&mut b, &Access::Read, "zones", &json!({})).unwrap()["zones"][0]["id"].clone();
+    assert!(commands::run(&mut Unavailable(b, false), &Access::Confirm(|_| true), "identify", &json!({"id":id})).is_err());
+}
+
+#[test]
+fn zone_targets_are_unique_and_bound_to_the_current_strip_length() {
+    use nocue_engine::public::controls::{ZoneAction, zones};
+    let live = Demo::default().snapshot().unwrap();
+    let state = &live.state;
+    let id = zones(state, &live.config)[0]["id"].clone();
+    let valid: ZoneAction = serde_json::from_value(json!({"id":id,"action":"identify"})).unwrap();
+    assert!(valid.resolve(state, &live.config).is_some());
+    for bad in [
+        json!({"id":id,"action":"identify","effect":"off"}),
+        json!({"id":id,"action":"set","effect":"bogus"}),
+        json!({"id":id,"action":"set","effect":"off","device":"raw"}),
+        json!({"id":id,"action":"inherit","extra":true}),
+    ] {
+        assert!(serde_json::from_value::<ZoneAction>(bad).is_err());
+    }
+    let mut changed = state.as_ref().clone();
+    changed.devices[0].zones[0].count += 1;
+    assert!(valid.resolve(&changed, &live.config).is_none());
+    let mut duplicated = state.as_ref().clone();
+    duplicated.devices.push(duplicated.devices[0].clone());
+    assert!(valid.resolve(&duplicated, &live.config).is_none());
+}
+
+#[test]
+fn changing_one_zone_never_drops_another_override_or_overwrites_its_colour() {
+    use nocue_core::{color::Rgb, config::EffectSettings};
+    let mut b = Demo::default();
+    let id = commands::run(&mut b, &Access::Read, "zones", &json!({})).unwrap()["zones"][0]["id"].clone();
+    let custom = EffectSettings { colors: vec![Rgb::new(7, 11, 83)], ..Default::default() };
+    for n in 0..500 {
+        b.0.lighting.zone_overrides.insert(format!("device/{n}"), custom.clone());
+    }
+    let old = b.0.clone();
+    let args = json!({"id":id,"effect":"static"});
+    assert!(commands::run(&mut b, &Access::Console, "set_zone", &args).is_err());
+    assert_eq!(b.0, old);
+    b.0.lighting.zone_overrides.remove("device/0");
+    b.0.lighting.zone_overrides.insert("simulated/ring".into(), custom);
+    let original = b.0.clone();
+    commands::run(&mut b, &Access::Console, "set_zone", &args).unwrap();
+    assert_eq!(b.0, original);
+    commands::run(&mut b, &Access::Console, "clear_zone", &json!({"id":id})).unwrap();
+    assert_eq!(b.0.lighting.zone_overrides.len(), 499);
 }

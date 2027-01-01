@@ -170,7 +170,9 @@ impl Handler for Service {
             }
             Request::PauseFirmware(_) | Request::ClearFirmwarePause(_) => (Response::Done, None),
             Request::ResumeFirmware(_) => (Response::Text("1.7.12".into()), None),
-            Request::StreamZone { .. } | Request::Identify { .. } | Request::CloseIcue => (Response::Done, None),
+            Request::StreamZone { .. } | Request::Identify { .. } | Request::CalibrateFan { .. } | Request::CloseIcue => {
+                (Response::Done, None)
+            }
             Request::Hands(_) | Request::Cued(_) => panic!("the pipe answers this one itself"),
             Request::SetScenes(value) => self.set(|config| config.scenes = value),
             Request::SetGroups(value) => self.set(|config| config.groups = value),
@@ -397,6 +399,8 @@ fn every_request_arrives_and_every_client_hears_the_news() {
         (Request::DeleteMedia { id: "0".into() }, None, Response::Done, None),
         (Request::DiscardMedia { id: "0".into() }, None, Response::Done, None),
         (Request::Identify { zone: "a/b".into() }, None, Response::Done, None),
+        (Request::CalibrateFan { fan: Some("a/b".into()) }, None, Response::Done, None),
+        (Request::CalibrateFan { fan: None }, None, Response::Done, None),
         (Request::CloseIcue, None, Response::Done, None),
         (Request::PauseFirmware(mouse.clone()), None, Response::Done, None),
         (Request::ResumeFirmware(mouse.clone()), None, Response::Text("1.7.12".into()), None),

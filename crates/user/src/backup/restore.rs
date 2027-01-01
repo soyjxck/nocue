@@ -84,13 +84,15 @@ pub(super) fn checked(
             return Err(RESTORE_CONFLICT.into());
         }
         if migration {
-            // The converter adds one scene to a fresh copy. Never import a missing curve or switch
+            // The converter adds scenes to a fresh copy. Never import a missing curve or switch
             // the selected scene because an older file happens to name different ones.
             let missing_selection = config.scene.id.as_ref().is_some_and(|id| !backup.settings.scenes.iter().any(|s| &s.id == id));
             let missing_profile = backup.settings.scenes.iter().filter_map(|s| s.profile_id.as_ref()).any(|id| {
                 backup.settings.cooling.profiles.iter().any(|p| &p.id == id) && !config.cooling.profiles.iter().any(|p| &p.id == id)
             });
-            if missing_selection || missing_profile {
+            // A reused profile ID can hide a changed pump curve or a new fan override.
+            // Only explicit XML matches need to keep the rules reviewed during conversion.
+            if missing_selection || missing_profile || !matches_cooling(backup, config) {
                 return Err("A scene or cooling profile has changed. Convert the profile again with a fresh backup.".into());
             }
         }
@@ -221,6 +223,17 @@ fn with_pictures(
     screens_of(&mut given).for_each(|screen| each_picture(screen, &mut follow));
     given.scenes.iter_mut().flat_map(screens_of_scene).for_each(|screen| each_picture(screen, &mut follow));
     Ok(given)
+}
+
+fn matches_cooling(backup: &Backup, current: &NoCueConfig) -> bool {
+    backup.matched_cooling.iter().all(|scene| {
+        let Some(id) = backup.settings.scenes.iter().find(|s| &s.id == scene).and_then(|s| s.profile_id.as_ref()) else {
+            return false;
+        };
+        let saved = backup.settings.cooling.profiles.iter().find(|p| &p.id == id);
+        let live = current.cooling.profiles.iter().find(|p| &p.id == id);
+        saved.zip(live).is_some_and(|(a, b)| a.pump == b.pump && a.fans == b.fans && a.groups == b.groups && a.overrides == b.overrides)
+    })
 }
 
 fn screens_of(config: &mut NoCueConfig) -> impl Iterator<Item = &mut ScreenConfig> {

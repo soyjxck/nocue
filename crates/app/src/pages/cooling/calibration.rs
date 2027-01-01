@@ -191,7 +191,12 @@ impl Calibration {
             if many {
                 name.push_str(&format!(" · {}", names.device(&channel.device_id)));
             }
-            let mut row = FanResponse { name: name.into(), ..Default::default() };
+            let mut row = FanResponse {
+                name: name.into(),
+                id: id.clone().into(),
+                can_measure: !paused && reading(channel).is_some(),
+                ..Default::default()
+            };
             let points = self.fans.get(&id).map(Fan::curve).unwrap_or_default();
             row.measured = if paused {
                 "Paused".into()

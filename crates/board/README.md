@@ -34,6 +34,82 @@ The MSR and SMN query functions take one 64-bit input and one output. Intel read
 
 GPU libraries come from System32. noCUE redistributes no GPU software. [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) uses device handles, optional fan RPM and memory field 82. [AMD ADL](https://gpuopen-librariesandsdks.github.io/adl/group__OVERDRIVE8API.html) uses one PMLog query per adapter. [Intel Level Zero Sysman](https://oneapi-src.github.io/level-zero-spec/level-zero/1.15.26/sysman/api.html) uses temperature, frequency, engine, energy and fan domains. GPU IDs start at `gpu.temperature`, then `gpu.2.temperature`, in NVIDIA, AMD and Intel order. The first fan is reported when RPM is available.
 
+If no vendor provider opens for a GPU manufacturer, noCUE also checks [Windows display driver data](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata). These temperatures follow the vendor readings in the same ID sequence. On a Windows-only system the first reading still uses `gpu.temperature`. Each linked physical GPU has its own slot. Windows reports tenths of a degree. Powered-off adapters, zero readings and temperatures over 150 °C supply no value.
+
+Windows adapters are checked again every 30 seconds. The adapter LUID and physical index reserve a slot during the current sensor session, even if the adapter disappears. Verify assignments after hardware or driver changes. When one vendor library sees only some of its cards, noCUE skips Windows readings for that entire vendor to avoid counting a card twice or matching different enumeration orders.
+
+## Motherboard fan speeds
+
+The service lists fan speed sensors when a supported local WMI provider exposes them. A sensor is a tachometer. Its name comes from the provider or a numbered firmware channel. It may describe a built-in fan or a pump. Check the machine's labels before relying on a header assignment.
+
+| Provider, in discovery order | Measurements and IDs |
+|---|---|
+| [HP Client Management Interface](https://h20331.www2.hp.com/hpsub/downloads/cmi_whitepaper.pdf#page=9) | `HP_BIOSNumericSensor` tachometers with an available operational status. IDs use the sensor name, for example `board.hp.cpu-20fan.rpm`. |
+| [Dell Command Monitor](https://www.dell.com/support/manuals/en-us/command-monitor/dcm_rg_10.9/dcimnumericsensor?guid=guid-73240455-4440-463b-a011-b1c2e450053d&lang=en-us) | `DCIM_NumericSensor` tachometers in RPM with no additional rate unit. IDs use `board.dell.` and the provider's device ID. |
+| [Lenovo Other Mode](https://docs.kernel.org/wmi/devices/lenovo-wmi-other.html) | Only [fan 1 and 2](https://hwinfo.com/forum/threads/lenovo-notebook-fan-speed-monitoring-via-wmi-%E2%80%93-verified-on-yoga-pro-9i-gen-11-16iph11.11446/) with unique, valid, readable capabilities. The service asks one active `LENOVO_OTHER_METHOD` instance for `GetFeatureValue` on `0x04030001` or `0x04030002`. Example ID `board.lenovo.fan1.rpm`. |
+| [LibreHardwareMonitor 0.9.4](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/v0.9.4/LibreHardwareMonitor/WMI/Sensor.cs) or [Open Hardware Monitor](https://github.com/openhardwaremonitor/openhardwaremonitor/blob/09c16898a4a84c36644e7c07baebf1efd299691e/WMI/Sensor.cs) | Only `Fan` readings from motherboard `/lpc/` paths published over WMI. Examples include `board.lhm.nct6798d.0.fan1.rpm` and `board.ohm.it8688e.fan3.rpm`. [LibreHardwareMonitor 0.9.5](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/2143) dropped this interface. |
+
+HP and Dell report current RPM with a decimal unit multiplier. Their IDs use lowercase ASCII letters, digits and underscores, with other bytes escaped as a dash and two hex digits. A header can appear without a value when a reading is missing or invalid. Zero from Lenovo or either monitoring app can mean missing data, so noCUE leaves that value blank.
+
+One provider is used at a time to avoid double counting. A separate worker checks it about every three seconds and searches once a minute when none is available. It rejects partial queries, more than 64 rows and duplicate IDs. If a query stalls, readings expire five seconds after sampling started. The provider may itself return cached data. noCUE does not launch a monitoring app or contact a web server.
+
+Fan control stays with the firmware or existing controller. [Win32_Fan.DesiredSpeed](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-fan) is a request. Windows does not implement [CIM_Fan.SetSpeed](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/setspeed-method-in-class-cim-fan). Current RPM cannot confirm that automatic control has resumed. noCUE does not change duty, target speed or control mode through these interfaces.
+
+The optional [Windows AIMB-788 inspector](../../integrations/board-pwm/README.md) uses Advantech SUSI4 to read a logical system fan’s settings, temperature and RPM. It runs separately from the service. Physical header mapping and automatic recovery after a crash remain unverified, so it has no write operation.
+
+## Motherboard PWM on Linux
+
+The [standalone helper](src/board_pwm.rs) temporarily raises the **automatic minimum** on one supplemental case fan. It supports SMSC SCH3112, SCH3114 and SCH3116 chips that Linux already exposes as `sch311x` through the [dme1737 platform driver](https://docs.kernel.org/hwmon/dme1737.html#pwm-output-control). It accepts `pwm1`, `pwm2` and `pwm3`. Windows has the same [simulation](src/pwm.rs) and no physical write path. The helper runs independently of the noCUE service and Fan Control.
+
+**Experimental, tested with fakes only.** Keep the CPU cooler, pumps, radiator fans and all essential cooling independent. Use only a board with a documented header assignment and an existing safe firmware curve that reaches full speed. Confirm the matching tachometer and that increasing PWM increases airflow. A board can wire a tachometer to a different channel. If the mapping, maximum duty or firmware behavior is unknown, use simulation only. Do not force a chip ID, change driver settings or run another fan controller alongside this helper.
+
+From the source root, build with Rust 1.95 or later. The simulator uses no hardware and needs no extra packages.
+
+```sh
+rustc --edition=2024 crates/board/src/board_pwm.rs -o nocue-board-pwm
+./nocue-board-pwm simulate 75
+```
+
+On Linux, find the existing platform device under `/sys/devices/platform/` whose name starts with `dme1737.`. The suffix is a decimal device ID. Replace `dme1737.752` and `pwm2` below with the verified device and channel. The first command only reads driver attributes. Record the original minimum before a boost.
+
+```sh
+./nocue-board-pwm inspect dme1737.752 pwm2
+```
+
+Use `--supplemental-case-fan` only for an independently identified case fan. Use `--verified-full-speed-curve` only after independently confirming a 100% **normal automatic** maximum in the board's firmware or documentation. A critical-temperature override alone is insufficient. The [Linux driver](https://github.com/torvalds/linux/blob/v6.18/drivers/hwmon/dme1737.c#L1233-L1246) always returns 255 for point 2. The [Microchip data sheet, section 23.13.3.2](https://ww1.microchip.com/downloads/en/DeviceDoc/00001872A.pdf#page=165) describes separate programmable maxima that this interface cannot read.
+
+For a verified header with write access, this example requests a minimum of 75% for 30 seconds. Let the helper finish and check its report.
+
+```sh
+./nocue-board-pwm boost dme1737.752 pwm2 75 30 --supplemental-case-fan --verified-full-speed-curve
+```
+
+The helper accepts 60–100% and 1–300 seconds. It rounds up on the driver's 0–255 scale and leaves a higher existing minimum alone. Automatic mode must already be active with a nonzero minimum equal to point 1, no ramp delay, valid thermal zones and a spinning fan. The chip continues to adjust the actual duty above the minimum. Neither temperature thresholds nor the critical override change.
+
+The [adapter](src/pwm/hwmon.rs) locks the existing point 1 file against other helper instances. It writes only `pwmN_auto_point1_pwm`. It checks the mode and original curve twice, waits beyond the [driver's one-second cache](https://github.com/torvalds/linux/blob/v6.18/drivers/hwmon/dme1737.c#L610) before accepting readback, and monitors live duty, RPM and the assigned temperatures. A one-second request lasts at least 1.25 seconds for verification. The report distinguishes the confirmed minimum from the last live duty and RPM.
+
+On expiry or error the helper checks ownership, tries to restore the original point and verifies the automatic mode and minimum again. Another writer can bypass the advisory lock. A conflicting mode, zone selection or floor stops the helper from overwriting another controller's settings. Forced termination, driver loss or an unconfirmed restore can leave the raised minimum in effect indefinitely. The chip stays on its automatic curve if the helper alone stops. Check the original settings against the inspection report before retrying.
+
+## SSD temperatures
+
+The service checks the first 32 Windows physical disk numbers in ascending order once a minute. It opens existing handles with zero requested data access and issues only [storage property queries](https://learn.microsoft.com/en-us/windows/win32/fileio/working-with-nvme-devices#temperature-queries). It checks fixed NVMe disks and fixed ATA or SATA disks that [report no seek penalty](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-device_seek_penalty_descriptor). Some drivers expose no temperature information. RAID, USB and removable media are excluded.
+
+Each drive reports its hottest valid [sensor reading](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-storage_temperature_info) from 1 to 150 °C as `ssd.N.temperature`. The number matches Disk N in Windows Disk Management, starting at 0. Disk numbers can change, so check assignments after replacing or moving a drive. If an NVMe namespace has no usable reading, a controller reading can appear separately as `ssd.N.controller.temperature`. A controller can serve more than one namespace.
+
+A separate worker samples the drives about every five seconds. A failed read removes the corresponding value on the next report. If a storage call stalls, all drive values expire six seconds after sampling began. Other sensor providers can keep reporting.
+
+## External temperatures
+
+An optional, trusted local publisher can expose up to 16 temperature readings. noCUE reads the `Temperatures` value under `HKEY_LOCAL_MACHINE\SOFTWARE\noCUE\SensorFeed` in the 64-bit registry view. It never creates this key, writes to it, starts a publisher or opens a network listener. Keep write access restricted to trusted administrators. A publisher can supply incorrect readings even when the format is valid.
+
+Publish a complete `REG_SZ` in a single update about once a second. A volatile key avoids retaining samples across boots. Replace the example timestamp with the current Unix time in milliseconds at measurement.
+
+```text
+v1 1798761600000 ambient=23.5 vrm_1=62
+```
+
+The first probe appears as `external.ambient.temperature`. Names start with a lowercase ASCII letter and contain up to 32 lowercase letters, digits, underscores or hyphens. Temperatures are decimal Celsius values above 0 and at most 150. The complete report may contain up to 1,023 ASCII characters. A missing probe disappears on the next report. Duplicate names, invalid fields, future or decreasing timestamps and reports at least three seconds old invalidate the whole report. Repeated reads of the same timestamp never extend its lifetime. Use independent thermal protection for essential cooling.
+
 ## Driver API notices
 
 The public layouts in [formats.rs](src/sensors/formats.rs) refer to [ADL](https://github.com/GPUOpen-LibrariesAndSDKs/display-library/tree/master/include) and [Level Zero](https://github.com/oneapi-src/level-zero/tree/master/include).

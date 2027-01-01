@@ -17,7 +17,7 @@ use nocue_engine::{Catalog, Controller, Effects, Rules};
 use nocue_headset::HeadsetFamily;
 use nocue_hid::WindowsHid;
 use nocue_host::{Cooler, Factory, Memory, Parts};
-use nocue_hydro::hydros;
+use nocue_hydro::{AsetekCoolers, hydros};
 use nocue_ipc::Server;
 use nocue_known::{CORSAIR, strangers};
 use nocue_lcd::{LcdFamily, NexusFamily};
@@ -63,6 +63,8 @@ fn coolers() -> Vec<Arc<dyn Cooler>> {
         Arc::new(link_hubs(hid.clone())),
         Arc::new(hydros(hid.clone())),
         Arc::new(commander_pros(hid)),
+        // The cooling family also takes the readings. WinUSB opens the device exclusively.
+        Arc::new(AsetekCoolers::new(Arc::new(nocue_hid::WindowsUsb))),
     ]
 }
 
@@ -79,8 +81,10 @@ impl Families {
     fn new(hid: &Arc<dyn HidSystem>, folder: Option<Arc<DataFolder>>) -> Self {
         let lcd = Arc::new(LcdFamily::new(hid.clone()));
         let nexus = Arc::new(NexusFamily::new(hid.clone()));
-        let usb: Arc<dyn nocue_core::usb::UsbSystem> = Arc::new(nocue_hid::WindowsUsb);
         let headsets = Arc::new(HeadsetFamily::new(hid.clone()));
+        // SCUF has its own VID and cache. Only an open meter can lend that controller's extra buttons.
+        let scuf = Arc::new(nocue_peripheral::ScufFamily::new(Arc::new(WindowsHid::new())));
+        let scuf_keys = scuf.keys();
         // One for all jobs of a device, because they go through the same connection.
         let legacy = Arc::new(LegacyFamily::new(hid.clone()));
         let peripherals = Arc::new(PeripheralFamily::with_firmware_store(hid.clone(), Arc::new(FileFirmware::open(folder))));
@@ -97,11 +101,9 @@ impl Families {
             screens: vec![lcd.clone(), nexus.clone()],
             // A receiver comes before what hangs on it. As a meter it stays open, and only then anything behind it can be found.
             meters: vec![
-                // SCUF has its own VID. Keep its scan separate from the single-vendor HID cache.
-                Arc::new(nocue_peripheral::ScufFamily::new(Arc::new(WindowsHid::new()))),
+                scuf,
                 Arc::new(nocue_lcd::EdgeFamily::new(hid.clone())),
-                Arc::new(nocue_hydro::AsetekFamily::new(usb.clone())),
-                Arc::new(nocue_psu::AxiFamily::new(usb)),
+                Arc::new(nocue_psu::AxiFamily::new(Arc::new(nocue_hid::WindowsUsb))),
                 Arc::new(PsuFamily::new(hid.clone())),
                 Arc::new(nocue_hydro::CoolitFamily::new(hid.clone())),
                 lcd,
@@ -110,7 +112,7 @@ impl Families {
                 peripherals.clone(),
                 legacy.clone(),
             ],
-            keys: vec![legacy, peripherals, nexus, headsets],
+            keys: vec![legacy, peripherals, nexus, headsets, scuf_keys],
         }
     }
 
@@ -165,10 +167,16 @@ fn parts(path: Option<&Path>) -> Result<Parts, String> {
 mod tests {
     use super::*;
 
-    /// Nothing is asked of Windows here.
+    // Registration tests never open devices. Keep the drivers' shared mutex private to this test process as well.
+    fn families() -> Families {
+        #[cfg(debug_assertions)]
+        assert!(nocue_hid::SharedMutex::isolate_for_tests());
+        Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None)
+    }
+
     #[test]
     fn every_product_that_is_driven_here_has_a_name() {
-        let products = Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None).products();
+        let products = families().products();
         assert!(products.len() > 30, "{}", products.len());
         let nameless: Vec<_> =
             products.into_iter().filter(|id| nocue_known::product(*id).is_none()).map(|id| format!("{id:04X}")).collect();
@@ -176,7 +184,7 @@ mod tests {
     }
 
     fn registrations() -> std::collections::BTreeMap<u16, BTreeSet<&'static str>> {
-        let families = Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None);
+        let families = families();
         let mut rows = std::collections::BTreeMap::<u16, BTreeSet<&str>>::new();
         let mut record = |role, ids: Vec<u16>| {
             for id in ids {
@@ -205,8 +213,11 @@ mod tests {
     #[test]
     fn limited_devices_are_only_registered_for_their_verified_roles() {
         let roles = registrations();
-        for id in [0x0c04, 0x1b4b, 0x1b51, 0x1b62, 0x2b25, 0x2b28, 0x2b29, 0x2b2a, 0x2b2e, 0x2b34, 0x2b35] {
+        for id in [0x0c04, 0x1b62, 0x2b25, 0x2b28, 0x2b29, 0x2b2a, 0x2b2e, 0x2b34, 0x2b35, 0x1c00, 0x1c02, 0x1c11, 0x1d0d] {
             assert_eq!(roles.get(&id), Some(&BTreeSet::from(["meter"])), "{id:04X}");
+        }
+        for id in [0x1b4b, 0x1b51] {
+            assert_eq!(roles.get(&id), Some(&BTreeSet::from(["keys", "meter"])), "{id:04X}");
         }
         for id in [0x1b3f, 0x1ba5, 0x1b82] {
             assert_eq!(roles.get(&id), Some(&BTreeSet::from(["lights"])), "{id:04X}");
@@ -215,14 +226,31 @@ mod tests {
             assert_eq!(roles.get(&id), Some(&BTreeSet::from(["keys", "lights"])), "{id:04X}");
         }
         assert_eq!(roles.get(&0x1b8e), Some(&BTreeSet::from(["keys", "screen"])));
-        for id in [0x0c02, 0x0c03, 0x0c07, 0x0c08, 0x0c09, 0x0c0a, 0x0c12, 0x0c13, 0x0c15, 0x1c00, 0x1c02, 0x1c11, 0x1d0d] {
-            assert_eq!(roles.get(&id), Some(&BTreeSet::from(["meter"])), "{id:04X}");
+    }
+
+    #[test]
+    fn scuf_meters_and_keys_are_registered_separately_from_corsair_usb_ids() {
+        let families = families();
+        let meters: Vec<_> = families.meters.iter().filter(|family| family.name().starts_with("SCUF ")).collect();
+        let keys: Vec<_> = families.keys.iter().filter(|family| family.name().starts_with("SCUF ")).collect();
+        assert!(matches!(meters.as_slice(), [meter] if meter.products().is_empty()));
+        assert!(matches!(keys.as_slice(), [buttons] if buttons.products().is_empty()));
+        assert_ne!(nocue_peripheral::SCUF_VENDOR, CORSAIR);
+    }
+
+    #[test]
+    fn each_asetek_port_has_exactly_one_owner() {
+        let roles = registrations();
+        let families = coolers();
+        for id in [0x0c02, 0x0c03, 0x0c07, 0x0c08, 0x0c09, 0x0c0a, 0x0c12, 0x0c13, 0x0c15] {
+            assert_eq!(roles.get(&id), Some(&BTreeSet::from(["cooler"])), "{id:04X}");
+            assert_eq!(families.iter().filter(|family| family.products().contains(&id)).count(), 1, "{id:04X}");
         }
     }
 
     #[test]
     fn firmware_targets_only_have_jobs_owned_by_the_reserved_driver() {
-        let families = Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None);
+        let families = families();
         let lights: Arc<dyn Family<dyn LightingDevice>> = families.peripherals.clone();
         let keys: Arc<dyn Family<dyn KeyDevice>> = families.peripherals.clone();
         let roles = registrations();
@@ -241,7 +269,7 @@ mod tests {
     #[test]
     fn usb_registration_report() {
         for id in nocue_peripheral::SCUF_PRODUCTS {
-            println!("SCUF {:04X} {id:04X} meter", nocue_peripheral::SCUF_VENDOR);
+            println!("SCUF {:04X} {id:04X} meter,keys", nocue_peripheral::SCUF_VENDOR);
         }
         for (id, jobs) in registrations() {
             println!("USB {id:04X} {}", jobs.into_iter().collect::<Vec<_>>().join(","));

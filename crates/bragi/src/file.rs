@@ -15,7 +15,12 @@ use std::{
 };
 
 mod actuation;
-pub use actuation::Actuation;
+mod time_warp;
+pub use actuation::{Actuation, ActuationEdit};
+mod rapid;
+pub use rapid::{RapidEdit, RapidTrigger};
+mod wireless_keys;
+pub use wireless_keys::WirelessKeys;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WriteClass {
@@ -122,12 +127,23 @@ type Temperature<'a> = &'a dyn Fn(&[u8]) -> Option<i16>;
 impl Call<'_> {
     /// A failed final close invalidates discovery or a write, but cannot undo a hot measurement.
     fn access<T>(&self, file: File, measurement: bool, operation: impl FnOnce() -> DeviceResult<T>) -> DeviceResult<T> {
-        let [lo, hi] = file.id.to_le_bytes();
         let h = file.handle as u8;
-        let keyboard = file.on(Handle::One) == File::BUTTONS || file.is_actuation();
+        let keyboard = file.on(Handle::One) == File::BUTTONS || file.is_actuation() || file == File::RAPID;
         if h != 1 && !(keyboard && h == 2) {
             return Err(DeviceError::not_allowed("This file cannot use the selected handle."));
         }
+        self.with_handle(file, keyboard, measurement, operation)
+    }
+
+    fn with_handle<T>(
+        &self,
+        file: File,
+        keyboard: bool,
+        measurement: bool,
+        operation: impl FnOnce() -> DeviceResult<T>,
+    ) -> DeviceResult<T> {
+        let [lo, hi] = file.id.to_le_bytes();
+        let h = file.handle as u8;
         let busy = || DeviceError::not_allowed("This file handle is already used for lighting.");
         let stream = self.wire.route.stream[usize::from(h)].try_lock().map_err(|_| busy())?;
         if stream.is_some_and(|(_, epoch)| epoch == self.wire.route.generation.load(Ordering::Acquire)) {
@@ -149,6 +165,27 @@ impl Call<'_> {
             Err(e) if result.is_err() && matches!(e.fault, Fault::ConnectionLost | Fault::Stopped) => Err(e),
             _ => result,
         }
+    }
+
+    // Known-size keyboard records only. Never allocate from the reported length or retry a cursor advance.
+    fn exact_record(&self, file: File, size: usize) -> DeviceResult<Vec<u8>> {
+        let h = file.handle as u8;
+        self.access(file, false, || {
+            let invalid = || DeviceError::bad_reply("The keyboard returned an incomplete settings table.");
+            let reply = self.command(&[9, h])?;
+            if u32::from_le_bytes(*reply.first_chunk().ok_or_else(invalid)?) as usize != size {
+                return Err(invalid());
+            }
+            let mut bytes = Vec::with_capacity(size);
+            while bytes.len() < size {
+                let part = self.wire.exchange(&[8, h], false, false, Check::One, self.limit)?;
+                if part.is_empty() {
+                    return Err(invalid());
+                }
+                bytes.extend(part.into_iter().take(size - bytes.len()));
+            }
+            file.decode(bytes)
+        })
     }
 
     fn read(&self, file: File, measurement: bool, temperature: Option<Temperature<'_>>) -> DeviceResult<Vec<u8>> {

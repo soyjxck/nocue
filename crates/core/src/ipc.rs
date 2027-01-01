@@ -39,7 +39,7 @@ pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const RESTORE_CONFLICT: &str = "Settings changed while you reviewed this backup. Open it again to review the latest settings.";
 
 /// Change one part of the base configuration. A dashboard never replaces
-/// someone else's curve, device permissions or per-zone settings.
+/// a cooling curve, device permissions or unrelated zone settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Adjustment {
@@ -47,6 +47,20 @@ pub enum Adjustment {
     Lights(bool),
     Brightness(u8),
     Effect(crate::config::EffectKind),
+    Speed(u8),
+    Reverse(bool),
+    Color(crate::color::Rgb),
+    Fahrenheit(bool),
+    Lcd(bool),
+    LcdBrightness(u8),
+    LcdRotation(u16),
+    LcdFace(crate::config::ScreenFace),
+    LcdClock24(bool),
+    /// Resolved by the client from a live zone. None restores inheritance.
+    ZoneEffect {
+        zone: String,
+        effect: Option<crate::config::EffectKind>,
+    },
 }
 
 impl Adjustment {
@@ -56,7 +70,21 @@ impl Adjustment {
                 matches!(id.as_str(), "quiet" | "balanced" | "performance" | "max")
                     || config.cooling.profiles.iter().any(|profile| &profile.id == id)
             }
-            Self::Brightness(value) => *value <= 100,
+            Self::Brightness(value) | Self::LcdBrightness(value) => *value <= 100,
+            Self::Speed(value) => *value <= 100 && config.lighting.effect.kind.has_speed(),
+            Self::Reverse(_) => config.lighting.effect.kind.has_direction(),
+            Self::LcdRotation(degrees) => matches!(degrees, 0 | 90 | 180 | 270),
+            Self::LcdFace(face) => {
+                use crate::config::ScreenFace;
+                matches!(face, ScreenFace::Clock | ScreenFace::Dual | ScreenFace::Gauge)
+            }
+            Self::ZoneEffect { zone, effect } => {
+                let overrides = &config.lighting.zone_overrides;
+                // Never let normalisation evict a different override at the 500-zone limit.
+                zone.len() <= 256
+                    && zone.split_once('/').is_some_and(|(d, z)| !d.is_empty() && !z.is_empty())
+                    && (effect.is_none() || overrides.contains_key(zone) || overrides.len() < 500)
+            }
             _ => true,
         }
     }
@@ -72,6 +100,27 @@ impl Adjustment {
                 config.lighting.effect = crate::config::EffectSettings::usual(*kind)
             }
             Self::Effect(_) => (),
+            Self::Speed(value) => config.lighting.effect.speed = *value,
+            Self::Reverse(on) => config.lighting.effect.reverse = *on,
+            Self::Color(rgb) => {
+                config.lighting.effect = crate::config::EffectSettings { colors: vec![*rgb], ..Default::default() };
+            }
+            Self::Fahrenheit(on) => config.general.fahrenheit = *on,
+            Self::Lcd(on) => config.screen.enabled = *on,
+            Self::LcdBrightness(value) => config.screen.brightness = *value,
+            Self::LcdRotation(value) => config.screen.rotation = *value,
+            Self::LcdFace(face) => config.screen.face = *face,
+            Self::LcdClock24(on) => config.screen.clock_24_hour = *on,
+            Self::ZoneEffect { zone, effect } => {
+                let overrides = &mut config.lighting.zone_overrides;
+                if let Some(kind) = effect {
+                    if overrides.get(zone).is_none_or(|old| old.kind != *kind) {
+                        overrides.insert(zone.clone(), crate::config::EffectSettings::usual(*kind));
+                    }
+                } else {
+                    overrides.remove(zone);
+                }
+            }
         }
     }
 }
@@ -129,6 +178,10 @@ pub enum Request {
     /// Flashes one zone white for a few seconds so the user can see which it is. "deviceId/zoneId".
     Identify {
         zone: String,
+    },
+    /// Temporarily measure a single fan above its normal curve. None cancels the current sweep.
+    CalibrateFan {
+        fan: Option<String>,
     },
     /// Temporary colours for one connected lighting zone. Expire if the client goes away.
     StreamZone {

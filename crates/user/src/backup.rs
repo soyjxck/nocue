@@ -57,6 +57,8 @@ struct Head {
     made: String,
     #[serde(default)]
     program: String,
+    #[serde(default, rename = "matchedCooling", skip_serializing_if = "Vec::is_empty")]
+    matched_cooling: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +102,8 @@ pub struct Contents {
 pub struct Backup {
     file: File,
     settings: NoCueConfig,
+    /// Scenes whose fan and pump rules the converter compared with iCUE.
+    matched_cooling: Vec<String>,
     /// `None` if nobody could read them when it was made.
     keys: Option<Bindings>,
     pictures: Vec<Picture>,
@@ -178,10 +182,24 @@ fn not_saved(error: &io::Error) -> String {
     .into()
 }
 
+// A fan action is a single decision tied to live PSU readings. A restore can
+// happen in the very same session, before a pending action has been consumed.
+fn without_fan_actions(mut config: NoCueConfig) -> NoCueConfig {
+    for device in config.devices.values_mut() {
+        device.options.remove("psu.fanAction");
+    }
+    for scene in &mut config.scenes {
+        for options in scene.options.values_mut() {
+            options.remove("psu.fanAction");
+        }
+    }
+    config
+}
+
 pub(crate) fn save(shared: &Shared, path: &Path, stop: &Stop, progress: &mut dyn FnMut(usize, usize)) -> Result<Saved, String> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
     let client = &*shared.client;
-    let (config, pictures) = (settings(client)?, library(client)?);
+    let (config, pictures) = (without_fan_actions(settings(client)?), library(client)?);
     let mut name = path.file_name().ok_or("Choose a name for the backup.")?.to_owned();
     name.push(format!(".{}-{}.tmp", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
     let new = path.with_file_name(name);
@@ -211,7 +229,7 @@ fn write(
 
     let WallClock { year, month, day, hour, minute, .. } = shared.desktop.clock();
     let made = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}");
-    let head = Head { version: VERSION, made, program: env!("CARGO_PKG_VERSION").into() };
+    let head = Head { version: VERSION, made, program: env!("CARGO_PKG_VERSION").into(), matched_cooling: Vec::new() };
     put(Kind::Head, &[&json(serde_json::to_vec(&head))?])?;
     put(Kind::Settings, &[Rules.to_json(config).as_bytes()])?;
     match &shared.keys {
@@ -303,17 +321,17 @@ impl Backup {
             let content = section.read(&mut from, keep, &is_stopped)?;
             match kind {
                 Kind::Head => {
-                    let Head { version, made, program } = serde_json::from_slice(&content).map_err(|_| Fault::Damaged)?;
+                    let Head { version, made, program, matched_cooling } = serde_json::from_slice(&content).map_err(|_| Fault::Damaged)?;
                     if version > VERSION {
                         return Err(NEWER.to_owned().into());
                     }
                     contents.made = line(&made, 40);
                     contents.program = line(&program, 40);
-                    head = Some(());
+                    head = Some(matched_cooling);
                 }
                 Kind::Settings => {
                     let json = std::str::from_utf8(&content).map_err(|_| Fault::Damaged)?;
-                    settings = Some(Rules.parse(json)?);
+                    settings = Some(without_fan_actions(Rules.parse(json)?));
                 }
                 Kind::Keys => {
                     let read = Bindings::from_json(&content);
@@ -351,7 +369,8 @@ impl Backup {
         contents.devices = settings.devices.len();
         contents.pictures = pictures.len();
         drop(from);
-        Ok(Self { file, settings, keys, pictures, contents })
+        let matched_cooling = head.ok_or(Fault::Damaged)?;
+        Ok(Self { file, settings, keys, pictures, contents, matched_cooling })
     }
 
     /// Reads one picture, once more with its checksum: somebody may have written to the file in the meantime.

@@ -15,7 +15,7 @@ use nocue_core::{
 use crate::protocol::{Packet, Turn};
 
 pub(super) const POINTS: usize = 7;
-const CRITICAL: u8 = 60;
+pub(super) const CRITICAL: u8 = 60;
 
 pub(super) fn status(turn: &Turn<'_>, limit: &Limit) -> DeviceResult<Packet> {
     let mut request = [0; 64];
@@ -79,7 +79,7 @@ fn invalid() -> DeviceError {
     DeviceError::not_allowed("Set every channel from 0 to 100%, pumps from 50%. Use up to seven rising points reaching 100% by 60 °C.")
 }
 
-fn validate(points: &[CurvePoint], minimum: u8) -> DeviceResult<()> {
+pub(super) fn validate(points: &[CurvePoint], minimum: u8) -> DeviceResult<()> {
     if points.is_empty() || points.len() > POINTS {
         return Err(invalid());
     }

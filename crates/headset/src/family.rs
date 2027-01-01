@@ -2,7 +2,9 @@
 // OpenLinkHub src/devices/virtuosorgbXTWU/virtuosorgbXTWU.go transfer, headsetdongle/headsetdongle.go
 // transferToDevice (GPL-3.0-or-later). Wired SE target verified in HeadsetControl USB test data.
 use crate::{
-    Handle, Headset, Role, Transport, events, gone, lock,
+    Handle, Headset, Role, Transport, events,
+    events::Button,
+    gone, lock,
     model::{MODELS, Model, Series},
 };
 use nocue_bragi::{SharedDevice, SoftwareMode, Wire, Wrapping};
@@ -66,10 +68,10 @@ impl HeadsetFamily {
     fn scan(&self, role: Role) -> DeviceResult<Vec<Seen>> {
         let mut entries = BTreeMap::new();
         for info in self.hid.enumerate(CORSAIR)? {
-            let Some(&model) = MODELS.iter().find(|m| m.usb == info.product_id) else { continue };
-            if info.vendor_id != CORSAIR || info.usage_page != model.page() || info.usage != 1 || info.interface != Some(model.interface) {
+            if info.vendor_id != CORSAIR {
                 continue;
             }
+            let Some(&model) = MODELS.iter().find(|m| m.matches(&info)) else { continue };
             entries.insert(info.path.clone(), (info, model));
         }
         let mut found = vec![];
@@ -107,7 +109,9 @@ impl HeadsetFamily {
         if model.wireless() && role != Role::Receiver {
             return Err(gone());
         }
-        let valid = if model.bragi() {
+        let valid = if model.series == Series::Consumer {
+            model.matches(info)
+        } else if model.bragi() {
             info.input_len == 64 && info.output_len == 64
         } else {
             (5..=64).contains(&info.input_len) && (if model.lights() { 20 } else { 2 }..=64).contains(&info.output_len)
@@ -122,7 +126,10 @@ impl HeadsetFamily {
             return Err(gone());
         }
         limit.check()?;
-        let transport = if model.bragi() {
+        let transport = if model.series == Series::Consumer {
+            hid.discard_input()?;
+            Transport::Consumer(hid)
+        } else if model.bragi() {
             // Cable on SE 0A3D answers on 09. The other USB drivers address themselves.
             let target = u8::from(model.wireless() || model.usb == 0x0a3d);
             let wire = Wire::new(hid, Wrapping::ReportId(target), self.mutex.clone())?;
@@ -168,8 +175,10 @@ impl HeadsetFamily {
             generation,
             zones: if role == Role::Lights { dev.model.zones() } else { vec![] },
             options: Mutex::default(),
-            events: if role == Role::Meter && matches!(dev.model.series, Series::Virtuoso | Series::Se) {
-                self.listener(&seen.info, limit).ok().flatten()
+            events: if role == Role::Meter
+                && (matches!(dev.model.series, Series::Virtuoso | Series::Se | Series::Max | Series::Xt) || dev.model.usb == 0x0a55)
+            {
+                self.listener(&seen.info, None, limit).ok().flatten()
             } else {
                 None
             },
@@ -182,10 +191,15 @@ impl HeadsetFamily {
         Ok(self.scan(role)?.into_iter().map(|s| s.found).collect())
     }
 
-    fn listener(&self, main: &HidInfo, limit: &Limit) -> DeviceResult<Option<Box<dyn HidConnection>>> {
+    fn listener(&self, main: &HidInfo, button: Option<Button>, limit: &Limit) -> DeviceResult<Option<Box<dyn HidConnection>>> {
         limit.check()?;
         let list = self.hid.enumerate(CORSAIR)?;
-        let Some(info) = events::matching(main, &list) else { return Ok(None) };
+        let info = match button {
+            Some(button) => button.collection(main, &list),
+            None if main.product_id == 0x0a55 => list.iter().find(|info| *info == main),
+            None => events::matching(main, &list),
+        };
+        let Some(info) = info else { return Ok(None) };
         limit.check()?;
         let hid = self.hid.open(info)?;
         if hid.info() != info {
@@ -202,39 +216,39 @@ impl HeadsetFamily {
 
 impl Family<dyn KeyDevice> for HeadsetFamily {
     fn name(&self) -> &str {
-        "Headset wheel"
+        "Headset buttons"
     }
     fn products(&self) -> Vec<u16> {
-        MODELS.iter().filter(|m| events::mask(**m).is_some()).map(|m| m.usb).collect()
+        MODELS.iter().filter(|m| Button::for_model(**m).is_some()).map(|m| m.usb).collect()
     }
     fn find(&self) -> DeviceResult<Vec<Found>> {
         let children = self.scan(Role::Meter)?;
-        if !children.iter().any(|s| events::mask(s.model).is_some()) {
+        if !children.iter().any(|s| Button::for_model(s.model).is_some()) {
             return Ok(vec![]);
         }
         let list = self.hid.enumerate(CORSAIR)?;
         Ok(children
             .into_iter()
-            .filter(|s| events::mask(s.model).is_some() && events::matching(&s.info, &list).is_some())
+            .filter(|s| Button::for_model(s.model).and_then(|b| b.collection(&s.info, &list)).is_some())
             .map(|s| s.found)
             .collect())
     }
     fn open(&self, id: &str, _: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn KeyDevice>>> {
         limit.check()?;
         let Some(seen) = self.scan(Role::Meter)?.into_iter().find(|s| s.found.id == id) else { return Ok(None) };
-        let Some(mask) = events::mask(seen.model) else { return Ok(None) };
+        let Some(button) = Button::for_model(seen.model) else { return Ok(None) };
         let Some(dev) = self.existing(&seen.info.path) else { return Ok(None) };
         let generation = dev.generation.load(Ordering::Acquire);
         if generation % 2 == 0 {
             return Ok(None);
         }
-        let Some(hid) = self.listener(&seen.info, limit)? else { return Ok(None) };
+        let Some(hid) = self.listener(&seen.info, Some(button), limit)? else { return Ok(None) };
         if dev.keys_open.swap(true, Ordering::AcqRel) {
             hid.close();
-            return Err(DeviceError::not_allowed("The headset wheel is already in use."));
+            return Err(DeviceError::not_allowed("The headset button is already in use."));
         }
         let identity = DeviceIdentity { id: seen.found.id, name: seen.found.name, firmware: None, is_tested: false };
-        Ok(Some(Arc::new(events::Scroll::new(identity, dev, generation, mask, hid))))
+        Ok(Some(Arc::new(events::ButtonListener::new(identity, dev, generation, button, hid))))
     }
 }
 impl Family<dyn LightingDevice> for HeadsetFamily {

@@ -2,5 +2,6 @@
 mod fake;
 mod input;
 mod macros;
+mod remap;
 mod scenes;
 mod service;

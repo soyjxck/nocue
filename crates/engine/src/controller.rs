@@ -107,9 +107,15 @@ impl Controller {
         let mut lost = Lost::default();
         let duties = whole(channels.iter().map(|channel| {
             let rule = profile.rule(device_id, channel);
-            (channel, self.channels.entry(channel.index).or_default().follow(rule, channel.kind, &now, &mut lost))
+            let state = self.channels.entry(channel.index).or_default();
+            let duty = if rule.kind == RuleKind::Rpm {
+                state.regulate(rule, channel, &now, &mut lost)
+            } else {
+                state.follow(rule, channel.kind, &now, &mut lost)
+            };
+            (channel, duty)
         }));
-        let full = lost.0.contains_key(&Instead::FullSpeed) && duties.values().all(|&duty| duty == 100);
+        let full = (lost.sensors.contains_key(&Instead::FullSpeed) || lost.speed) && duties.values().all(|&duty| duty == 100);
         let status = if full { CoolingStatus::Failsafe } else { CoolingStatus::Normal };
         let sensors = self.channels.iter().filter(|_| !full).filter_map(|(index, channel)| Some((*index, channel.follows.clone()?)));
         let follows = sensors.collect();
@@ -332,10 +338,64 @@ struct Channel {
     follows: Option<String>,
     /// Passes in a row without a reading.
     misses: u8,
+    adjusted_at: Option<Duration>,
+    rpm_key: Option<String>,
+    rpm_floor: u8,
     steady: Steady,
 }
 
 impl Channel {
+    /// Use each fan's own tachometer, including when several fans share a target. Start at full power and
+    /// wait for the fan to settle between corrections. Never reduce power on missing or invalid feedback.
+    fn regulate(&mut self, rule: &ChannelRule, channel: &CoolingChannel, now: &Now<'_>, lost: &mut Lost) -> f64 {
+        if self.rule.as_ref().is_none_or(|last| last.kind != RuleKind::Rpm) || self.rpm_key.as_ref() != Some(&channel.key) {
+            *self = Self {
+                duty: Some(100.0),
+                rule: Some(rule.clone()),
+                adjusted_at: Some(now.sensors.at),
+                rpm_key: Some(channel.key.clone()),
+                rpm_floor: 20,
+                ..Self::default()
+            };
+        }
+        let tach = now.sensors.get(&ids::fan_rpm(channel.index));
+        let measured = tach.filter(|v| (1.0..=20_000.0).contains(v));
+        let target = rule.target_rpm.filter(|_| channel.kind == ChannelKind::Fan);
+        let Some((rpm, target)) = measured.zip(target) else {
+            // Don't hunt around a stall point on the next descent. A missing sample isn't proof of a stall.
+            if tach == Some(0.0)
+                && let Some(duty) = self.duty.filter(|d| *d < 100.0)
+            {
+                self.rpm_floor = self.rpm_floor.max((duty as u8).saturating_add(10).min(100));
+            }
+            self.duty = Some(100.0);
+            self.adjusted_at = Some(now.sensors.at);
+            lost.speed = true;
+            return 100.0;
+        };
+        if now.late || self.misses > 0 {
+            self.duty = Some(100.0);
+            self.adjusted_at = Some(now.sensors.at);
+            self.misses = 0;
+        }
+        let duty = self.duty.unwrap_or(100.0);
+        if self.adjusted_at.is_some_and(|at| now.sensors.at.saturating_sub(at) < Duration::from_secs(1)) {
+            return duty;
+        }
+        let target = f64::from(target);
+        let error = target - rpm;
+        let correction = if error.abs() <= (target * 0.02).max(20.0) {
+            0.0
+        } else {
+            // Half of the proportional correction, rounded so small persistent errors still move a PWM step.
+            error.signum() * (0.5 * duty * error.abs() / rpm).round().max(1.0)
+        };
+        let duty = (duty + correction.clamp(-FALL, RISE)).clamp(f64::from(self.rpm_floor), 100.0);
+        self.duty = Some(duty);
+        self.adjusted_at = Some(now.sensors.at);
+        duty
+    }
+
     fn follow(&mut self, rule: &ChannelRule, kind: ChannelKind, now: &Now<'_>, lost: &mut Lost) -> f64 {
         let changed = self.rule.as_ref().is_some_and(|known| known != rule);
         if changed || now.late {
@@ -457,7 +517,10 @@ impl Steady {
 
 /// The sensors that rules asked for and that were not there, by what is used instead.
 #[derive(Debug, Default)]
-struct Lost(BTreeMap<Instead, Missing>);
+struct Lost {
+    sensors: BTreeMap<Instead, Missing>,
+    speed: bool,
+}
 
 #[derive(Debug, Default)]
 struct Missing {
@@ -468,7 +531,7 @@ struct Missing {
 
 impl Lost {
     fn note(&mut self, sensor: &str, instead: Instead) {
-        let missing = self.0.entry(instead).or_default();
+        let missing = self.sensors.entry(instead).or_default();
         if part(sensor) == Part::Coolant {
             missing.coolant = true;
         } else {
@@ -481,7 +544,10 @@ impl Lost {
     /// The same text from pass to pass, so the log gets one line per event. Empty when nothing is missing.
     fn explain(&self) -> String {
         let mut sentences = Vec::new();
-        for (instead, missing) in &self.0 {
+        if self.speed {
+            sentences.push("An RPM target needs a fan with a valid speed reading. Affected channels run at full speed.".into());
+        }
+        for (instead, missing) in &self.sensors {
             let so = match instead {
                 Instead::Coolant => "so the coolant is used instead, with the Balanced curve.",
                 Instead::Chips => "so the hotter of CPU and GPU is used instead, with a curve for air.",
@@ -537,6 +603,7 @@ fn part(sensor: &str) -> Part {
 pub(crate) fn name(sensor: &str) -> Option<&'static str> {
     Some(match sensor {
         ids::CPU_TEMPERATURE => CPU,
+        ids::CPU_GPU_TEMPERATURE => "the combined CPU and GPU temperature",
         ids::CPU_LOAD => "the CPU load",
         ids::CPU_POWER => "the CPU power",
         ids::GPU_TEMPERATURE => "the GPU temperature",

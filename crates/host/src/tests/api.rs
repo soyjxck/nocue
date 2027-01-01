@@ -81,6 +81,7 @@ fn api(r: &Rig, s: &Arc<Store>) -> Api {
     Api { host: r.host.clone(), settings: s.clone(), media: s.clone(), memory: || true, firmware: None }
 }
 
+mod calibration;
 mod firmware;
 
 #[test]

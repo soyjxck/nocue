@@ -21,12 +21,14 @@ const NOT_SAVED: &str = "noCUE could not save the firmware pause. Check free spa
 
 pub struct FileFirmware {
     folder: Option<Arc<DataFolder>>,
-    writer: Mutex<()>,
 }
+
+// The service owns the data directory. Serialize even separate handles opened in the same process.
+static WRITER: Mutex<()> = Mutex::new(());
 
 impl FileFirmware {
     pub fn open(folder: Option<Arc<DataFolder>>) -> Self {
-        Self { folder, writer: Mutex::new(()) }
+        Self { folder }
     }
 }
 
@@ -37,13 +39,26 @@ impl FirmwareStore for FileFirmware {
         files::in_time(Duration::from_secs(2), move || read(&folder)).ok_or(UNAVAILABLE)?
     }
 
-    fn save(&self, paused: Option<&FirmwareTarget>) -> Result<(), String> {
+    fn save(&self, paused: &FirmwareTarget) -> Result<(), String> {
+        self.change(paused, Some(paused))
+    }
+
+    fn clear_if(&self, expected: &FirmwareTarget) -> Result<(), String> {
+        self.change(expected, None)
+    }
+}
+
+impl FileFirmware {
+    fn change(&self, target: &FirmwareTarget, paused: Option<&FirmwareTarget>) -> Result<(), String> {
         let folder = self.folder.as_ref().ok_or(UNAVAILABLE)?;
-        if paused.is_some_and(|target| !target.valid()) {
+        if !target.valid() {
             return Err("Choose a supported wired device first.".into());
         }
-        let _turn = lock(&self.writer);
+        let _turn = lock(&WRITER);
         let current = read(folder)?;
+        if paused.is_none() && current.as_ref() != Some(target) {
+            return Err("The saved firmware pause changed. Check the device before resuming.".into());
+        }
         if paused.is_some() && current.is_some() && current.as_ref() != paused {
             return Err("Another device is already paused for a firmware update.".into());
         }

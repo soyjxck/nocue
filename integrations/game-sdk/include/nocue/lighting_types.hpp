@@ -51,7 +51,35 @@ enum CorsairDeviceType : unsigned {
     CDT_GameController = 4096,
     CDT_All = 0xffffffffu
 };
-enum CorsairLedGroup { CLG_DIY_Channel1 = 11 };
+enum CorsairLedGroup {
+    CLG_Keyboard = 0,
+    CLG_Mouse = 4,
+    CLG_Mousemat = 5,
+    CLG_Headset = 6,
+    CLG_HeadsetStand = 7,
+    CLG_MemoryModule = 8,
+    CLG_Motherboard = 9,
+    CLG_GraphicsCard = 10,
+    CLG_DIY_Channel1 = 11,
+    CLG_Touchbar = 14,
+    CLG_GameController = 15
+};
+// Common physical key identifiers from the public SDK. Games with the full
+// header can also provide other keyboard IDs in a ZoneLayout.
+enum CorsairLedId_Keyboard {
+    CLK_Invalid = 0, CLK_Escape = 1,
+    CLK_F1 = 2, CLK_F2, CLK_F3, CLK_F4, CLK_F5, CLK_F6, CLK_F7, CLK_F8, CLK_F9, CLK_F10, CLK_F11, CLK_F12,
+    CLK_1 = 15, CLK_2, CLK_3, CLK_4, CLK_5, CLK_6, CLK_7, CLK_8, CLK_9, CLK_0,
+    CLK_Backspace = 27, CLK_Tab,
+    CLK_Q = 29, CLK_W, CLK_E, CLK_R, CLK_T, CLK_Y, CLK_U, CLK_I, CLK_O, CLK_P,
+    CLK_CapsLock = 41, CLK_A, CLK_S, CLK_D, CLK_F, CLK_G, CLK_H, CLK_J, CLK_K, CLK_L,
+    CLK_Enter = 54, CLK_LeftShift,
+    CLK_Z = 57, CLK_X, CLK_C, CLK_V, CLK_B, CLK_N, CLK_M,
+    CLK_RightShift = 67, CLK_LeftCtrl, CLK_LeftGui, CLK_LeftAlt, CLK_Space, CLK_RightAlt,
+    CLK_RightGui, CLK_Application, CLK_RightCtrl,
+    CLK_UpArrow = 93, CLK_LeftArrow, CLK_DownArrow, CLK_RightArrow,
+    CLK_Fn = 129
+};
 enum CorsairAccessLevel {
     CAL_Shared = 0,
     CAL_ExclusiveLightingControl = 1,

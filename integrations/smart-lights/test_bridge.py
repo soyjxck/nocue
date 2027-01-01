@@ -8,14 +8,18 @@ import io
 import json
 from pathlib import Path
 import socket
+from struct import pack, unpack
 import unittest
 from unittest.mock import Mock, mock_open, patch
 
 import bridge
 import lan
+import pc_rgb
 import settings as s
 
 EXAMPLE = Path(__file__).with_name("example.json")
+PC_EXAMPLE = EXAMPLE.with_name("pc-example.json")
+ASUS, MSI, GIGABYTE = s.devices(s.read_file(PC_EXAMPLE, 65536))
 HUE, NANO, GOVEE = s.devices(s.read_file(EXAMPLE, 65536))
 ROOM = "33333333-3333-4333-8333-333333333333"
 SCENE = HUE.scenes["night"].scene
@@ -285,7 +289,7 @@ class Network(unittest.TestCase):
         mirror = bridge.Mirror(NANO, NANO_KEY)
         with patch("lan.apply", side_effect=[None, TimeoutError(), None]) as send:
             for ids in ([], ["gaming"], []):
-                mirror.update(s.snapshot(state(*ids)), {})
+                mirror.update(s.snapshot(state(*ids)), {}, None)
         self.assertEqual(send.call_count, 3)
 
     def test_once_across_all_three_devices(self):
@@ -316,6 +320,188 @@ class Network(unittest.TestCase):
         with patch("lan.apply", side_effect=TimeoutError()) as send:
             self.assertEqual(bridge.run([GOVEE], True), 1)
             send.assert_called_once()
+
+
+def sdk_string(value):
+    raw = value.encode() + b"\0"
+    return pack("<H", len(raw)) + raw
+
+
+def sdk_device(controller, *, active=1, flags=32, mode="Direct", colour_mode=1, location="USB", colours=None):
+    """Independent v4 fixture with a second mode, palette, matrix and segment."""
+    n = controller.leds
+    colours = n if colours is None else colours
+    fields = (controller.name, controller.vendor, "controller", "v1", "private serial", location)
+    data = pack("<I", 0) + b"".join(map(sdk_string, fields)) + pack("<HI", 2, active)
+    data += sdk_string("Breathing") + pack("<12IHI", 9, 64, *([0] * 9), 2, 1, 0xff0022)
+    data += sdk_string(mode) + pack("<12IH", 13, flags, *([0] * 9), colour_mode, 0)
+    matrix = pack("<II", 1, n) + b"".join(pack("<I", i) for i in range(n))
+    data += pack("<H", 1) + sdk_string("Panel") + pack("<IIIIH", 2, n, n, n, len(matrix)) + matrix
+    data += pack("<H", 1) + sdk_string("Top") + pack("<III", 1, 0, n)
+    data += pack("<H", n) + b"".join(sdk_string("LED") + pack("<I", i) for i in range(n))
+    data += pack("<H", colours) + bytes(colours * 4)
+    return pack("<I", len(data) + 4) + data
+
+
+def sdk_reply(index, command, data):
+    return pack("<4sIII", b"ORGB", index, command, len(data)) + data
+
+
+class SdkSocket:
+    def __init__(self, *controllers):
+        self.address = None
+        self.closed = False
+        self.sent = []
+        self.reply = sdk_reply(0, 40, pack("<I", 5)) + sdk_reply(0, 0, pack("<I", len(controllers)))
+        self.reply += b"".join(sdk_reply(i, 1, data) for i, data in enumerate(controllers))
+
+    def settimeout(self, timeout):
+        assert 0 < timeout <= 3
+
+    def connect(self, address):
+        self.address = address
+
+    def sendall(self, raw):
+        magic, index, command, size = unpack("<4sIII", raw[:16])
+        assert magic == b"ORGB" and size == len(raw) - 16
+        self.sent.append((index, command, raw[16:]))
+
+    def recv(self, size):
+        size = min(size, 7)
+        data, self.reply = self.reply[:size], self.reply[size:]
+        return data
+
+    def close(self):
+        self.closed = True
+
+    @property
+    def frames(self):
+        return [(i, body) for i, command, body in self.sent if command == 1050]
+
+
+class PcLighting(unittest.TestCase):
+    def setUp(self):
+        self.out = self.enterContext(redirect_stdout(io.StringIO()))
+        self.err = self.enterContext(redirect_stderr(io.StringIO()))
+        self.enterContext(patch.object(socket, "getaddrinfo", side_effect=AssertionError))
+        self.open = self.enterContext(patch.object(socket, "socket"))
+        self.state = self.enterContext(patch("lan.read_nocue", return_value=s.snapshot(state("gaming", level=50))))
+
+    def test_pc_config_rejects_remote_servers_scene_commands_and_duplicate_targets(self):
+        item = s.read_file(PC_EXAMPLE, 65536)["devices"][0]
+        for change in ({"ip": "10.1.2.3"}, {"port": 6743}, {"vendor": []}, {"name": "bad\ntext"},
+                       {"name": " "}, {"leds": True}, {"leds": 0}, {"leds": 4097},
+                       {"default": {"scene": "red"}}, {"scenes": {"game": {"scene": "Direct"}}}):
+            with self.subTest(change=change), self.assertRaises(s.Error):
+                s.devices({"devices": [dict(item, **change)]})
+        with self.assertRaises(s.Error):
+            s.devices({"devices": [item, dict(item, leds=14)]})
+        self.assertEqual(bridge.main(["list", "openrgb", "192.168.1.100"]), 1)
+        self.assertEqual(bridge.main(["check", str(PC_EXAMPLE)]), 0)
+        self.state.assert_not_called()
+        self.open.assert_not_called()
+
+    def test_preview_local_only_and_off(self):
+        self.assertEqual(bridge.main(["preview", str(PC_EXAMPLE)]), 0)
+        preview = json.loads(self.out.getvalue())["targets"][0]
+        self.assertEqual(preview["colour"], "#2277FF")
+        self.assertEqual(preview["output"], "#113C80")
+        self.assertNotIn("ip", preview)
+        self.assertEqual(bridge.preview(ASUS, s.snapshot(state(on=False)))["output"], "#000000")
+        self.open.assert_not_called()
+
+    def test_list_has_no_writes_or_serial_and_reports_ineligible_controllers(self):
+        pc = SdkSocket(sdk_device(ASUS.controller), sdk_device(MSI.controller, active=0),
+                       sdk_device(GIGABYTE.controller), sdk_device(GIGABYTE.controller))
+        self.open.return_value = pc
+        self.assertEqual(bridge.main(["list", "openrgb"]), 0)
+        self.assertEqual(pc.address, ("127.0.0.1", 6742))
+        self.assertTrue(pc.closed)
+        self.assertEqual(pc.sent[:3], [(0, 40, pack("<I", 4)), (0, 50, b"noCUE smart lights\0"), (0, 0, b"")])
+        self.assertEqual(pc.sent[3:], [(i, 1, pack("<I", 4)) for i in range(4)])
+        self.assertEqual([item["ready"] for item in json.loads(self.out.getvalue())], [True, False, False, False])
+        self.assertNotIn("private serial", self.out.getvalue())
+        self.state.assert_not_called()
+
+    def test_run_resolves_by_name_in_current_order_and_sends_only_selected_controllers(self):
+        a, m, g = (sdk_device(d.controller) for d in (ASUS, MSI, GIGABYTE))
+        pc = SdkSocket(g, sdk_device(s.Controller("Other", "Do not touch", 4)), m, a)
+        pc.reply += sdk_reply(3, 1, a) + sdk_reply(2, 1, m) + sdk_reply(0, 1, g)
+        self.open.return_value = pc
+        with patch("settings.key_path", side_effect=AssertionError):
+            self.assertEqual(bridge.main(["run", str(PC_EXAMPLE), "--once"]), 0)
+        self.open.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
+        self.assertEqual(pc.frames, [(3, pack("<IH", 54, 12) + bytes([17, 60, 128, 0]) * 12),
+                                     (2, pack("<IH", 14, 2) + bytes([119, 43, 34, 0]) * 2),
+                                     (0, pack("<IH", 38, 8) + bytes([111, 60, 128, 0]) * 8)])
+        self.assertTrue(pc.closed)
+        self.assertFalse(pc.reply)
+
+    def test_bad_target_isolated_and_unchanged_target_not_resent(self):
+        data = sdk_device(MSI.controller)
+        pc = SdkSocket(data)
+        pc.reply += sdk_reply(0, 1, data)
+        self.open.return_value = pc
+        self.state.return_value = s.snapshot(state(on=False))
+        with patch("lan.apply") as send:
+            self.assertEqual(bridge.run([ASUS, MSI, GOVEE], True), 1)
+            send.assert_called_once_with(GOVEE, None, OFF)
+        self.assertEqual(pc.frames, [(0, pack("<IH", 14, 2) + bytes(8))])
+        self.open.reset_mock()
+        pc = SdkSocket(data)
+        pc.reply += sdk_reply(0, 1, data)
+        self.open.return_value = pc
+        self.state.side_effect = [self.state.return_value] * 3 + [TimeoutError()] * 3
+        with patch("bridge.time.sleep"):
+            self.assertEqual(bridge.run([MSI], False), 1)
+        self.open.assert_called_once()
+        self.assertEqual(len(pc.frames), 1)
+
+    def test_refuses_ambiguous_changed_or_unsupported_target(self):
+        target = MSI.controller
+        data = sdk_device(target)
+        cases = [SdkSocket(), SdkSocket(data, data), SdkSocket(sdk_device(s.Controller(target.vendor, target.name, 3)))]
+        for change in ({"active": 0}, {"mode": "Static"}, {"flags": 0}, {"flags": 32 | 512},
+                       {"colour_mode": 2}, {"location": "noCUE"}, {"colours": 1}):
+            cases.append(SdkSocket(sdk_device(target, **change)))
+        for reply in (sdk_reply(0, 1, sdk_device(ASUS.controller)), sdk_reply(0, 100, b""),
+                      sdk_reply(0, 1, sdk_device(target, location="USB 2")),
+                      sdk_reply(0, 1, sdk_device(target, active=0))):
+            pc = SdkSocket(data)
+            pc.reply += reply
+            cases.append(pc)
+        for pc in cases:
+            with self.subTest(reply=pc.reply[:30]):
+                self.open.return_value = pc
+                self.assertEqual(bridge.run([MSI], True), 1)
+                self.assertFalse(pc.frames)
+                self.assertTrue(pc.closed)
+        self.assertFalse(pc_rgb.describe(sdk_device(s.Controller("CORSAIR", "RAM", 2))).ready)
+
+    def test_malformed_peer_or_controller_cannot_trigger_frames(self):
+        version = sdk_reply(0, 40, pack("<I", 4))
+        for raw in (b"ORGB", b"XXXX" + version[4:], sdk_reply(1, 40, bytes(4)), sdk_reply(0, 40, bytes(4)),
+                    sdk_reply(0, 40, bytes(5)), version + sdk_reply(0, 0, pack("<I", 129)),
+                    version + sdk_reply(0, 0, pack("<I", 1)) + pack("<4sIII", b"ORGB", 0, 1, 524289)):
+            pc = SdkSocket()
+            pc.reply = raw
+            self.open.return_value = pc
+            self.assertEqual(bridge.run([MSI], True), 1)
+            self.assertFalse(pc.frames)
+            self.assertTrue(pc.closed)
+        data = sdk_device(MSI.controller)
+        for length in range(4, len(data)):
+            with self.subTest(length=length), self.assertRaises(s.Error):
+                pc_rgb.describe(pack("<I", length) + data[4:length])
+        with self.assertRaises(s.Error):
+            pc_rgb.describe(data[:8] + b"\xff\xff" + data[10:])
+
+    def test_timeout_skips_rest_of_failed_sdk_poll_and_does_not_call_lan_for_pc(self):
+        with (patch("pc_rgb.time.monotonic", side_effect=[0, 4]), patch("lan.apply") as send):
+            self.assertEqual(bridge.run([MSI, ASUS, GOVEE], True), 1)
+            send.assert_called_once_with(GOVEE, None, s.target(GOVEE, self.state.return_value))
+            self.open.assert_called_once()
+            self.open.return_value.sendall.assert_not_called()
 
 
 if __name__ == "__main__":

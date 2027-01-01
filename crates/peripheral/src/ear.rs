@@ -2,6 +2,8 @@
 // Ported from OpenLinkHub, src/devices/{m75WU,k70core,vanguard96}/*.go (backendListener, getListenerData) and
 // src/devices/{slipstream/slipstream,slipstreamV2/slipstreamV2}.go (backendListener), by Nikola Jurkovic, GPL-3.0-or-later:
 // https://github.com/jurkovic-nikola/OpenLinkHub
+// Tilt codes from the same project's src/devices/{m65rgbultra,m65rgbultraWU,darkstarWU,slipstream}/*.go,
+// backendListener, TriggerMousedKeyAssignment and the tilt entries in the default key assignments.
 //! What a device says without being asked. That comes on a collection of its own, so nobody has to open the keyboard or the mouse itself, and
 //! listening does not get in the way of a question.
 //!
@@ -21,7 +23,7 @@ use nocue_core::{
     limit::Limit,
 };
 
-use crate::model::Speech;
+use crate::model::{Speech, Tilt};
 
 /// One bit for each key or button, by its number. Set as long as it is down.
 pub(crate) type Pressed = [u8; 20];
@@ -31,6 +33,7 @@ pub(crate) enum Heard {
     Keys(Pressed),
     /// Steps of the dial, to the right if positive.
     Turned(i8),
+    Tilted(Tilt),
     /// A property has changed by itself, such as the battery.
     Changed {
         property: u16,
@@ -40,7 +43,7 @@ pub(crate) enum Heard {
 
 /// Who says what: 0 for the device itself, otherwise its number behind the receiver.
 pub(crate) fn understand(report: &[u8], speech: Speech) -> Option<(u8, Heard)> {
-    let (_id, report) = report.split_first()?;
+    let (id, report) = report.split_first()?;
     let device = *report.first()?;
     let start = match speech {
         Speech::First => 1,
@@ -51,6 +54,17 @@ pub(crate) fn understand(report: &[u8], speech: Speech) -> Option<(u8, Heard)> {
         1 => Heard::Changed { property: u16::from_le_bytes(*rest.first_chunk()?), value: *rest.get(2..)?.first_chunk()? },
         2 => Heard::Keys(*rest.first_chunk()?),
         5 => Heard::Turned(rest.get(2)?.cast_signed()),
+        // Only these V1 mice, on the cable or behind SLIPSTREAM, use the four discrete codes.
+        9 if speech == Speech::First && *id == 0 && report.len() == 64 => {
+            let code = u32::from_le_bytes(*rest.get(1..)?.first_chunk()?);
+            Heard::Tilted(match code {
+                1 => Tilt::Forward,
+                257 => Tilt::Back,
+                513 => Tilt::Left,
+                769 => Tilt::Right,
+                _ => return None,
+            })
+        }
         _ => return None,
     };
     Some((device, heard))
@@ -74,6 +88,11 @@ pub(crate) struct Ear {
 const TURN: Duration = Duration::from_millis(100);
 
 impl Ear {
+    pub fn button_reports(&self) -> bool {
+        let info = self.hid.info();
+        (info.usage_page, info.usage, info.input_len) == (0xff42, 2, 65) && !self.is_done.load(SeqCst)
+    }
+
     pub fn start(hid: Box<dyn HidConnection>, listener: Weak<dyn Listener>) -> DeviceResult<Self> {
         let hid: Arc<dyn HidConnection> = hid.into();
         let is_done = Arc::<AtomicBool>::default();

@@ -79,7 +79,16 @@ def report(repo):
                   "1D0D": "Local dashboard preset only", "1C00": "AXi serial meter", "1C02": "AX1500i serial meter",
                   "1C11": "AX1600i WinUSB meter"}
     for pid in ("0C02", "0C03", "0C07", "0C08", "0C09", "0C0A", "0C12", "0C13", "0C15"):
-        exceptions[pid] = "Asetek WinUSB meter"
+        if "cooler" in roles.get(pid, "").split(","):
+            exceptions[pid] = "Asetek WinUSB cooler (opt-in)"
+        else:
+            exceptions[pid] = "Asetek WinUSB meter"
+    headsets = (ROOT / "crates/headset/src/model.rs").read_text(encoding="utf-8")
+    passive = {pid.upper() for pid in re.findall(r'\bconsumer\(0x([\da-f]{4}),', headsets)}
+    if not passive or any(roles.get(pid) != "meter" for pid in passive):
+        raise ValueError("Review input-only headset registrations")
+    for pid in passive:
+        exceptions[pid] = "USB version and button activity with a matching HID collection"
     for pid in sorted(names.keys() | registered.keys() | listed.keys()):
         name = names.get(pid) or registered.get(pid) or listed[pid]
         ours = roles.get(pid, "—").replace(",", ", ")
@@ -89,7 +98,7 @@ def report(repo):
             "Docs only" if pid in listed else "—")
         lines.append(f"| `{pid}` | {name} | {ours} | {other} |")
     if scuf:
-        lines.extend(["", "## SCUF", "", "Vendor `2E95` has a separate driver for battery and charging readings on "
+        lines.extend(["", "## SCUF", "", "Vendor `2E95` has a separate driver for battery, charging and opt-in controller settings on "
                       + ", ".join(f"`{pid}`" for pid in sorted(scuf)) + ". These IDs are outside the Corsair counts."])
     return "\n".join(lines) + "\n"
 

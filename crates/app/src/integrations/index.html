@@ -36,17 +36,44 @@
     <div id="grid" aria-label="Live readings"></div>
     <div id="more" hidden>
       <section id="controls" hidden>
-        <h2>Default settings</h2>
-        <p>Active scenes and individual light zones can override these settings.</p>
+        <h2>Cooling and lighting</h2>
+        <p id="effective"></p>
         <label>Cooling profile<select id="profile"></select></label>
+        <label>App temperature unit<select id="fahrenheit"><option value="false">Celsius</option><option value="true">Fahrenheit</option></select></label>
         <label>Lights<select id="lights"><option value="true">On</option><option value="false">Off</option></select></label>
         <label>Effect<select id="effect"></select></label>
         <label>Brightness<input type="range" id="brightness" min="0" max="100"><output id="level" for="brightness"></output></label>
+        <label id="speedField">Effect speed<input type="range" id="speed" min="0" max="100"><output id="speedLevel" for="speed"></output></label>
+        <label id="reverseField">Direction<select id="reverse"><option value="false">Forward</option><option value="true">Reverse</option></select></label>
+        <label>Switch to solid colour<input type="color" id="color"></label>
+        <details id="catalog"><summary>Compare cooling profiles</summary><div id="rules"></div></details>
+      </section>
+      <section id="display" hidden>
+        <h2>Default LCD</h2>
+        <p id="overrides"></p>
+        <label>Display<select id="lcd"><option value="true">On</option><option value="false">Off</option></select></label>
+        <label>Face<select id="lcdFace"></select></label>
+        <label>Clock<select id="lcdClock24"><option value="true">24 hours</option><option value="false">12 hours</option></select></label>
+        <label>Rotation<select id="lcdRotation"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+        <label>Brightness<input type="range" id="lcdBrightness" min="0" max="100"><output id="lcdLevel" for="lcdBrightness"></output></label>
+      </section>
+      <section id="zonePanel" hidden>
+        <h2>Lighting zones</h2>
+        <p>Flash a zone white to locate it. Choose Inherit to remove its own effect.</p>
+        <label>Zone<select id="zone"></select></label>
+        <label>Zone effect<select id="zoneEffect"></select></label>
+        <button type="button" id="identify">Flash white</button>
       </section>
       <section><h2>Fans and pumps</h2><div id="channels"></div></section>
       <section><h2>Devices</h2><div id="devices"></div></section>
       <section><h2>Sensors</h2><div id="sensors"></div></section>
     </div>
+    <details class="help">
+      <summary>View this dashboard from another computer</summary>
+      <p>Use two trusted computers and an existing SSH account on this PC. Verify its host key independently and save it in the other computer’s known hosts first. On that computer, replace the account and host below, then run this command while port 6744 is free.</p>
+      <pre>ssh -N -T -a -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:6744:127.0.0.1:6744 user@windows-pc</pre>
+      <p>Keep SSH running and open <code>http://127.0.0.1:6744/</code> there. Both the address and port must match. SSH protects the connection between computers. The dashboard has no password, and every local user on either computer can make changes. Never share the port over your network. Close the browser tab and stop the tunnel with Ctrl+C when finished.</p>
+    </details>
   </main>
   <template id="tile">
     <article>

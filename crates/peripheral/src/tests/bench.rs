@@ -286,6 +286,12 @@ pub fn switch(is_on: bool) -> OptionValue {
     OptionValue::Switch(is_on)
 }
 
+pub fn support_tilts(target: &mut Target) {
+    for address in 0xb7..=0xbf {
+        target.properties.insert(address, vec![if address < 0xbb { 40 } else { 0 }]);
+    }
+}
+
 pub fn choice(id: &str) -> OptionValue {
     OptionValue::Choice(id.into())
 }

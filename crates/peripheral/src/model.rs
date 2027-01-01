@@ -175,6 +175,16 @@ pub(crate) enum Key {
     WithFn(u8),
     DialLeft,
     DialRight,
+    Tilt(Tilt),
+}
+
+/// A separate, one-shot gesture report, never a bit of the button map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Tilt {
+    Forward,
+    Back,
+    Left,
+    Right,
 }
 
 /// What a key did by itself until a program took over.
@@ -247,8 +257,8 @@ impl Model {
         self.settings.iter().find_map(|setting| if let Setting::Brightness(level) = setting { Some(*level) } else { None })
     }
 
-    /// Whether noCUE shows its lights and listens to its keys. A keyboard behind a receiver can have individual settings but each
-    /// colour frame would be written to its memory.
+    /// Whether noCUE streams lighting. Wireless keyboards can have separate temporary key maps, but each
+    /// normal colour frame would be written to stored profile memory.
     pub fn shines(&self, is_by_cable: bool) -> bool {
         self.waits_for.is_none() && (is_by_cable || self.keyboard().is_none())
     }

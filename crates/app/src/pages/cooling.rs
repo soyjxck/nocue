@@ -6,6 +6,7 @@
 //! channel does. Whatever is chosen, the page says whose rule that is and which sensor decides, and one click goes back to normal.
 
 mod calibration;
+pub(crate) mod split;
 pub use calibration::Calibration;
 
 use std::{cell::RefCell, fmt::Write, rc::Rc};
@@ -54,6 +55,7 @@ const MOST_OTHERS: usize = 3;
 
 const CURVE: &str = "curve";
 const FIXED: &str = "fixed";
+const RPM: &str = "rpm";
 
 /// Coolant stays in a narrow band; chips don't. The axis reaches every point, and doesn't shrink under a point that is being dragged.
 struct Axis {
@@ -315,12 +317,20 @@ impl CoolingPage {
     }
 
     pub fn choose_kind(&mut self, cx: &mut Cx<'_>, id: &str) {
-        let kind = if id == FIXED { RuleKind::Fixed } else { RuleKind::Curve };
         let is_pump = self.part(cx.core).is_pump();
+        let kind = match id {
+            FIXED => RuleKind::Fixed,
+            RPM if !is_pump => RuleKind::Rpm,
+            CURVE => RuleKind::Curve,
+            _ => return,
+        };
         let balanced = cx.core.parts.profiles.built_in().iter().find(|p| p.id == profiles::BALANCED);
         let usual = balanced.map(|p| if is_pump { &p.pump } else { &p.fans }.points.clone());
         self.change_rule(cx, Pace::Click, move |rule| {
             rule.kind = kind;
+            if kind == RuleKind::Rpm {
+                rule.target_rpm.get_or_insert(1200);
+            }
             if kind == RuleKind::Curve
                 && rule.points.len() < curve::FEWEST_POINTS
                 && let Some(points) = usual
@@ -334,9 +344,16 @@ impl CoolingPage {
         self.change_rule(cx, Pace::Click, move |rule| rule.sensor_id = id.into());
     }
 
-    pub fn set_fixed(&mut self, cx: &mut Cx<'_>, percent: i32) {
-        let percent = u8::try_from(percent.clamp(i32::from(self.part(cx.core).least()), 100)).unwrap_or(100);
-        self.change_rule(cx, Pace::Drag, move |rule| rule.fixed_percent = percent);
+    pub fn set_fixed(&mut self, cx: &mut Cx<'_>, value: i32) {
+        let least = i32::from(self.part(cx.core).least());
+        self.change_rule(cx, Pace::Drag, move |rule| {
+            if rule.kind == RuleKind::Rpm {
+                let range = nocue_core::config::FAN_RPM;
+                rule.target_rpm = Some(value.clamp(i32::from(*range.start()), i32::from(*range.end())) as u16);
+            } else {
+                rule.fixed_percent = value.clamp(least, 100) as u8;
+            }
+        });
     }
 
     pub fn set_limit(&mut self, cx: &mut Cx<'_>, degrees: i32) {
@@ -344,6 +361,39 @@ impl CoolingPage {
             units::to_celsius(f64::from(degrees), cx.core.session.fahrenheit()).clamp(*CRITICAL_COOLANT.start(), *CRITICAL_COOLANT.end());
         let now = cx.now();
         cx.core.session.change_cooling(Pace::Click, now, |config| config.critical_coolant = celsius);
+    }
+
+    pub fn calibrate(&self, cx: &mut Cx<'_>, fan: &str) {
+        let request = |core: &mut Core, fan| {
+            let service = core.parts.service.clone();
+            core.mail.run(
+                move || service.call(nocue_core::ipc::Request::CalibrateFan { fan }, None),
+                |app, result| {
+                    if let (Err(reason), Some(open)) = (result, &mut app.open) {
+                        open.shell.complain(reason);
+                    }
+                },
+            );
+        };
+        if fan.is_empty() {
+            request(cx.core, None);
+            return;
+        }
+        let session = &cx.core.session;
+        let Some(state) = session.state().filter(|s| session.can_change() && s.calibrating_fan.is_none()) else { return };
+        let Some(channel) =
+            state.channels.iter().find(|c| c.kind == ChannelKind::Fan && nocue_core::config::channel_key(&c.device_id, &c.key) == fan)
+        else {
+            return;
+        };
+        let name = session.names().channel(&channel.device_id, &channel.key);
+        let fan = fan.to_owned();
+        cx.shell.ask(Question::new(
+            format!("Measure {name}?"),
+            "This fan will run at full speed, then slow down in steps for up to two minutes. It stays at or above your cooling profile. You can stop the test at any time. Your settings stay the same.",
+            "Measure fan",
+            move |app| request(&mut app.core, Some(fan)),
+        ));
     }
 
     fn change_rule(&mut self, cx: &mut Cx<'_>, pace: Pace, change: impl FnOnce(&mut ChannelRule) + 'static) {
@@ -503,13 +553,29 @@ impl CoolingPage {
         data.set_absent(speeds::absent(&profile, hardware, names).into());
 
         let is_curve = rule.kind == RuleKind::Curve;
-        let kinds = [choice(CURVE, "Follow a temperature", ""), choice(FIXED, "Fixed speed", "")];
-        data.set_kinds(self.kinds.choices(kinds, if is_curve { CURVE } else { FIXED }));
+        let mut kinds = vec![choice(CURVE, "Follow a temperature", ""), choice(FIXED, "Fixed %", "")];
+        if !part.is_pump() {
+            kinds.push(choice(RPM, "Target RPM", ""));
+        }
+        data.set_kinds(self.kinds.choices(
+            kinds,
+            match rule.kind {
+                RuleKind::Curve => CURVE,
+                RuleKind::Fixed => FIXED,
+                RuleKind::Rpm => RPM,
+            },
+        ));
         data.set_is_curve(is_curve);
         let sensors = sensors::list(session, |s| s.kind == SensorKind::Temperature, &rule.sensor_id, Reader::Fans(part.device()));
         data.set_sensors(self.sensors.choices(sensors, &rule.sensor_id));
-        data.set_fixed(number(rule.fixed_percent.into(), part.least().into(), 100, "%"));
-        data.set_fixed_note(part.fixed_note(followers.len(), rule.fixed_percent).into());
+        if rule.kind == RuleKind::Rpm {
+            let range = nocue_core::config::FAN_RPM;
+            data.set_fixed(number(rule.target_rpm.unwrap_or(1200).into(), (*range.start()).into(), (*range.end()).into(), "RPM"));
+            data.set_fixed_note("Each fan adjusts within 20–100%. Missing speed readings and overheating force full speed. Onboard controllers use a coolant curve instead.".into());
+        } else {
+            data.set_fixed(number(rule.fixed_percent.into(), part.least().into(), 100, "%"));
+            data.set_fixed_note(part.fixed_note(followers.len(), rule.fixed_percent).into());
+        }
 
         let shown = |celsius| units::from_celsius(celsius, fahrenheit);
         let (coldest, hottest) = (shown(*CRITICAL_COOLANT.start()).ceil() as i32, shown(*CRITICAL_COOLANT.end()).floor() as i32);
@@ -517,11 +583,20 @@ impl CoolingPage {
 
         self.axis.fit(&profile.id, &part, rule, config.critical_coolant);
         self.editor.keep_within(rule.points.len());
-        let selected =
-            if is_curve { self.editor.selected().and_then(|i| rule.points.get(i)).map(|p| p.percent) } else { Some(rule.fixed_percent) };
-        let (note, responses) = core.calibration.describe(session, &followers, selected, config.critical_coolant);
+        let selected = match rule.kind {
+            RuleKind::Curve => self.editor.selected().and_then(|i| rule.points.get(i)).map(|p| p.percent),
+            RuleKind::Fixed => Some(rule.fixed_percent),
+            RuleKind::Rpm => None,
+        };
+        let (note, mut responses) = core.calibration.describe(session, &followers, selected, config.critical_coolant);
+        if rule.kind == RuleKind::Rpm {
+            for row in &mut responses {
+                row.can_measure = false;
+            }
+        }
         data.set_fan_responses(self.responses.show(responses));
         data.set_calibration_note(note.into());
+        data.set_calibrating_fan(session.state().and_then(|s| s.calibrating_fan.as_deref()).unwrap_or_default().into());
         self.show_curve(core, window, config, &profile, &part, rule);
     }
 
@@ -613,7 +688,7 @@ impl CoolingPage {
             let points = match its.kind {
                 RuleKind::Fixed => vec![CurvePoint::new(range.from, its.fixed_percent)],
                 RuleKind::Curve if its.sensor_id == rule.sensor_id => its.points.clone(),
-                RuleKind::Curve => return None,
+                RuleKind::Curve | RuleKind::Rpm => return None,
             };
             let sheet = Sheet { points: &points, range, fahrenheit: false, read_only: true };
             let name = if other == Part::Pumps { "Pump".into() } else { other.name(names) };

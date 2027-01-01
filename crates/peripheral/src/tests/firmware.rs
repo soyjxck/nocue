@@ -9,7 +9,7 @@ use nocue_core::{
     limit::Limit,
     option::Options,
 };
-use nocue_fakes::World;
+use nocue_fakes::{Fault, World};
 use std::{
     sync::{
         Arc, Mutex,
@@ -37,11 +37,20 @@ impl FirmwareStore for Store {
         Ok(self.record.lock().unwrap().clone())
     }
 
-    fn save(&self, target: Option<&FirmwareTarget>) -> Result<(), String> {
+    fn save(&self, target: &FirmwareTarget) -> Result<(), String> {
         if self.full.load(SeqCst) {
             return Err("full".into());
         }
-        *self.record.lock().unwrap() = target.cloned();
+        *self.record.lock().unwrap() = Some(target.clone());
+        Ok(())
+    }
+
+    fn clear_if(&self, target: &FirmwareTarget) -> Result<(), String> {
+        let mut record = self.record.lock().unwrap();
+        if self.full.load(SeqCst) || self.damaged.load(SeqCst) || record.as_ref() != Some(target) {
+            return Err("Cannot clear firmware pause".into());
+        }
+        *record = None;
         Ok(())
     }
 }
@@ -240,7 +249,10 @@ fn refuse_stale_identity_version_and_missing_event_collection() {
     let target = candidate(&family);
     let second = Toy::plug_with(&world, model, "ABC123", |_| {});
     assert!(family.pause(&target).is_err());
+    assert!(family.status().targets.is_empty());
     second.unplug();
+    family.found_keys();
+    assert_eq!(candidate(&family), target);
     toy.firmware().main().properties.insert(0x13, vec![2, 0, 20, 0]);
     assert!(family.pause(&target).is_err());
     toy.firmware().main().properties.insert(0x13, vec![2, 0, 19, 0]);
@@ -263,7 +275,7 @@ fn a_missing_ack_bad_mode_or_older_version_leaves_the_reservation_intact() {
     assert_eq!(toy.mode(), 2);
     toy.firmware().main().refuse_mode = true;
     assert!(family.pause(&target).is_err());
-    assert!(family.status().problem.is_some());
+    assert!(family.status().problem.as_deref().unwrap().contains("normal mode"));
     assert!(toy.is_let_go());
     assert!(family.resume(&target).is_err());
     toy.firmware().main().mode = 3;
@@ -299,8 +311,91 @@ fn save_failure_never_grants_browser_access_or_ends_a_pause() {
     store.full.store(true, SeqCst);
     assert!(family.resume(&target).is_err());
     denied(&family);
+    assert!(family.status().problem.as_deref().unwrap().contains("saved pause"));
     assert_eq!(store.load().unwrap(), Some(target));
     assert!(toy.is_let_go());
+}
+
+#[test]
+fn a_reset_on_the_last_mode_reply_cannot_end_a_pause() {
+    let world = World::new();
+    let toy = Toy::plug(&world, by_product(KATAR).unwrap());
+    let store = Arc::<Store>::default();
+    let family = setup(&world, &store);
+    let _lights = family.lights(ID);
+    let target = candidate(&family);
+    family.pause(&target).unwrap();
+    toy.main.clear();
+    for fault in [Fault::Pass, Fault::Pass, Fault::UnplugAfterRead] {
+        toy.main.fault(fault);
+    }
+    assert!(family.resume(&target).is_err());
+    assert_eq!(toy.main.reports().len(), 3);
+    assert!(toy.is_let_go());
+    assert_eq!(store.load().unwrap().as_ref(), Some(&target));
+    assert_eq!(family.status().paused.as_ref(), Some(&target));
+    denied(&family);
+    toy.unplug();
+    let same = Toy::plug(&world, by_product(KATAR).unwrap());
+    assert_eq!(family.resume(&target).unwrap(), target.version);
+    assert_eq!(same.main.reports().len(), 3);
+}
+
+#[test]
+fn conflicting_or_unreadable_collections_block_recovery_before_any_probe() {
+    let world = World::new();
+    let toy = Toy::plug(&world, by_product(KATAR).unwrap());
+    let store = Arc::<Store>::default();
+    let family = setup(&world, &store);
+    let _lights = family.lights(ID);
+    let target = candidate(&family);
+    family.pause(&target).unwrap();
+    toy.main.clear();
+    let extra = HidInfo { path: "extra".into(), usage_page: 1, ..toy.main.info().clone() };
+    for info in [
+        HidInfo { serial: Some("OTHER12".into()), ..extra.clone() },
+        HidInfo { serial: None, ..extra.clone() },
+        HidInfo { product_id: 0x1BA6, serial: Some("abc123".into()), ..extra.clone() },
+        HidInfo { usage_page: 0, ..extra.clone() },
+        HidInfo { path: String::new(), ..extra.clone() },
+    ] {
+        let other = world.plug(info, nocue_fakes::Bragi::new(nocue_fakes::Format::V1, 65));
+        assert!(family.resume(&target).is_err());
+        assert!(other.reports().is_empty() && toy.main.reports().is_empty());
+        assert_eq!(store.load().unwrap().as_ref(), Some(&target));
+        other.unplug();
+    }
+    let _normal = world.plug(extra, nocue_fakes::Bragi::new(nocue_fakes::Format::V1, 65));
+    assert_eq!(family.resume(&target).unwrap(), target.version);
+}
+
+#[test]
+fn a_changed_or_unreadable_saved_pause_cannot_be_erased_by_a_stale_request() {
+    let world = World::new();
+    let toy = Toy::plug(&world, by_product(KATAR).unwrap());
+    let store = Arc::<Store>::default();
+    let family = setup(&world, &store);
+    let _lights = family.lights(ID);
+    let target = candidate(&family);
+    // A successful save is insufficient if it cannot be read back for a restart.
+    store.damaged.store(true, SeqCst);
+    assert!(family.pause(&target).is_err());
+    assert!(toy.is_let_go());
+    assert!(family.status().problem.as_deref().unwrap().contains("saved pause"));
+    assert_eq!(family.status().paused.as_ref(), Some(&target));
+    assert!(family.resume(&target).is_err());
+    store.damaged.store(false, SeqCst);
+    assert_eq!(store.load().unwrap().as_ref(), Some(&target));
+    let other = FirmwareTarget { id: "mouse:PRIVATE".into(), ..target.clone() };
+    store.save(&other).unwrap();
+    assert!(family.resume(&target).is_err());
+    assert!(!family.status().problem.as_deref().unwrap().contains("PRIVATE"));
+    denied(&family);
+    toy.unplug();
+    missing_minute(&family);
+    assert!(family.clear(&target).is_err());
+    assert_eq!(family.status().paused.as_ref(), Some(&target));
+    assert_eq!(store.load().unwrap(), Some(other));
 }
 
 #[test]
@@ -442,7 +537,7 @@ fn an_unavailable_scan_resets_absence_including_the_final_refresh() {
     }
     let target = FirmwareTarget { pid: KATAR, id: ID.into(), version: "1.0.4".into() };
     let store = Arc::<Store>::default();
-    store.save(Some(&target)).unwrap();
+    store.save(&target).unwrap();
     let bus = Arc::<Offline>::default();
     let family = PeripheralFamily::with_firmware_store(bus.clone(), store.clone());
     missing_minute(&family);
@@ -453,4 +548,57 @@ fn an_unavailable_scan_resets_absence_including_the_final_refresh() {
     assert!(Family::<dyn LightingDevice>::find(&family).is_err());
     assert!(!family.status().can_clear);
     assert_eq!(store.load().unwrap(), Some(target));
+}
+
+#[test]
+fn a_failed_scan_revokes_the_offer_and_a_changed_event_path_invalidates_readback() {
+    #[derive(Default)]
+    struct Bus {
+        world: World,
+        unavailable: AtomicBool,
+        change_on_open: AtomicBool,
+        changed: AtomicBool,
+    }
+    impl HidSystem for Bus {
+        fn enumerate(&self, vendor: u16) -> DeviceResult<Vec<HidInfo>> {
+            if self.unavailable.load(SeqCst) {
+                return Err(nocue_core::device::DeviceError::lost("Private error"));
+            }
+            let mut all = self.world.enumerate(vendor)?;
+            if self.changed.load(SeqCst) {
+                for port in all.iter_mut().filter(|port| port.usage == crate::EVENTS) {
+                    port.path.push_str("-new");
+                }
+            }
+            Ok(all)
+        }
+
+        fn open(&self, info: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
+            if info.usage == crate::QUESTIONS && self.change_on_open.swap(false, SeqCst) {
+                self.changed.store(true, SeqCst);
+            }
+            self.world.open(info)
+        }
+    }
+
+    let bus = Arc::<Bus>::default();
+    let toy = Toy::plug(&bus.world, by_product(KATAR).unwrap());
+    let store = Arc::<Store>::default();
+    let family = PeripheralFamily::with_firmware_store(bus.clone(), store.clone());
+    let _lights = family.lights(ID);
+    let target = candidate(&family);
+    bus.unavailable.store(true, SeqCst);
+    assert!(!family.pause(&target).unwrap_err().contains("Private"));
+    assert!(family.status().targets.is_empty());
+    assert!(store.load().unwrap().is_none());
+    bus.unavailable.store(false, SeqCst);
+    family.found_keys();
+    assert_eq!(candidate(&family), target);
+    bus.change_on_open.store(true, SeqCst);
+    assert!(family.pause(&target).is_err());
+    assert!(toy.is_let_go());
+    assert_eq!(store.load().unwrap().as_ref(), Some(&target));
+    denied(&family);
+    // The new collection is stable on this separate verification attempt.
+    assert_eq!(family.resume(&target).unwrap(), target.version);
 }

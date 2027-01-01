@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+section + section { margin-top: 18px }
+#brush { width: 3.6rem; height: 2.5rem; padding: 3px; cursor: pointer }
+#hex, #count { font-variant-numeric: tabular-nums }
+#brightness { width: min(14rem, 100%); accent-color: #ff6865 }
+#board { display: grid; gap: 6px; min-width: 795px; padding: 6px }
+#board > div { display: flex; gap: 6px; justify-content: center }
+#board > div:nth-child(7) { margin-top: 14px }
+#board button {
+  font-size: .84rem;
+  padding: .85em .15em;
+  min-width: 0;
+  flex: 1 1 0;
+  max-width: 6rem;
+  box-shadow: inset 0 -3px #0003;
+}
+#board button[data-name=Space] { flex-grow: 5; max-width: none }
+#board button:is([data-name=Enter],[data-name=LShift],[data-name=RShift],[data-name=Back]) { flex-grow: 1.8 }
+#board button:hover { border-color: white }
+#board button.changed { text-decoration: underline; text-underline-offset: .32em; text-decoration-thickness: 2px }
+#changes { max-height: 18em }
+code { overflow-wrap: anywhere }
+#labels input { max-width: 21rem }
+#sensitivity { border-block: 1px solid var(--border); padding-block: 16px }
+#mouseInfo { margin: .6em 0 }
+#stages { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(152px, 1fr)); margin-block: 12px }
+#stages fieldset { border: 1px solid var(--border); border-radius: 12px; padding: 10px; min-width: 0 }
+#stages label { grid-template-columns: 1em 1fr; align-items: center }
+#stages label + label { margin-top: 6px }
+#stages fieldset:disabled { opacity: .6 }
+#stages legend { color: var(--mint) }
+#stages input { padding: .45em; font-variant-numeric: tabular-nums }
+#sensitivity:not([hidden]) ~ .scroll #board { min-width: 420px }

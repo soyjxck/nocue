@@ -47,6 +47,7 @@ pub struct Clock {
 /// What stays for as long as the tray icon does.
 pub struct Core {
     pub firmware: crate::firmware::Firmware,
+    pub thermal: crate::thermal_actions::Thermal,
     pub updates: crate::updates::Updates,
     pub integrations: crate::integrations::Integrations,
     pub calibration: Calibration,
@@ -167,6 +168,7 @@ impl App {
         Self {
             core: Core {
                 firmware: Default::default(),
+                thermal: Default::default(),
                 updates: Default::default(),
                 integrations: Default::default(),
                 calibration: Calibration::default(),
@@ -195,11 +197,19 @@ impl App {
     page!(settings, SettingsPage);
     page!(scenes, ScenesPage);
 
+    #[cfg(any(test, debug_assertions, feature = "demo"))]
     pub fn on_event(&mut self, event: ServiceEvent) {
+        self.on_event_at(event, self.core.now());
+    }
+
+    pub fn on_event_at(&mut self, event: ServiceEvent, received: Duration) {
         self.core.firmware.hear(&event);
         self.core.integrations.update(&event);
         let now = self.core.now();
         self.core.calibration.hear(&event, now);
+        if let Some(open) = &mut self.open {
+            open.devices.pairing.hear(&event, received, now);
+        }
         let is_new_connection = matches!(event, ServiceEvent::Connected);
         self.core.session.on_event(event, now);
         if is_new_connection {
@@ -231,6 +241,7 @@ impl App {
         self.devices(DevicesPage::let_go);
         let Some(open) = &mut self.open else { return };
         if open.shell.page != page {
+            open.devices.pairing.leave_watch();
             open.shell.page = page;
             // A scene that is being changed stays the one in question for as long as somebody goes from one of these pages to the next.
             if !matches!(page, Page::Lighting | Page::Screen | Page::Cooling) {
@@ -361,10 +372,12 @@ impl App {
     }
 
     pub fn refuse_question(&mut self) {
-        if let Some(question) = self.open.as_mut().and_then(|open| open.shell.answered())
-            && let Body::Import(_) = question.body
-        {
-            self.settings(|page, _| page.import_is_over());
+        if let Some(question) = self.open.as_mut().and_then(|open| open.shell.answered()) {
+            match question.body {
+                Body::Import(_) => self.settings(|page, _| page.import_is_over()),
+                Body::Countdown => crate::thermal_actions::cancel(self),
+                _ => {}
+            }
         }
     }
 
@@ -376,6 +389,7 @@ impl App {
             Page::Lighting => self.core.session.undo_lighting(now),
             Page::Screen => self.core.session.undo_screen(now),
             Page::Devices if open.devices.grouping => self.core.session.undo_groups(now),
+            Page::Devices if open.devices.pairing.open => {}
             Page::Devices => self.core.session.undo_devices(now),
             Page::Scenes => self.core.session.undo_scenes(now),
             Page::Home | Page::Sensors | Page::Settings => {}
@@ -386,6 +400,7 @@ impl App {
     pub fn send(&mut self) {
         crate::updates::Updates::poll(&mut self.core);
         self.devices(DevicesPage::send_held);
+        self.devices(|page, cx| page.pairing.poll(cx.core));
         let now = self.core.now();
         for (ticket, request) in self.core.session.poll(now) {
             let service = self.core.parts.service.clone();
@@ -403,10 +418,12 @@ impl App {
         }
         self.screen(ScreenPage::keep_library);
         self.settings(SettingsPage::follow_import);
+        crate::thermal_actions::poll(self);
     }
 
     /// The program is about to end, so nothing is held back any longer.
     pub fn finish(&mut self) {
+        crate::thermal_actions::cancel(self);
         self.devices(DevicesPage::let_go);
         self.core.session.hurry();
     }
@@ -471,7 +488,11 @@ impl App {
         let now = self.core.now();
         let shell = self.open.as_mut().and_then(|open| open.shell.next_wake(now));
         let held = self.open.as_ref().and_then(|open| open.devices.next_wake());
-        [self.core.session.next_wake(), self.core.alarms.next_wake(), shell, held, self.core.updates.due].into_iter().flatten().min()
+        let watch = self.open.as_ref().and_then(|open| open.devices.pairing.next_wake(now));
+        [self.core.session.next_wake(), self.core.alarms.next_wake(), shell, held, watch, self.core.updates.due, self.core.thermal.wake()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Puts everything on the visible page up to date. Slint compares, and draws again only what changed.

@@ -70,6 +70,7 @@ pub(crate) fn status(hid: &dyn HidConnection, model: Model, limit: &Limit) -> De
         }
         if model.series == Series::Void {
             values.push(flag("battery.critical", "Battery critical", charge == 3));
+            values.push(flag("battery.full", "Fully charged", charge == 4));
         }
     } else if link != 16 {
         return Err(DeviceError::bad_reply("The headset did not report a wired connection."));

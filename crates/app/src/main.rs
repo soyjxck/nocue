@@ -27,6 +27,7 @@ mod shell;
 mod stage;
 #[cfg(test)]
 mod tests;
+mod thermal_actions;
 mod toasts;
 mod tray;
 mod troubles;
@@ -44,7 +45,7 @@ use logic::{
     advice::{self, Notifications},
     alarms::Order,
 };
-use parts::{AppParts, Desk};
+use parts::{AppParts, Companion, Desk};
 use slint::PlatformError;
 use toasts::Toasts;
 
@@ -125,6 +126,8 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     let mut application = app::App::new(parts, desk, mail.clone(), clock, looks);
     application.core.integrations.available = !is_demo;
     application.core.firmware.enabled = !is_demo;
+    // A debug build can substitute an unverified fake service using NOCUE_PIPE.
+    application.core.thermal.enabled = !is_demo && !cfg!(any(debug_assertions, test)) && desktop::ordinary_user();
     if !is_demo {
         updates::Updates::start(&mut application.core);
     }
@@ -154,11 +157,15 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), PlatformErro
     // worker receives releases and disconnects even while Windows is moving a window.
     let listener = user.as_ref().map(Arc::downgrade);
     service.listen(Box::new(move |event| {
+        let received = now();
         if let Some(user) = listener.as_ref().and_then(std::sync::Weak::upgrade) {
             user.hear(&event);
         }
         if !matches!(event, nocue_core::ipc::ServiceEvent::Key(_)) {
-            mail.post(move |app| app.on_event(event));
+            mail.post(move |app| {
+                thermal_actions::receive(app, &event, received);
+                app.on_event_at(event, received);
+            });
         }
     }));
     if !tray_only {
@@ -245,15 +252,18 @@ impl Desk for UserDesk {
         licence.exists() && desktop::open(&licence)
     }
 
-    fn open_integrations(&self) -> bool {
-        let index = self.program.with_file_name("integrations").join("index.html");
-        if index.is_file() {
-            return desktop::open(&index);
+    fn open_companion(&self, tool: Companion) -> bool {
+        let Some(folder) = self.program.parent().filter(|p| p.is_absolute()) else { return false };
+        let installed = folder.join(tool.file());
+        if installed.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return desktop::open(&installed);
         }
         #[cfg(debug_assertions)]
         {
-            let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/index.html");
-            source.is_file() && desktop::open(&source)
+            // The development fallback is for static pages only. Never
+            // search the checkout, current directory or PATH for a binary.
+            let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(tool.file());
+            tool != Companion::Audio && source.is_file() && desktop::open(&source)
         }
         #[cfg(not(debug_assertions))]
         false

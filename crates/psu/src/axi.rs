@@ -9,11 +9,14 @@
 //! Read-only AXi monitoring over a serial bridge or the AX1600i bulk USB
 //! bridge. Only global PSU registers are read. No fan or rail changes.
 
-use crate::data::{add_max_temperature, linear11, reading};
+use crate::{
+    curve::{CURVE, Curve},
+    data::{add_load, add_max_temperature, linear11, reading},
+};
 use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, Measured, MeterDevice},
     limit::Limit,
-    option::Options,
+    option::{DeviceOption, OptionValue, Options},
     sensor::SensorKind::{Current, Power, Speed, Temperature, Voltage},
     state::DeviceKind,
     usb::{UsbConnection, UsbInfo, UsbSystem},
@@ -78,7 +81,7 @@ impl Family<dyn MeterDevice> for AxiFamily {
             })
             .collect())
     }
-    fn open(&self, id: &str, _: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
+    fn open(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
         limit.check()?;
         let Some(info) = self.ports()?.remove(id) else { return Ok(None) };
         limit.check()?;
@@ -101,7 +104,7 @@ impl Family<dyn MeterDevice> for AxiFamily {
             _ => return Err(DeviceError::not_allowed("No supported AXi power supply answered the Corsair LINK bridge.")),
         };
         let identity = DeviceIdentity { id: id.into(), name: format!("AX{watts}i"), firmware: None, is_tested: false };
-        Ok(Some(Arc::new(Supply { identity, bridge, watts: f64::from(watts) })))
+        Ok(Some(Arc::new(Supply { identity, bridge, watts: f64::from(watts), curve: Mutex::new(Curve::saved(options)) })))
     }
 }
 
@@ -231,6 +234,7 @@ struct Supply {
     identity: DeviceIdentity,
     bridge: Bridge,
     watts: f64,
+    curve: Mutex<Curve>,
 }
 
 impl Device for Supply {
@@ -239,6 +243,16 @@ impl Device for Supply {
     }
     fn kind(&self) -> Option<DeviceKind> {
         Some(DeviceKind::PowerSupply)
+    }
+    fn options(&self) -> Vec<DeviceOption> {
+        self.curve.lock().map(|curve| vec![curve.option(false)]).unwrap_or_default()
+    }
+    fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
+        self.bridge.check(limit)?;
+        if id != CURVE {
+            return Err(DeviceError::not_allowed("Only fan curve previews are available on this power supply."));
+        }
+        self.curve.lock().map_err(|_| invalid())?.replace(value)
     }
     fn close(&self) {
         self.bridge.close();
@@ -275,6 +289,10 @@ impl MeterDevice for Supply {
             sample(0xee, "power.out", "Total output power", Power, 0.0, self.watts * 1.5)?;
         }
         add_max_temperature(&mut out);
+        add_load(&mut out, self.watts);
+        if let Ok(curve) = self.curve.lock() {
+            curve.preview(&mut out);
+        }
         Ok(out)
     }
 }

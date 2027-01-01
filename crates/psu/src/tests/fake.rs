@@ -76,6 +76,11 @@ impl HidSystem for System {
 
 type Filter = Box<dyn Fn(&Fake, [u8; 3], &mut Vec<u8>) + Send + Sync>;
 
+pub struct Fan {
+    pub manual: bool,
+    pub duty: u8,
+}
+
 #[derive(Default)]
 pub struct Fake {
     pub opened: AtomicUsize,
@@ -84,6 +89,8 @@ pub struct Fake {
     pub page: AtomicU8,
     pub sent: Mutex<Vec<[u8; 3]>>,
     pub replies: Mutex<VecDeque<Vec<u8>>>,
+    // Monitoring tests must still panic on any fan write.
+    pub fan: Mutex<Option<Fan>>,
     filter: Mutex<Option<Filter>>,
 }
 
@@ -138,10 +145,27 @@ impl HidConnection for Handle {
             [3, 0x8d, 0] => Some([0x86, 0xf0]),
             [3, 0x8e, 0] => Some([0x6a, 0xf0]),
             [3, 0x90, 0] => Some([0xc8, 0x03]),
-            [3, 0xf0, 0] => Some([1, 0]), // Synthetic manual mode from liquidctl's mock.
-            [3, 0x3b, 0] => Some([0x1b, 0]),
+            [3, 0xf0, 0] => Some([u8::from(fake.fan.lock().unwrap().as_ref().is_none_or(|f| f.manual)), 0]),
+            [3, 0x3b, 0] => Some([fake.fan.lock().unwrap().as_ref().map_or(0x1b, |f| f.duty), 0]),
+            [2, 0xf0, 0] | [2, 0x3b, 30..=100] => {
+                let mut state = fake.fan.lock().unwrap();
+                let fan = state.as_mut().expect("unexpected fan write");
+                assert!(fan.manual);
+                if command[1] == 0xf0 {
+                    fan.manual = false;
+                } else {
+                    assert!(fan.duty < command[2], "duty must strictly increase");
+                    fan.duty = command[2];
+                }
+                None
+            }
             [3, 0xd8, 0] => Some([2, 0]),
             [3, 0xee, 0] => Some([0x46, 0x08]),
+            // Simulated LINEAR11 limits matching the displayed HX850i values in
+            // https://lkml.iu.edu/2103.2/03909.html (Wilken Gottwalt).
+            [3, 0x44, 0] => Some([[0x1a, 0xd2], [0xe0, 0xd0], [0x94, 0xd0]][page]),
+            [3, 0x40, 0] => Some([[0xe6, 0xd3], [0xa0, 0xd1], [0x13, 0xd1]][page]),
+            [3, 0x46, 0] => Some([[85, 0], [40, 0], [40, 0]][page]),
             [3, 0x8b, 0] => Some([[0xff, 0xd2], [0x41, 0xd1], [0xd3, 0xd0]][page]),
             [3, 0x8c, 0] => Some([[0x2b, 0xf0], [0x1b, 0xe0], [0x09, 0xe0]][page]),
             [3, 0x96, 0] => Some([[0x3e, 0x08], [0x10, 0xf8], [0x03, 0xf8]][page]),

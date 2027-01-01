@@ -8,7 +8,7 @@ using static FanControl.Plugins.Pipe;
 
 static class Program
 {
-    // Same shape as the v3 SystemState. The unqualified coolant and the
+    // Same shape as the v4 SystemState. The unqualified coolant and the
     // speed reading deliberately disagree with the actual inputs.
     private const string State = """
         {

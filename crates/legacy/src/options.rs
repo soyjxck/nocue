@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenLinkHub src/devices/{glaivergb,m65prorgb,scimitarrgb,ironclaw,darkcorergbseWU,...}/<model>.go
 // saveDeviceProfile, toggleDPI, updateMouseDPI, setAngleSnapping, setLiftHeight, setButtonOptimization.
-// Polling from k70rgb/k70rgb.go UpdatePollingRate. GPL-3.0-or-later.
+// Polling from k70rgb/k70rgb.go UpdatePollingRate. Red brightness from k70lux/k70lux.go setDeviceColor. GPL-3.0-or-later.
+// Minimum DARK CORE lift height from ckb-next src/daemon/dpi.c (GPL-2.0-only, fact only).
 use crate::{
     bindings::{Action, Bindings},
     model::{Format, Model, MouseKind},
@@ -40,6 +41,20 @@ pub(crate) fn available(model: Model, period: u8) -> Vec<DeviceOption> {
         let rates = [125, 250, 500, 1000].map(|hz| Choice { id: hz.to_string(), name: format!("{hz} Hz") });
         list.push(option("polling", "Polling rate", "USB", OptionKind::Choice(rates.into()), value, true));
     }
+    if model.monochrome() {
+        // These settings only affect the colours we send. No special key or DPI access is needed.
+        list.push(number("brightness", "Brightness", "Lights", 0..=100, "%", 100));
+        let sources = [("red", "Red channel only"), ("max", "Brightest channel"), ("average", "Average of all channels")]
+            .map(|(id, name)| Choice { id: id.into(), name: name.into() });
+        list.push(option(
+            "mono",
+            "Brightness source",
+            "Lights",
+            OptionKind::Choice(sources.into()),
+            OptionValue::Choice("red".into()),
+            false,
+        ));
+    }
     let (Format::Mouse(kind), Some((min, max))) = (model.format, model.dpi) else { return list };
     let stages = if matches!(kind, Ironclaw | Nightsword | DarkCore { .. }) { 3 } else { 5 };
     let sniper = if matches!(kind, Glaive | M65Pro | M65Elite | Scimitar) { 400 } else { 200 };
@@ -53,13 +68,32 @@ pub(crate) fn available(model: Model, period: u8) -> Vec<DeviceOption> {
         }
     }
     let usual = if kind == Glaive { 1 } else { 2 };
-    list.push(number("stage", "Active stage", "Mouse", 1..=stages as i32, "", usual));
+    if model.dark_core() {
+        // Without a light stream the user opts into software mode independently.
+        // Each PC profile remembers its selected stage, including changes made with the buttons.
+        list.push(option(
+            "software",
+            "Use software DPI without button assignments",
+            "Mouse",
+            OptionKind::Switch,
+            OptionValue::Switch(false),
+            false,
+        ));
+        list.push(number("profile", "Active DPI profile", "Mouse", 1..=3, "", 1));
+        for (id, n, initial) in [("stage", 1, usual), ("stage2", 2, 3), ("stage3", 3, 1)] {
+            list.push(number(id, &format!("Profile {n} stage"), "Mouse", 1..=3, "", initial));
+        }
+    } else {
+        list.push(number("stage", "Active stage", "Mouse", 1..=stages as i32, "", usual));
+    }
     if kind != HarpoonPro {
         list.push(option("snap", "Angle snapping", "Mouse", OptionKind::Switch, OptionValue::Switch(false), false));
     }
     if matches!(kind, Glaive | M65Pro | Scimitar | ScimitarElite | DarkCore { .. }) {
-        let max = if kind == M65Pro { 4 } else { 6 };
-        list.push(number("lift", "Lift height", "Mouse", 2..=max, "", 3));
+        // DARK CORE lists 2..4 in OpenLinkHub, but ckb-next rejects values below 3.
+        let min = if model.dark_core() { 3 } else { 2 };
+        let max = if kind == M65Pro || model.dark_core() { 4 } else { 6 };
+        list.push(number("lift", "Lift height", "Mouse", min..=max, "", 3));
     }
     if kind == Glaive {
         let choices = ["Extreme", "Very fast", "Fast", "Normal"]
@@ -70,33 +104,39 @@ pub(crate) fn available(model: Model, period: u8) -> Vec<DeviceOption> {
         list.push(option("response", "Button response", "Mouse", OptionKind::Choice(choices), OptionValue::Choice("2".into()), true));
     } else if kind == M65Elite {
         list.push(option("optimize", "Optimise button response", "Mouse", OptionKind::Switch, OptionValue::Switch(false), true));
-    } else if matches!(kind, DarkCore { radio: true }) {
-        // OpenLinkHub darkcorergbseW/darkcorergbseW.go Init and setSleepTimer. Only over radio.
-        let choices = [1, 5, 10, 15, 30, 60].map(|minutes| Choice { id: minutes.to_string(), name: format!("{minutes} min") });
-        list.push(option("sleep", "Sleep after", "Mouse", OptionKind::Choice(choices.into()), OptionValue::Choice("15".into()), true));
     }
     list
 }
 
 // Profiles live on the PC. Only the resulting frame goes to the lights.
-pub(crate) fn controls(list: &mut Vec<DeviceOption>, keys: &Bindings) {
+pub(crate) fn controls(model: Model, list: &mut Vec<DeviceOption>, keys: &Bindings) {
     let has = |action| keys.bindings.iter().any(|b| b.action == action);
     if has(Action::Lock) {
         list.push(option("lock", "Disable the Windows key", "Keyboard", OptionKind::Switch, OptionValue::Switch(false), false));
+        for (id, shortcut) in [("lock.alt_tab", "Alt+Tab"), ("lock.alt_f4", "Alt+F4"), ("lock.shift_tab", "Shift+Tab")] {
+            list.push(option(
+                id,
+                &format!("Also disable {shortcut}"),
+                "Windows key lock",
+                OptionKind::Switch,
+                OptionValue::Switch(false),
+                false,
+            ));
+        }
     }
-    if has(Action::Profile) {
+    if has(Action::Profile) && !model.dark_core() {
         list.push(number("profile", "Lighting profile", "Lights", 1..=3, "", 1));
         for (index, value) in [100, 66, 33].into_iter().enumerate() {
             let n = index + 1;
             list.push(number(&format!("brightness{n}"), &format!("Profile {n} brightness"), "Lights", 0..=100, "%", value));
         }
-    } else if has(Action::Lock) {
+    } else if has(Action::Lock) && !model.monochrome() {
         list.push(number("brightness", "Brightness", "Lights", 0..=100, "%", 100));
     }
 }
 
 pub(crate) fn local(id: &str) -> bool {
-    matches!(id, "lock" | "profile") || id.starts_with("brightness")
+    matches!(id, "lock" | "profile" | "stage2" | "stage3" | "software" | "mono") || id.starts_with("lock.") || id.starts_with("brightness")
 }
 
 fn indicator(kind: MouseKind, stage: usize) -> Rgb {
@@ -134,10 +174,9 @@ fn dpi(list: &[DeviceOption], stage: u8, kind: MouseKind) -> DeviceResult<Vec<u8
 pub(crate) fn packet(model: Model, list: &[DeviceOption], item: &DeviceOption) -> DeviceResult<Vec<u8>> {
     use OptionValue::*;
     let command = match (item.id.as_str(), &item.value) {
-        // Kept. The button and sleep commands have no proven readback. Apply only on a user change.
+        // Kept. The button commands have no proven readback. Apply only on a user change.
         ("response", Choice(speed)) => vec![7, 0x13, 0x20, 0, speed.parse().map_err(|_| invalid())?],
         ("optimize", Switch(on)) => vec![7, 0x30, 0, 0, u8::from(*on) + 1],
-        ("sleep", Choice(minutes)) => vec![7, 0xa6, 0, 0, 3, minutes.parse().map_err(|_| invalid())?],
         ("polling", Choice(rate)) => {
             let period = match rate.as_str() {
                 "1000" => 1,

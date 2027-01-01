@@ -6,7 +6,7 @@
   #define Licenses "..\artifacts\package\licenses.txt"
 #endif
 #ifndef ProductVersion
-  #define ProductVersion "0.3.0"
+  #define ProductVersion "0.4.0"
 #endif
 #define PawnHash "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
 #define ServiceHash GetSHA256OfFile(Stage + "\nocue-service.exe")
@@ -48,9 +48,16 @@ Name: "icue"; Description: "Don't start iCUE with Windows, or it takes the coole
 Source: "{#Stage}\nocue-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\noCUE.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\nocuectl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\nocue-eq.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\nocue-audio.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\tools\firmware_report.py"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\crates\known\devices.csv"; DestDir: "{app}\crates\known"; Flags: ignoreversion
 Source: "..\crates\psu\README.md"; DestDir: "{app}\crates\psu"; Flags: ignoreversion
+Source: "..\crates\board\README.md"; DestDir: "{app}\crates\board"; Flags: ignoreversion
+Source: "..\crates\ctl\README.md"; DestDir: "{app}\crates\ctl"; Flags: ignoreversion
+Source: "..\docs\DEVELOPMENT.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\BLOCKERS.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\images\key-assignments.png"; DestDir: "{app}\docs\images"; Flags: ignoreversion
 Source: "..\docs\CONTROL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\docs\INTEGRATIONS.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\docs\COMPATIBILITY.md"; DestDir: "{app}\docs"; Flags: ignoreversion
@@ -72,6 +79,7 @@ Type: files; Name: "{app}\PawnIO_setup.exe"
 ; The first id lets Windows show notifications of a program that did not come from the Store. The second one starts noCUE when somebody
 ; clicks one of them, also hours later. Both are in crates/app/src/toasts.rs as well.
 Name: "{commonprograms}\noCUE"; Filename: "{app}\noCUE.exe"; WorkingDir: "{app}"; AppUserModelID: "noCUE.App"; AppUserModelToastActivatorCLSID: "09D7778D-4F9C-4C80-9C5E-F13E59EC9C25"
+Name: "{commonprograms}\noCUE Audio"; Filename: "{app}\nocue-audio.exe"; WorkingDir: "{app}"
 
 [Run]
 Filename: "{app}\noCUE.exe"; Description: "Open noCUE"; Flags: postinstall nowait skipifsilent runasoriginaluser

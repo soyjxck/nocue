@@ -5,8 +5,12 @@
 // model tables, get_status and _get_fan_speeds (GPL-3.0-or-later).
 // OpenCorsairLink device.c and protocol/{asetek,asetekpro}/{core,fan,pump,temperature}.c,
 // status requests, response sizes and echo bytes (GPL-2.0-or-later).
-//! Monitoring over an existing bulk USB driver. Every command is a passing
-//! query. No initialization of cooling, alarms or lighting, and no handback.
+//! Asetek over an existing bulk USB driver. Register the cooler family alone
+//! for control. The separate read-only family is for monitor-only clients.
+
+mod control;
+mod profile;
+pub use control::AsetekCoolers;
 
 use std::{
     collections::BTreeMap,
@@ -17,7 +21,7 @@ use std::{
 };
 
 use nocue_core::{
-    device::{Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, Measured, MeterDevice},
+    device::{ChannelReading, CoolingReading, Device, DeviceError, DeviceIdentity, DeviceResult, Family, Found, Measured, MeterDevice},
     limit::Limit,
     option::Options,
     sensor::SensorKind,
@@ -33,6 +37,10 @@ enum Protocol {
 }
 
 use Protocol::*;
+const COOLING_PREFIX: &str = "asetek-cooling:";
+const PRO_HEADER: [u8; 2] = [0x12, 0x34];
+const H115I_1040: [u8; 2] = [0, 2];
+
 const MODELS: &[(u16, &str, Protocol)] = &[
     (0x0c02, "H80i GT", Padded690),
     (0x0c03, "H100i GTX", Padded690),
@@ -60,7 +68,7 @@ impl AsetekFamily {
         Self { usb }
     }
 
-    fn candidates(&self) -> DeviceResult<Vec<Candidate>> {
+    fn candidates(&self, cooling: bool) -> DeviceResult<Vec<Candidate>> {
         let mut entries = BTreeMap::new();
         for info in self.usb.enumerate()? {
             let Some(&(_, name, protocol)) = MODELS.iter().find(|m| m.0 == info.product_id) else { continue };
@@ -68,11 +76,47 @@ impl AsetekFamily {
             {
                 continue;
             }
-            let id = format!("asetek:{}", info.place);
-            let found = Found { id: id.clone(), name: format!("Hydro {name} (monitor only)"), parent: None, is_tested: false };
+            // A previous choice about a meter can never authorize a write.
+            let (prefix, suffix) = if cooling { (COOLING_PREFIX, "") } else { ("asetek:", " (monitor only)") };
+            let id = format!("{prefix}{}", info.place);
+            let found = Found { id: id.clone(), name: format!("Hydro {name}{suffix}"), parent: None, is_tested: false };
             entries.entry(id).and_modify(|item| *item = None).or_insert(Some(Candidate { info, found, protocol }));
         }
         Ok(entries.into_values().flatten().collect())
+    }
+
+    fn connect(&self, c: Candidate, consent: Option<Arc<AtomicBool>>, limit: &Limit) -> DeviceResult<Connection> {
+        limit.check()?;
+        let mut wire = Connection {
+            identity: DeviceIdentity { id: c.found.id, name: c.found.name, firmware: None, is_tested: false },
+            protocol: c.protocol,
+            pro_header: PRO_HEADER,
+            port: self.usb.open(&c.info, limit)?,
+            closed: AtomicBool::new(false),
+            consent,
+        };
+        let version = match wire.protocol {
+            Pro(_) => {
+                let msg = wire.exchange(&[0xaa], 7, limit)?;
+                // liquidctl issue 536: this H115i PRO firmware uses 00 02
+                // throughout. Pin the observed header to this connection.
+                if c.info.product_id == 0x0c13 && msg[..7] == [0xaa, 0, 2, 1, 0, 4, 0] {
+                    wire.pro_header = H115I_1040;
+                } else if msg[0] != 0xaa || msg[1..3] != PRO_HEADER {
+                    return Err(unexpected());
+                }
+                [msg[3], msg[4], msg[5], msg[6]]
+            }
+            _ => {
+                let msg = wire.status(limit)?;
+                if wire.consent.is_some() {
+                    coolant(msg[10], msg[14])?;
+                }
+                version690(&msg)
+            }
+        };
+        wire.identity.firmware = Some(firmware(version)?);
+        Ok(wire)
     }
 }
 
@@ -84,39 +128,26 @@ impl Family<dyn MeterDevice> for AsetekFamily {
         MODELS.iter().map(|m| m.0).collect()
     }
     fn find(&self) -> DeviceResult<Vec<Found>> {
-        Ok(self.candidates()?.into_iter().map(|c| c.found).collect())
+        Ok(self.candidates(false)?.into_iter().map(|c| c.found).collect())
     }
     fn open(&self, id: &str, _: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
         limit.check()?;
-        let Some(c) = self.candidates()?.into_iter().find(|c| c.found.id == id) else { return Ok(None) };
-        limit.check()?;
-        let mut meter = Meter {
-            identity: DeviceIdentity { id: c.found.id, name: c.found.name, firmware: None, is_tested: false },
-            protocol: c.protocol,
-            port: self.usb.open(&c.info, limit)?,
-            closed: AtomicBool::new(false),
-        };
-        let version = match meter.protocol {
-            Pro(_) => {
-                let msg = meter.pro(&[0xaa], 7, limit)?;
-                [msg[3], msg[4], msg[5], msg[6]]
-            }
-            _ => version690(&meter.status(limit)?),
-        };
-        meter.identity.firmware = Some(firmware(version)?);
-        Ok(Some(Arc::new(meter)))
+        let Some(c) = self.candidates(false)?.into_iter().find(|c| c.found.id == id) else { return Ok(None) };
+        Ok(Some(Arc::new(self.connect(c, None, limit)?)))
     }
 }
 
-struct Meter {
+struct Connection {
     identity: DeviceIdentity,
     protocol: Protocol,
+    pro_header: [u8; 2],
     port: Box<dyn UsbConnection>,
     closed: AtomicBool,
+    consent: Option<Arc<AtomicBool>>,
 }
 
 fn unexpected() -> DeviceError {
-    DeviceError::bad_reply("Unexpected Hydro monitor reply. Close other monitoring software and try again.")
+    DeviceError::bad_reply("Unexpected Hydro reply. Close other monitoring software and try again.")
 }
 
 fn firmware([a, b, c, d]: [u8; 4]) -> DeviceResult<String> {
@@ -132,31 +163,32 @@ fn version690(msg: &[u8; 64]) -> [u8; 4] {
     [msg[23], msg[24], msg[25], msg[26]]
 }
 
-fn coolant(whole: u8, tenths: u8) -> DeviceResult<Measured> {
+fn coolant(whole: u8, tenths: u8) -> DeviceResult<f64> {
     if !(1..=99).contains(&whole) || tenths > 9 {
         return Err(unexpected());
     }
-    let value = f64::from(whole) + f64::from(tenths) / 10.0;
-    Ok(Measured { id: "coolant".into(), name: "Coolant".into(), kind: SensorKind::Temperature, value })
+    Ok(f64::from(whole) + f64::from(tenths) / 10.0)
 }
 
-fn speed(list: &mut Vec<Measured>, fan: Option<u8>, bytes: [u8; 2]) {
+fn speed(index: u8, bytes: [u8; 2]) -> ChannelReading {
     let value = u16::from_be_bytes(bytes);
-    if value <= 10_000 {
-        let (id, name) = match fan {
-            Some(n) => (format!("fan{n}.rpm"), format!("Fan {n} speed")),
-            None => ("pump.rpm".into(), "Pump speed".into()),
-        };
-        list.push(Measured { id, name, kind: SensorKind::Speed, value: f64::from(value) });
-    }
+    ChannelReading { index, rpm: (value <= 10_000).then_some(value), duty: None }
 }
 
-impl Meter {
-    fn check(&self, limit: &Limit) -> DeviceResult<()> {
+impl Connection {
+    fn live(&self, limit: &Limit) -> DeviceResult<()> {
         if self.closed.load(Ordering::Acquire) {
-            return Err(DeviceError::lost("The Hydro monitor is disconnected."));
+            return Err(DeviceError::lost("The Hydro cooler is disconnected."));
         }
         limit.check()
+    }
+
+    fn check(&self, limit: &Limit) -> DeviceResult<()> {
+        self.live(limit)?;
+        if self.consent.as_ref().is_some_and(|allowed| !allowed.load(Ordering::Acquire)) {
+            return Err(DeviceError::lost("Permission to control this Hydro cooler ended."));
+        }
+        Ok(())
     }
 
     // The transport serializes each entire request and reply. Every read
@@ -174,7 +206,7 @@ impl Meter {
 
     fn pro(&self, request: &[u8], len: usize, limit: &Limit) -> DeviceResult<[u8; 64]> {
         let msg = self.exchange(request, len, limit)?;
-        if Some(&msg[0]) != request.first() || msg[1..3] != [0x12, 0x34] || request.get(1).is_some_and(|fan| *fan != msg[3]) {
+        if Some(&msg[0]) != request.first() || msg[1..3] != self.pro_header || matches!(request, [0x41, fan] if *fan != msg[3]) {
             return Err(unexpected());
         }
         Ok(msg)
@@ -191,7 +223,7 @@ impl Meter {
     }
 }
 
-impl Device for Meter {
+impl Device for Connection {
     fn identity(&self) -> &DeviceIdentity {
         &self.identity
     }
@@ -205,34 +237,63 @@ impl Device for Meter {
     }
 }
 
-impl Drop for Meter {
+impl Drop for Connection {
     fn drop(&mut self) {
         self.close();
     }
 }
 
-impl MeterDevice for Meter {
-    fn read(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
-        let mut list = Vec::new();
+impl Connection {
+    // 690LC has no echo. Require a matching firmware and credible coolant
+    // in the 32-byte status returned after a command as well as on a read.
+    fn check690(&self, msg: &[u8; 64]) -> DeviceResult<f64> {
+        if self.identity.firmware.as_ref() != Some(&firmware(version690(msg))?) {
+            return Err(unexpected());
+        }
+        coolant(msg[10], msg[14])
+    }
+
+    fn sample(&self, limit: &Limit) -> DeviceResult<CoolingReading> {
+        let mut reading = CoolingReading::default();
         if let Pro(fans) = self.protocol {
-            let msg = self.pro(&[0xa9], 6, limit)?;
-            list.push(coolant(msg[3], msg[4])?);
+            let len = if self.pro_header == H115I_1040 { 5 } else { 6 };
+            let msg = self.pro(&[0xa9], len, limit)?;
+            reading.coolant = Some(coolant(msg[3], msg[4])?);
             for i in 0..fans {
-                let msg = self.pro(&[0x41, i], 6, limit)?;
-                speed(&mut list, Some(i + 1), [msg[4], msg[5]]);
+                match self.pro(&[0x41, i], 6, limit) {
+                    Ok(msg) => reading.channels.push(speed(i + 1, [msg[4], msg[5]])),
+                    Err(e) => return Ok(CoolingReading { broken: Some(e), ..reading }),
+                }
             }
-            let msg = self.pro(&[0x31], 5, limit)?;
-            speed(&mut list, None, [msg[3], msg[4]]);
+            match self.pro(&[0x31], 5, limit) {
+                Ok(msg) => reading.channels.push(speed(0, [msg[3], msg[4]])),
+                Err(e) => reading.broken = Some(e),
+            }
         } else {
             let msg = self.status(limit)?;
-            // The 690LC frame has no echo. Require the same firmware on
-            // every sample as well as an exact length and credible coolant.
-            if self.identity.firmware.as_ref() != Some(&firmware(version690(&msg))?) {
-                return Err(unexpected());
-            }
-            list.push(coolant(msg[10], msg[14])?);
-            speed(&mut list, Some(1), [msg[0], msg[1]]);
-            speed(&mut list, None, [msg[8], msg[9]]);
+            reading.coolant = Some(self.check690(&msg)?);
+            reading.channels.push(speed(1, [msg[0], msg[1]]));
+            reading.channels.push(speed(0, [msg[8], msg[9]]));
+        }
+        Ok(reading)
+    }
+}
+
+impl MeterDevice for Connection {
+    fn read(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
+        let reading = self.sample(limit)?;
+        if let Some(e) = reading.broken {
+            return Err(e);
+        }
+        let value = reading.coolant.ok_or_else(unexpected)?;
+        let mut list = vec![Measured { id: "coolant".into(), name: "Coolant".into(), kind: SensorKind::Temperature, value }];
+        for channel in reading.channels {
+            let Some(rpm) = channel.rpm else { continue };
+            let (id, name) = match channel.index {
+                0 => ("pump.rpm".into(), "Pump speed".into()),
+                n => (format!("fan{n}.rpm"), format!("Fan {n} speed")),
+            };
+            list.push(Measured { id, name, kind: SensorKind::Speed, value: f64::from(rpm) });
         }
         Ok(list)
     }

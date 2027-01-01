@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenLinkHub database/nexus/nexus.json, media-control button offsets and widths
 // and src/devices/nexus/nexus.go, SaveDeviceScreen, tileEdges and touchX (GPL-3.0-or-later).
+use super::design::{CODE, Design, SLOTS, Style};
 use nocue_core::{
     color::Rgb,
     device::{DeviceError, DeviceResult},
     option::{Choice, DeviceOption, OptionKind, OptionValue, Options},
 };
+use std::sync::Arc;
 
 // Preserve the original six slots at the midpoints of neighbouring buttons.
 pub(super) const EDGES: [usize; 6] = [109, 214, 319, 424, 529, 640];
@@ -33,9 +35,11 @@ const COOLING: [&str; 6] = ["coolant", "pump", "probe", "fan1", "fan2", "fan3"];
 const PERFORMANCE: [&str; 6] = ["cpu", "cpu.power", "cpu.clock", "gpu", "gpu.power", "gpu.clock"];
 const MEDIA: [&str; 6] = ["VOL -", "VOL +", "PLAY", "STOP", "PREVIOUS", "NEXT"];
 
-const WIDGETS: &[(&str, &str)] = &[
+pub(super) const WIDGETS: &[(&str, &str)] = &[
     ("cpu", "CPU temperature and load"),
     ("gpu", "GPU temperature and load"),
+    ("cpu.temp", "CPU temperature"),
+    ("gpu.temp", "GPU temperature"),
     ("cpu.load", "CPU load"),
     ("gpu.load", "GPU load"),
     ("cpu.gpu.power", "CPU and GPU power combined"),
@@ -45,6 +49,7 @@ const WIDGETS: &[(&str, &str)] = &[
     ("pump", "Pump speed"),
     ("memory", "Memory usage"),
     ("time", "Local time"),
+    ("time12", "12-hour clock"),
     ("date", "Date"),
     ("probe", "Temperature probe"),
     ("cpu.power", "CPU power"),
@@ -66,6 +71,8 @@ const WIDGETS: &[(&str, &str)] = &[
     ("fan10", "Fan 10"),
     ("fan11", "Fan 11"),
     ("fan12", "Fan 12"),
+    ("fan.min", "Slowest fan"),
+    ("fan.max", "Fastest fan"),
     ("memory1", "Memory temperature 1"),
     ("memory2", "Memory temperature 2"),
     ("memory3", "Memory temperature 3"),
@@ -95,6 +102,7 @@ pub(super) struct Page {
     widths: [usize; 6],
     labels: [String; 6],
     colors: [Rgb; 6],
+    designs: [Option<Arc<Design>>; 6],
 }
 
 impl Default for Page {
@@ -110,26 +118,43 @@ impl Default for Page {
             widths: [1; 6],
             labels: Default::default(),
             colors: ACCENTS,
+            designs: Default::default(),
         }
     }
 }
 
 pub(super) struct Cell<'a> {
-    pub kind: &'static str,
+    pub kind: &'a str,
     pub label: &'a str,
     pub accent: Rgb,
     pub right: usize,
+    pub style: Style,
 }
 
 impl Page {
+    pub fn is_saved(&self) -> bool {
+        SLOTS.contains(&self.selected)
+    }
+
+    pub fn design(&self) -> Option<&Design> {
+        let slot = SLOTS.iter().position(|&id| id == self.selected)?;
+        self.designs.get(slot)?.as_deref()
+    }
+
     // Drawing and tap handling must use exactly the same visible tiles and edges.
     pub fn cells(&self) -> impl Iterator<Item = Cell<'_>> {
         let custom = self.selected == "custom";
-        let count = if custom { self.count } else { 6 };
+        let count = if self.is_saved() {
+            0
+        } else if custom {
+            self.count
+        } else {
+            6
+        };
         let total: usize = self.widths.iter().take(count).sum();
         let weighted = custom && (count != 6 || self.widths != [self.widths[0]; 6]);
         let mut used = 0;
-        self.tiles().into_iter().zip(EDGES).take(count).enumerate().map(move |(i, (kind, edge))| {
+        let regular = self.tiles().into_iter().zip(EDGES).take(count).enumerate().map(move |(i, (kind, edge))| {
             // At most six weights of 1..=3. Even a 1 beside five 3s has 40 pixels.
             used += self.widths[i];
             Cell {
@@ -137,8 +162,16 @@ impl Page {
                 label: if custom { self.labels[i].trim() } else { "" },
                 accent: if custom { self.colors[i] } else { ACCENTS[i] },
                 right: if weighted { used * super::dashboard::WIDTH / total } else { edge },
+                style: if custom && self.history { Style::Chart } else { Style::Normal },
             }
-        })
+        });
+        regular.chain(self.design().into_iter().flat_map(|d| &d.tiles).map(|part| Cell {
+            kind: &part.kind,
+            label: &part.label,
+            accent: part.accent,
+            right: part.right,
+            style: part.style,
+        }))
     }
 
     fn tiles(&self) -> [&'static str; 6] {
@@ -179,10 +212,31 @@ impl View {
     }
 
     pub fn swipe(&mut self, forward: bool) {
-        let index = PAGES.iter().position(|p| p.0 == self.page.selected).unwrap_or(0);
-        let step = if forward { 1 } else { PAGES.len() - 1 };
-        self.page.selected = PAGES[(index + step) % PAGES.len()].0;
-        self.invalidate();
+        let pages = || PAGES.iter().map(|p| p.0).chain(SLOTS);
+        let current = pages().position(|id| id == self.page.selected).unwrap_or(0);
+        let mut candidates = pages().cycle().skip(current + 1).take(PAGES.len() + SLOTS.len() - 1).filter(|id| self.available(id));
+        let next = if forward { candidates.next() } else { candidates.last() };
+        if let Some(id) = next {
+            self.page.selected = id;
+            self.invalidate();
+        }
+    }
+
+    fn available(&self, id: &str) -> bool {
+        SLOTS.iter().position(|&s| s == id).is_none_or(|slot| self.page.designs[slot].is_some())
+    }
+
+    pub fn navigate(&mut self, kind: &str) {
+        match kind {
+            "next" => self.swipe(true),
+            "prev" => self.swipe(false),
+            _ => {
+                if let Some(&id) = SLOTS.iter().find(|&&id| id == kind && self.available(id)) {
+                    self.page.selected = id;
+                    self.invalidate();
+                }
+            }
+        }
     }
 
     pub fn set(&mut self, id: &str, value: &OptionValue) -> DeviceResult<()> {
@@ -202,8 +256,18 @@ impl View {
             (_, OptionValue::Choice(text)) if id.starts_with("nexus.label") && LABEL.fits(value) => {
                 self.page.labels[slot("nexus.label").ok_or_else(invalid)?].clone_from(text);
             }
+            (_, OptionValue::Choice(code)) if id.starts_with("nexus.page") => {
+                let index = slot("nexus.page").ok_or_else(invalid)?;
+                self.page.designs[index] = if code.is_empty() {
+                    None
+                } else {
+                    let design =
+                        Design::parse(code).ok_or_else(|| DeviceError::not_allowed("Paste a complete page code from the NEXUS editor."))?;
+                    Some(Arc::new(design))
+                };
+            }
             (LAYOUT, OptionValue::Choice(name)) => {
-                let page = PAGES.iter().find(|(key, _)| key == name).ok_or_else(invalid)?.0;
+                let page = PAGES.iter().map(|p| p.0).chain(SLOTS).find(|&id| id == name).ok_or_else(invalid)?;
                 self.start = Some(page);
                 self.page.selected = page;
             }
@@ -230,6 +294,11 @@ impl View {
             is_kept: false,
             reopens: false,
         };
+        let mut pages = choices(PAGES);
+        for (i, (id, design)) in SLOTS.iter().zip(&self.page.designs).enumerate() {
+            let name = design.as_ref().map_or("Empty", |d| d.name.as_str());
+            pages.push(Choice { id: (*id).into(), name: format!("Page {} · {name}", i + 1) });
+        }
         let mut options = vec![
             option(DISPLAY, "Show dashboard", super::NAME, OptionKind::Switch, Switch(self.page.enabled), Switch(false)),
             option(TOUCH, "Allow taps, swipes and media controls", super::NAME, OptionKind::Switch, Switch(self.page.touch), Switch(false)),
@@ -237,7 +306,7 @@ impl View {
                 LAYOUT,
                 "Starting page",
                 super::NAME,
-                OptionKind::Choice(choices(PAGES)),
+                OptionKind::Choice(pages),
                 Pick(self.start.unwrap_or("system").into()),
                 Pick("system".into()),
             ),
@@ -251,6 +320,17 @@ impl View {
             Number(self.page.brightness.into()),
             Number(100),
         ));
+        for (i, design) in self.page.designs.iter().enumerate() {
+            let n = i + 1;
+            options.push(option(
+                &format!("nexus.page{n}"),
+                &format!("Page {n} code"),
+                "NEXUS pages · Paste a code from the display editor",
+                CODE,
+                Pick(design.as_ref().map(|d| d.code.clone()).unwrap_or_default()),
+                Pick(String::new()),
+            ));
+        }
         let group = "NEXUS custom page";
         options.push(option(COUNT, "Visible tiles", group, number(1, 6, ""), Number(self.page.count as i32), Number(6)));
         options.push(option(HISTORY, "Show sensor history", group, OptionKind::Switch, Switch(self.page.history), Switch(false)));

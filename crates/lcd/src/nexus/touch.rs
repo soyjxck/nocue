@@ -249,6 +249,15 @@ impl Touch {
                 }
                 Some(Action::Tap(x)) => {
                     let Some(key) = index(x, &view.page) else { continue };
+                    // A page code cannot invoke a key assignment, even when a tile at
+                    // this position on a built-in page was assigned to a macro.
+                    if view.page.is_saved() {
+                        let tapped = view.page.cells().nth(key).map(|c| c.kind.to_owned());
+                        if let Some(kind) = tapped {
+                            view.navigate(&kind);
+                        }
+                        return Ok(None);
+                    }
                     if self.keys.get(key).is_some_and(|k| k.usual.is_some() || input.wanted.contains(&k.id)) {
                         return Ok(Some(KeyEvent { key, change: KeyChange::Clicked }));
                     }

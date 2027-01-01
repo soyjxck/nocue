@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Faults are applied at the HID boundary. The fake firmware only sees what
 //! the driver actually sent, including writes whose acknowledgement is lost.
+pub mod asetek;
+
 use super::{
     firmware::{Sim, seal},
     models::{Kind, Model},
@@ -10,7 +12,7 @@ use nocue_core::{
     hid::{HidConnection, HidInfo, HidSystem},
     limit::Limit,
 };
-use nocue_fakes::{Format, World};
+use nocue_fakes::{Format, Plug, World};
 use std::{
     sync::{
         Arc, Mutex,
@@ -167,7 +169,7 @@ impl Script {
     // Preserve the envelope, checksums and discovery handshake. This stream
     // reaches parsers that indiscriminate corruption would almost never reach.
     fn payload(&self, b: &mut [u8]) -> usize {
-        if b.len() < 5 {
+        if b.len() < 5 && self.model.consumer_report().is_none() {
             return b.len();
         }
         let mut rng = Random(self.seed.wrapping_add(self.count.fetch_add(1, Relaxed) as u64));
@@ -212,7 +214,10 @@ impl Script {
             Some(Format::Link) => 5,
             Some(Format::Session) => 6,
             Some(_) => 4,
+            None if self.model.consumer_report().is_some() => 1,
             None if self.model.kind == Kind::Hydro => 3,
+            None if self.model.kind == Kind::Scuf => 4,
+            None if self.model.kind == Kind::Asetek && self.model.pid >= 0x0c12 => 3,
             None if self.model.kind == Kind::Lcd => 6,
             None => 2,
         }
@@ -241,8 +246,9 @@ impl Script {
                 }
             }
             Lie::Wrong => {
-                b[header - 1] ^= 0x55;
-                b[header - 2] ^= 0x33;
+                for (byte, mask) in b[..header].iter_mut().rev().zip([0x55, 0x33]) {
+                    *byte ^= mask;
+                }
             }
             Lie::Short => {
                 let n = rng.index(b.len());
@@ -264,6 +270,7 @@ impl Script {
 pub struct Bus {
     world: World,
     script: Arc<Script>,
+    pub media: Option<Plug<Sim>>,
     pub pumps: Arc<AtomicU64>,
 }
 
@@ -271,9 +278,13 @@ impl Bus {
     pub fn new(model: Model, seed: u64, stage: Stage) -> Arc<Self> {
         let world = World::new();
         let pumps = Arc::new(AtomicU64::new(u64::MAX));
+        let mut media = None;
         for info in model.collections(serial(seed, stage), seed) {
             let firmware = Sim::new(model, info.input_len, pumps.clone());
-            world.plug(info, firmware);
+            let plug = world.plug(info, firmware);
+            if model.consumer_report().is_some() {
+                media = Some(plug);
+            }
         }
         let script = Arc::new(Script {
             model,
@@ -286,7 +297,7 @@ impl Bus {
             events: AtomicUsize::new(1),
             first: if stage == Stage::Open { Random(seed).index(5) } else { 0 },
         });
-        Arc::new(Self { world, script, pumps })
+        Arc::new(Self { world, script, media, pumps })
     }
     pub fn key_events(&self) {
         self.script.events.store(12, Relaxed);
@@ -331,7 +342,38 @@ impl HidConnection for Connection {
     fn info(&self) -> &HidInfo {
         self.inner.info()
     }
+    fn usb_version(&self) -> Option<u16> {
+        self.script.model.consumer_report().map(|_| 0x0123)
+    }
+    fn consumer_usages(&self, report: &[u8]) -> Option<Vec<u16>> {
+        let id = self.script.model.consumer_report()?;
+        assert_eq!(report.len(), self.info().input_len, "driver tried to decode a partial consumer report");
+        if self.closed.load(Relaxed) || self.script.lost.load(Relaxed) {
+            return None;
+        }
+        // Synthetic descriptor. 0x39 has a different bit order from the HS35.
+        // An unsupported usage is distinct from both a parser failure and a release.
+        let &[actual, bits, flags] = report else { return None };
+        if id == 6 {
+            assert_eq!(actual, id, "HS35 must ignore other report IDs before decoding");
+        }
+        if actual != id {
+            return None;
+        }
+        match flags {
+            0 => {
+                let mut usages = [0xe9, 0xea, 0xe2, 0xcd, 0xb5, 0xb6, 0xb1, 0xb7];
+                if id != 6 {
+                    usages.reverse();
+                }
+                Some(usages.into_iter().enumerate().filter_map(|(i, usage)| (bits & (1 << i) != 0).then_some(usage)).collect())
+            }
+            1 => Some(vec![0x1e9]),
+            _ => None,
+        }
+    }
     fn write(&self, b: &[u8], limit: &Limit) -> DeviceResult<()> {
+        assert!(self.script.model.consumer_report().is_none(), "write to a passive headset");
         self.script.check()?;
         self.inner.write(b, limit)?;
         if self.script.model.kind == Kind::Lcd || (self.script.model.kind == Kind::Legacy && b[1] != 0x0e) {
@@ -356,7 +398,7 @@ impl HidConnection for Connection {
             b.fill(0xf7);
             return Ok(b.len());
         }
-        if self.info().output_len == 0 {
+        if self.info().output_len == 0 && s.model.consumer_report().is_none() {
             let b = &mut b[..self.info().input_len];
             let Ok(i) = s.events.try_update(Relaxed, Relaxed, |v| v.checked_sub(1)) else {
                 return Err(DeviceError::timeout("No key report."));
@@ -398,12 +440,14 @@ impl HidConnection for Connection {
         Ok(s.corrupt(&mut b[..n], fault))
     }
     fn set_feature(&self, b: &[u8], limit: &Limit) -> DeviceResult<()> {
+        assert!(self.script.model.consumer_report().is_none(), "feature write to a passive headset");
         self.script.check()?;
         self.inner.set_feature(b, limit)?;
         self.output_ack(limit)?;
         Ok(())
     }
     fn get_feature(&self, b: &mut [u8], limit: &Limit) -> DeviceResult<()> {
+        assert!(self.script.model.consumer_report().is_none(), "feature request to a passive headset");
         self.inner.get_feature(b, limit)?;
         let count = if self.script.payloads {
             self.script.payload(b)

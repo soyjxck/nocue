@@ -42,6 +42,7 @@ pub mod ids {
     pub const COOLER_PROBE: &str = "cooler.probe";
     pub const PUMP_RPM: &str = "cooler.pump.rpm";
     pub const CPU_TEMPERATURE: &str = "cpu.temperature";
+    pub const CPU_GPU_TEMPERATURE: &str = "cpu-gpu.temperature";
     pub const CPU_LOAD: &str = "cpu.load";
     pub const CPU_CLOCK: &str = "cpu.clock";
     pub const CPU_POWER: &str = "cpu.power";
@@ -67,6 +68,41 @@ pub mod ids {
 
 /// Sensor id to value. A sensor that failed or does not exist is simply absent: never 0, never a stale number.
 pub type Values = BTreeMap<String, f64>;
+
+/// Include CPU and GPU cores, excluding memory and hot spots. The cooling controller
+/// must see a missing reading when one component drops out of a mixed source.
+pub fn add_chip_max(sensors: &mut Vec<SensorInfo>, values: &mut Values) {
+    use ids::{CPU_GPU_TEMPERATURE, CPU_TEMPERATURE, GPU_TEMPERATURE};
+    let gpu = |id: &str| {
+        id == GPU_TEMPERATURE
+            || id
+                .strip_prefix("gpu.")
+                .and_then(|id| id.strip_suffix(".temperature"))
+                .is_some_and(|index| !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()))
+    };
+    let mut cpu = false;
+    let mut graphics = false;
+    let mut hottest = Some(0.0_f64);
+    for sensor in sensors.iter().filter(|s| s.kind == SensorKind::Temperature) {
+        if sensor.id == CPU_TEMPERATURE {
+            cpu = true;
+        } else if gpu(&sensor.id) {
+            graphics = true;
+        } else {
+            continue;
+        }
+        let value = values.get(&sensor.id).copied().filter(|v| v.is_finite() && *v > 0.0);
+        hottest = hottest.zip(value).map(|(a, b)| a.max(b));
+    }
+    sensors.retain(|s| s.id != CPU_GPU_TEMPERATURE);
+    values.remove(CPU_GPU_TEMPERATURE);
+    if cpu && graphics {
+        sensors.push(SensorInfo::new(CPU_GPU_TEMPERATURE, "Hotter of CPU and GPU", SensorKind::Temperature));
+        if let Some(value) = hottest {
+            values.insert(CPU_GPU_TEMPERATURE.into(), value);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SensorSnapshot {

@@ -1,15 +1,80 @@
-# Headset EQ and surround for Equalizer APO
+# Headset EQ and headphone mixes
 
-Open [index.html](index.html) locally in a current browser. The whole editor is in that file. It needs no server, account or running noCUE service. It creates text files for **Equalizer APO 1.2.1 or later** on Windows. The preview uses your browser’s normal audio output. Applying an export to other programs requires an existing Equalizer APO setup on the headset output. The editor installs nothing and never changes the system configuration.
+Open [index.html](index.html) locally in a current browser. The whole editor is in that file. It needs no server, account or running noCUE service. It installs nothing and leaves your system configuration alone.
+
+| Goal | What to use |
+| --- | --- |
+| Compare settings with a local track | **Choose audio** in the browser |
+| Reuse your adjustments with other presets | **Listening profile** and a local .profile.json file |
+| Make an equalized WAV copy | **Keep channel layout**, the .txt preset and the standalone noCUE filter |
+| Filter stereo samples from a playback host | **Keep channel layout**, the .txt preset and `nocue-eq --stream` |
+| Apply EQ to a single Windows output across apps | **noCUE Audio → Apply EQ to one output** with Equalizer APO already enabled |
+| Temporarily use a playback device’s own equalizer | **noCUE Audio → Inspect this device’s driver EQ**, then **Try a temporary driver EQ** if supported |
+| Listen to Windows apps through a second output | **noCUE Audio** with a stereo .txt preset or CamillaDSP with a .yml export |
+| Apply EQ or a headphone mix to one endpoint | The .txt preset and **Equalizer APO 1.2.1 or later** |
+
+## Single-output EQ on Windows
+
+In the installed 0.4.0 preview, go to **Settings → Audio and onboard profiles**. **Edit EQ** opens the browser editor. Use **Keep channel layout** and download a .txt preset. **Open noCUE Audio** opens the playback menu. You can also launch **noCUE Audio** from Start or run the commands below from the installation directory. Both single-output options offer the built-in Dialogue preset if you leave the path blank.
+
+Pick one method and turn down the volume before switching. Other filters can compound the result.
+
+### Apply a preset with Equalizer APO
+
+1. Enable [Equalizer APO](https://sourceforge.net/p/equalizerapo/wiki/Documentation/) for the intended playback device first. Close other EQ editors. The helper uses the standard `%ProgramFiles%\EqualizerAPO\config\config.txt` installation and requires a writable UTF-8 configuration. For a different location, use the manual steps below.
+2. Choose **Apply EQ to one output**. Enter the preset path or press Enter for Dialogue. Choose the playback device. Check the output name and the configuration path before typing `APPLY`.
+3. Listen at low volume. The [Device and Stage commands](https://sourceforge.net/p/equalizerapo/wiki/Configuration%20reference/) select the playback GUID and post-mix stage. The change persists across restarts and can affect everyone using that output. Existing filters remain active. Applications using exclusive or direct audio paths may bypass system effects.
+4. To switch, apply another preset. Each change replaces just the final noCUE section and keeps a dated recovery copy beside the file. To remove the section, choose **Remove noCUE filters** and type `REMOVE`. If the section moved or was edited, review the file and recovery copy manually. Other programs can also edit this file, so avoid concurrent changes.
+
+```powershell
+.\nocue-audio.exe --system-status
+.\nocue-audio.exe --system
+.\nocue-audio.exe --system-off
+```
+
+The helper checks the resulting file and backup. A checksum detects accidental changes to the noCUE section. Finish any other noCUE Audio operation in this Windows session before editing. The helper cannot confirm that the audio engine loaded Equalizer APO. If the sound stays unchanged, check the playback endpoint and the APO’s device selection. noCUE never installs a driver.
+
+### Try the playback driver’s equalizer
+
+```powershell
+.\nocue-audio.exe --driver-status
+.\nocue-audio.exe --driver
+```
+
+Choose the headset each time. Status reads the [driver’s frequency bands](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/ksproperty-audio-eq-bands) and reported levels. Many playback drivers expose no usable equalizer. Changes require a single unambiguous path, matching stereo settings without boost, known ranges and verified readback.
+
+When the EQ is adjustable, status shows the range and step size both channels can use. Windows allows [independent channels to have different limits and steps](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/exposing-multichannel-nodes). If one uses 0.5 dB steps and the other 0.75 dB, noCUE uses 1.5 dB steps on both. Linked channels must report identical ranges. noCUE interpolates the ten preset gains onto the reported band centres, applies headroom and rounds toward the next shared cut. If a cut exceeds either channel’s limits, reduce it in the editor and export again.
+
+Review the current and proposed settings. Type `APPLY` to try them and **press Enter to restore the previous settings**. Keep this window open and leave the device connected. The helper rereads both channels before changes and checks [actual levels](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/ksproperty-audio-eq-level) after each write. It skips restoring an altered channel if doing so could overwrite another change. A simultaneous change, driver failure, forced exit or disconnect can leave settings in effect. Check the driver’s controls if restoration is uncertain. This path has only been tested with simulated drivers.
+
+## Listen through a second Windows output
+
+Version 0.4.0 includes **noCUE Audio**. It uses [WASAPI loopback](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) to process the shared playback mix on one Windows output and send a stereo copy to another. This includes notifications and calls routed to the source. It never opens a microphone, saves audio, or changes your default output.
+
+1. Choose a spare playback output for Windows apps, such as a monitor with its speakers switched off. Leave the playback device enabled. The original output keeps playing. Check that no other software routes the headset back to this output.
+2. Turn down the headset volume. Open **noCUE Audio** from Start, then choose **Play a filtered copy on a second output**, or run `nocue-audio.exe --route "C:\Music\My preset.txt"`. Use `nocue-audio.exe --list` to list active playback devices without starting a stream.
+3. Select the source number, then the headset number. Check both names and type `PLAY`. Press Enter to stop. If a device disconnects, reconnect it and choose both outputs again.
+
+The helper requests shared 48 kHz stereo and buffers audio to compensate for different device clocks. This adds latency. Only one route can run in a Windows session. Apps using another output, protected streams and exclusive playback can bypass this mix. For in-place processing on a single output, use the Equalizer APO instructions below.
 
 ## Find your sound
 
 1. Start with **Flat** or another preset below. Turn down your volume and disable any existing EQ on the playback device to avoid applying the same adjustments twice.
 2. Choose a familiar local audio file and press play. It loops inside this tab. No audio is uploaded, saved in the preset or sent to the noCUE service. Use **Remove** to stop and release the file.
-3. Choose **Compare five pairs**. Switch between A and B while the file plays, then select the one you like. **No preference** keeps those two bands unchanged. **Back** repeats a pair. **Cancel** discards the entire comparison.
+3. Choose **Compare five pairs** for broad adjustments or **Refine ten bands** for individual frequencies. Switch between A and B while the file plays, then select the one you like. **No preference** keeps the current gains. **Back** repeats a pair. **Cancel** discards the entire comparison.
 4. Compare **Original** with **Tuned**. **Use this EQ** copies the tuned result to the sliders. To keep it, download the preset. **Bypass EQ** lets you listen without these filters.
 
-Each round varies two adjacent bands by up to 3 dB in randomized order. The master gain stays fixed across all five comparisons and the review. The ten peaking filters approximate the exported graphic EQ. Crossfeed and multichannel mixing are export-only. This is a preference exercise, independent of SoundID.
+The five-pair test varies two adjacent bands by up to 3 dB. The ten-pair test varies one band by up to 1.5 dB. Try the second after accepting a first pass. The order within each pair is randomized. The master gain stays fixed through each test and its review. These comparisons are independent of SoundID.
+
+## Keep a listening profile
+
+1. Choose a starting EQ. Accept your first comparison with **Use this EQ** to create a profile automatically. To tune without playing a track, choose **Start profile** and adjust the sliders.
+2. With the profile on, sliders and accepted comparisons update your preferences. The preset buttons change the starting EQ underneath them. For example, a +2 dB preference at 32 Hz gives +2 dB on Flat and +6 dB on Bass. Gains stop at ±12 dB. The editor lists bands that reached that limit and keeps the original adjustment for other presets.
+3. Choose **Use base EQ** to hear the starting point. **Apply profile** adds your adjustments back once. While the profile is off, editing and comparing change only the base EQ.
+4. Name the profile and select **Download profile**. The .profile.json file contains a format version, a name and ten adjustments in dB. The audio, output names, mix, trim and starting EQ stay out of the file. Save before replacing the profile or closing the tab.
+5. On another visit, use **Open profile**, pick your starting EQ and select **Apply profile**. Opening a profile leaves it off. **Clear profile** forgets the adjustments and leaves the current slider positions in place.
+
+For playback, use **Download .txt** with the profile on. Both .txt and CamillaDSP exports include the final gains. Opening a .txt switches the profile off so the editor doesn’t apply it twice. Profiles record your preferences and do not measure hearing thresholds.
 
 ## Make a preset
 
@@ -19,7 +84,54 @@ Each round varies two adjacent bands by up to 3 dB in randomized order. The mast
 
 To start with a ready-made file, use [Dialogue EQ](noCUE-Dialogue.txt), [5.1 to headphones](noCUE-Surround-51.txt) or [7.1 to headphones](noCUE-Surround-71.txt). The two surround examples leave the EQ flat.
 
-## Apply and undo
+## Filter a WAV file with noCUE
+
+The standalone Rust tool reads a noCUE **Keep channel layout** .txt export and a stereo 16-bit PCM WAV file at 44.1–192 kHz. It writes a new WAV file without opening an audio device. Existing output files are refused. The output keeps the sample rate and frame count and drops additional metadata.
+
+The 0.4.0 installer includes `nocue-eq.exe` beside the desktop app. The 0.3.0 download predates this tool. To build it separately from source, run `cargo build -j1 --release --locked -p nocue-headset --bin nocue-eq`. With the executable and inputs in the same directory, run
+
+```powershell
+.\nocue-eq.exe noCUE-Dialogue.txt input.wav output.wav
+```
+
+If the tool reports clipping, increase **Extra gain reduction**, download a fresh preset and choose another output filename.
+
+## Stream stereo PCM through noCUE
+
+Configure a playback host to run the same tool with **binary** stdin and stdout pipes. For a 48 kHz float stream, use
+
+```text
+nocue-eq.exe --stream noCUE-Dialogue.txt f32le 48000
+```
+
+Choose a **Keep channel layout** preset. Send raw stereo frames with the left sample first, followed by the right. Read the same format and frame count from stdout. Keep stderr separate for diagnostics. The host handles decoding, buffering, timing and playback. The filter opens no audio endpoint and does not capture Windows sound.
+
+| Format | Little-endian sample | Bytes per frame |
+| --- | --- | --- |
+| `s16le` | Signed 16-bit integer | 4 |
+| `f32le` | 32-bit float, −1 to +1 | 8 |
+
+Use the actual rate in Hz, from 44100 to 192000. The tool checks the format argument and rate. Raw audio has no header, so it cannot detect a wrong channel count, byte order or rate. Keep WAV headers and text conversions out of the pipes.
+
+Send small blocks and drain output as you write. Each read processes up to 256 frames and flushes all complete frames immediately. Partial frames carry over to the next read. Close stdin to finish and check the exit code. A partial final frame or an I/O error fails the stream, and earlier frames may already have reached the host. Restart for a new track, seek, preset or format change.
+
+The streaming filter replaces non-finite float samples with zero and clamps out-of-range inputs before EQ. If a sample peak would exceed full scale after EQ, it reduces both channels together immediately, with a 50 ms recovery time constant. This sample peak limiter has no lookahead and cannot detect peaks between samples. The tool reports input corrections and overloads on stderr at the end. Reduce the source level or increase **Extra gain reduction** if these recur.
+
+Rust hosts can use `nocue_headset::equalizer::Equalizer::from_preset(rate, text)?.into_stream()` directly. Pass successive mutable slices of `[f32; 2]` to `process`, read `counts()` for diagnostics and call `reset()` on seek or track change. The processing loop allocates no memory and performs no I/O. The existing WAV path and plain `Equalizer::process` still hard-clip over-range output and count clipped samples.
+
+## Apply stereo EQ across Windows apps with CamillaDSP
+
+This option uses [CamillaDSP 4.1’s WASAPI loopback](https://github.com/HEnquist/camilladsp/blob/v4.1.3/backend_wasapi.md#loopback-capture). It requires CamillaDSP and two distinct stereo **playback** devices. The spare output also plays the original audio. Use one with no speakers or headphones connected. Skip this option if you have only one output.
+
+1. In Windows Sound, note your original default output. Set both the spare device and the headset to the same stereo rate of 44.1, 48 or 96 kHz. Turn down playback volume and disable other EQ.
+2. In the editor, choose **Keep channel layout**. Open **Apply EQ across Windows apps with CamillaDSP**, enter the exact Windows playback names and select the matching rate. Check the preview. **Download .yml** includes the two device names. Save the .txt file separately if you want to reopen the EQ.
+3. In the folder with CamillaDSP and the downloaded configuration, check it with `.\camilladsp.exe --check "noCUE-Headset.yml"`. Use the actual filename. Continue only if the check passes.
+4. Set the spare output as the Windows default and run `.\camilladsp.exe "noCUE-Headset.yml"`. Keep it running. Apps using that output pass through the EQ to the headset. Apps playing directly on other outputs bypass this route. Processing adds latency.
+5. To undo, stop CamillaDSP and restore the original Windows output. If the headset disconnects or CamillaDSP closes, apps may continue playing to the spare output until you change it back.
+
+The [configuration](https://github.com/HEnquist/camilladsp/blob/v4.1.3/README.md#configuration) uses JSON syntax within YAML. It selects named devices in shared mode with playback loopback, stereo filters and asynchronous rate adjustment. The editor cannot inspect Windows devices or verify the route. The native filter, Web Audio preview and CamillaDSP export use peaking filters with Q 1.4. The preview applies another 6 dB of reduction for listening. Equalizer APO uses its own graphic EQ, so the response can differ.
+
+## Apply and undo in Equalizer APO
 
 1. Turn down playback volume before changing filters. Back up your Equalizer APO `config.txt`. The usual folder is `C:\Program Files\EqualizerAPO\config`. Place your exported file beside it.
 2. In Equalizer APO’s Configuration Editor, go to the end of the configuration. Add a **Device** selector for the specific headset playback endpoint. Verify the selection before saving. Without this selector the filters can affect other outputs.
@@ -45,8 +157,8 @@ The EQ preamp subtracts the largest positive band gain plus **Extra gain reducti
 
 ## Scope and verification
 
-The available references establish PC processing. [OpenLinkHub’s HS80 MAX driver](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/devices/hs80maxW/hs80maxW.go#L1143) passes ten bands to its [PipeWire engine](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/audio/audio.go). The VOID ELITE Wireless USB capture for receiver `0A55` recorded no commands for EQ or 7.1. The [HeadsetControl capability table](https://github.com/Sapd/HeadsetControl#supported-devices) also lists no Corsair EQ controls. We have no verified headset command for these settings. The exported presets stay on the PC. They do not travel with the headset, map its wheel, or add device controls to the Windows app.
+The native EQ adapts the filter math and frequency centres from Nikola Jurkovic’s [OpenLinkHub audio engine](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/audio/audio.c) (GPL-3.0-or-later). Its [HS80 MAX driver](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/devices/hs80maxW/hs80maxW.go#L1143) applies EQ through PipeWire. The VOID ELITE Wireless USB capture for receiver `0A55` recorded no commands for EQ or 7.1. The presets stay on the PC. Where Windows delivers the recorded button events, noCUE can assign the VOID ELITE EQ press as a button. It does not cycle these files automatically.
 
 [Sonarworks describes SoundID for Corsair](https://support.sonarworks.com/hc/en-us/articles/20425921164562-SoundID-enabled-Corsair-HS65-SURROUND-and-Corsair-HS65-WIRELESS) as an iCUE feature. We found no public interface for reading or applying those profiles. This editor does not link to SoundID or reproduce its tests.
 
-The files use [Equalizer APO commands](https://sourceforge.net/p/equalizerapo/wiki/Configuration%20reference/) and [virtual channels](https://sourceforge.net/p/equalizerapo/discussion/general/thread/dc6ef44e/). Run `node --test --test-concurrency=1 integrations/audio/test.cjs integrations/audio/listening.test.cjs` from the repository root with Node.js 22 or later. Tests simulate the editor, Web Audio playback controls, comparison choices, file round trips, invalid input, channel routing and gain at zero frequency. No live browser, Equalizer APO installation, headset or listening test was used.
+The .txt files use [Equalizer APO commands](https://sourceforge.net/p/equalizerapo/wiki/Configuration%20reference/) and [virtual channels](https://sourceforge.net/p/equalizerapo/discussion/general/thread/dc6ef44e/). From the repository root run `node --test --test-concurrency=1 integrations/audio/test.cjs integrations/audio/listening.test.cjs` with Node.js 22 or later and `cargo test -j1 --locked -p nocue-headset -- --test-threads=1`. Tests cover simulated headset reports, frequency response, fragmented PCM reads, short writes, overload recovery, in-memory WAV files, editor controls, A/B choices, profile reuse, invalid input and export structure. Run `cargo test -j1 --locked -p nocue-audio driver_eq -- --test-threads=1` for simulated driver ranges, confirmation, readback and restoration. Live playback, host latency, CamillaDSP, Equalizer APO and headset behaviour remain unverified.

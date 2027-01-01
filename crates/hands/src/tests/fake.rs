@@ -62,6 +62,7 @@ impl Drop for Folder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Input(Code, bool),
+    Move(i16, i16),
     Volume(Press),
     Open(String),
 }
@@ -74,6 +75,11 @@ pub fn up(press: Press) -> Action {
 }
 
 pub struct Recorder {
+    pub front: Mutex<String>,
+    pub registered: Mutex<Vec<u16>>,
+    pub conflict: Mutex<Option<u16>>,
+    pub pending: Mutex<std::collections::VecDeque<u16>>,
+    pub modified: AtomicBool,
     pub session: Mutex<Session>,
     pub elevated: AtomicBool,
     pub limit: AtomicUsize,
@@ -86,6 +92,11 @@ pub struct Recorder {
 impl Default for Recorder {
     fn default() -> Self {
         Self {
+            front: Mutex::default(),
+            registered: Mutex::default(),
+            conflict: Mutex::default(),
+            pending: Mutex::default(),
+            modified: AtomicBool::default(),
             session: Mutex::new(Session::Active(2)),
             elevated: AtomicBool::new(false),
             limit: AtomicUsize::new(usize::MAX),
@@ -94,6 +105,30 @@ impl Default for Recorder {
             actions: Mutex::new(Vec::new()),
             threads: Mutex::new(Vec::new()),
         }
+    }
+}
+
+impl crate::remap::Hotkeys for Recorder {
+    fn in_front(&self, program: &str) -> bool {
+        *lock(&self.front) == program && !self.elevated_foreground()
+    }
+    fn register(&self, key: u16) -> bool {
+        if *lock(&self.conflict) == Some(key) {
+            return false;
+        }
+        lock(&self.registered).push(key);
+        true
+    }
+    fn unregister(&self, key: u16) -> bool {
+        lock(&self.registered).retain(|&k| k != key);
+        true
+    }
+    fn next_hotkey(&self) -> Result<Option<u16>, ()> {
+        thread::sleep(Duration::from_millis(2));
+        Ok(lock(&self.pending).pop_front())
+    }
+    fn modified(&self) -> bool {
+        self.modified.load(Ordering::Acquire)
     }
 }
 
@@ -115,6 +150,9 @@ impl Desktop for Recorder {
     }
     fn volume(&self, press: Press) {
         lock(&self.actions).push(Action::Volume(press));
+    }
+    fn move_mouse(&self, x: i16, y: i16) {
+        lock(&self.actions).push(Action::Move(x, y));
     }
     fn open(&self, target: &str) {
         lock(&self.actions).push(Action::Open(target.into()));

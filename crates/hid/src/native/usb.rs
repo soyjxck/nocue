@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// USBXpress CTS, endpoints and query IDs from liquidctl/driver/{asetek,asetek_pro}.py
+// USBXpress CTS, endpoints, queries and cooling commands from liquidctl/driver/{asetek,asetek_pro}.py
 // and OpenLinkHub src/devices/{hydro,platinum,psudongle} (both GPL-3.0-or-later).
 //! Windows interfaces already bound to WinUSB or a serial port driver.
-//! No USB driver installation, device resets, mode changes or pairing.
+//! No USB driver installation, device resets, flash writes or pairing.
 use super::{Operation, check, failure, transfer};
 use nocue_core::{
     device::{DeviceError, DeviceResult},
@@ -40,7 +40,7 @@ fn product(instance: &str) -> Option<u16> {
     }
     let hardware = parts.next()?.to_ascii_uppercase();
     let code = hardware.strip_prefix("VID_1B1C&PID_")?;
-    if code.len() != 4 || parts.next()?.is_empty() || parts.next().is_some() {
+    if code.len() != 4 || !code.bytes().all(|b| b.is_ascii_hexdigit()) || parts.next()?.is_empty() || parts.next().is_some() {
         return None;
     }
     let product = u16::from_str_radix(code, 16).ok()?;
@@ -302,11 +302,34 @@ fn permitted(pid: u16, request: &[u8]) -> bool {
                         | [0x54, 0x5a, 0x56, 0x5a, 0x55, 0x69, 0x55, 0x56, 0x55, 0x6a, 0x55, 0x59, 0x55, 0x6a, 0x96, 0]
                 )
         }
-        0x0c02 | 0x0c03 | 0x0c07 => matches!(request,[0x20, rest @ ..] if rest.len() == 31 && rest.iter().all(|&b| b == 0)),
-        0x0c08..=0x0c0a => request == [0x20],
-        0x0c12 | 0x0c13 | 0x0c15 => matches!(request, [0xaa | 0xa9 | 0x31 | 0x33] | [0x41, 0..=1]) || pid == 0x0c12 && request == [0x41, 2],
+        0x0c02 | 0x0c03 | 0x0c07..=0x0c0a => match request {
+            [0x20, padding @ ..] if pid < 0x0c08 => padding == [0; 31],
+            [0x20] | [0x13, 0x32..=0x42] => true,
+            [0x11, 0, data @ ..] => permitted_curve(data, 6),
+            _ => false,
+        },
+        0x0c12 | 0x0c13 | 0x0c15 => {
+            let fans = if pid == 0x0c12 { 3 } else { 2 };
+            match request {
+                [0xaa | 0xa9 | 0x31 | 0x33] | [0x32, 0..=2] => true,
+                [0x41, fan] => *fan < fans,
+                [0x40, fan, data @ ..] => *fan < fans && permitted_curve(data, 7),
+                _ => false,
+            }
+        }
         _ => false,
     }
+}
+
+// These coolers run the curve on their own. Require full speed by 60 °C even if the host disappears.
+// The two tables have equal length. Only the full-speed padding may repeat a temperature.
+fn permitted_curve(data: &[u8], count: usize) -> bool {
+    let Some((temperatures, duties)) = data.split_at_checked(count) else { return false };
+    duties.len() == count
+        && duties.last() == Some(&100)
+        && duties.is_sorted()
+        && temperatures.last().is_some_and(|&last| last <= 60)
+        && temperatures.array_windows().zip(duties).all(|([left, right], &duty)| left < right || (*left, *right, duty) == (60, 60, 100))
 }
 
 // Encoded LINK bridge queries from OpenLinkHub src/devices/psudongle/psudongle.go (GPL-3.0-or-later).
@@ -336,7 +359,7 @@ impl UsbConnection for Port {
         }
         let (write, read) = if let Some(usb) = &self.interface {
             if !permitted(usb.pid, request) {
-                return Err(DeviceError::not_allowed("Only USB status queries are allowed."));
+                return Err(DeviceError::not_allowed("This USB command is not allowed for this device."));
             }
             (Operation::Usb(usb, Command::Write(request)), Operation::Usb(usb, Command::Read(reply)))
         } else {
@@ -385,6 +408,7 @@ mod tests {
         for id in [
             r"USB\VID_1B1C&PID_0C12&MI_00\xyz",
             r"USB\VID_1B1C&PID_0C12F\x",
+            r"USB\VID_1B1C&PID_+C08\x",
             r"USB\VID_1B1C&PID_0C14\x",
             r"HID\VID_1B1C&PID_0C12\x",
             r"USB\VID_0000&PID_0C12\x",
@@ -393,13 +417,94 @@ mod tests {
         }
     }
     #[test]
-    fn bulk_settings_and_unknown_commands_are_rejected() {
-        for byte in 0..=255 {
-            assert_eq!(permitted(0x0c08, &[byte]), byte == 0x20);
-            assert_eq!(permitted(0x0c15, &[byte]), matches!(byte, 0xaa | 0xa9 | 0x31 | 0x33));
+    fn only_exact_queries_and_bounded_pump_settings_pass_the_short_command_filter() {
+        let mut padded = [0; 32];
+        padded[0] = 0x20;
+        for pid in [0x0c02, 0x0c03, 0x0c07, 0x0c08, 0x0c09, 0x0c0a, 0x0c12, 0x0c13, 0x0c15] {
+            let pro = pid >= 0x0c12;
+            assert_eq!(permitted(pid, &padded), pid < 0x0c08);
+            assert!(!permitted(pid, &padded[..31]));
+            for command in 0..=255 {
+                let read = if pro { matches!(command, 0xaa | 0xa9 | 0x31 | 0x33) } else { pid >= 0x0c08 && command == 0x20 };
+                assert_eq!(permitted(pid, &[command]), read);
+                for value in 0..=255 {
+                    let allowed = if pro {
+                        command == 0x32 && value <= 2 || command == 0x41 && (value <= 1 || pid == 0x0c12 && value == 2)
+                    } else {
+                        command == 0x13 && (0x32..=0x42).contains(&value)
+                    };
+                    assert_eq!(permitted(pid, &[command, value]), allowed, "{pid:04X} {command:02X} {value:02X}");
+                }
+            }
+            for packet in [[0x42, 0, 50], [0x12, 0, 80], [0x13, 0x42, 0], [0x32, 2, 0], [0x21, 0, 0]] {
+                assert!(!permitted(pid, &packet));
+            }
         }
-        assert!(permitted(0x0c12, &[0x41, 2]));
-        assert!(!permitted(0x0c13, &[0x41, 2]));
-        assert!(!permitted(0x0c15, &[0x42, 0, 50]));
+        padded[31] = 1;
+        assert!(!permitted(0x0c02, &padded));
+    }
+
+    #[test]
+    fn self_driving_profiles_are_model_and_channel_specific() {
+        let mut legacy = [0x11, 0, 20, 30, 40, 50, 60, 60, 40, 40, 70, 100, 100, 100];
+        let mut pro = [0x40, 0, 10, 20, 30, 35, 40, 45, 50, 25, 30, 40, 60, 70, 90, 100];
+        for pid in [0x0c02, 0x0c03, 0x0c07, 0x0c08, 0x0c09, 0x0c0a] {
+            assert!(permitted(pid, &legacy));
+            assert!(!permitted(pid, &pro));
+        }
+        legacy[1] = 1;
+        assert!(!permitted(0x0c08, &legacy));
+        legacy[1] = 0;
+        for pid in [0x0c12, 0x0c13, 0x0c15] {
+            assert!(!permitted(pid, &legacy));
+            for fan in 0..=255 {
+                pro[1] = fan;
+                assert_eq!(permitted(pid, &pro), fan <= 1 || pid == 0x0c12 && fan == 2);
+            }
+        }
+        pro[1] = 0;
+        for pid in [0x0c04, 0x0c14, 0x0c2d, AXI, AX1500I, AX1600I] {
+            for request in [&legacy[..], &pro[..], &[0x13, 0x42], &[0x32, 2]] {
+                assert!(!permitted(pid, request));
+                assert!(!permitted_serial(request));
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_or_unsafe_curves_are_blocked_before_transfer() {
+        for (pid, command, points) in [(0x0c09, 0x11, 6), (0x0c12, 0x40, 7)] {
+            let mut curve = vec![command, 0];
+            curve.extend_from_slice(&[20, 30, 40, 50, 60, 60, 60][..points]);
+            curve.extend_from_slice(&[30, 40, 60, 90, 100, 100, 100][..points]);
+            assert!(permitted(pid, &curve));
+            for n in 0..curve.len() {
+                assert!(!permitted(pid, &curve[..n]));
+            }
+            for (index, bad) in [
+                (3, 19),
+                (3, 20),
+                (5, 60),
+                (6, 61),
+                (points + 1, 61),
+                (points + 3, 25),
+                (points + 6, 99),
+                (points + 6, 101),
+                (curve.len() - 1, 99),
+                (curve.len() - 1, 101),
+            ] {
+                let mut changed = curve.clone();
+                changed[index] = bad;
+                assert!(!permitted(pid, &changed), "{changed:?}");
+            }
+            let mut slow = curve.clone();
+            for (i, degree) in slow[2..points + 2].iter_mut().enumerate() {
+                *degree = 25 + i as u8;
+            }
+            slow[points + 2..].fill(99);
+            assert!(!permitted(pid, &slow));
+            curve.push(0);
+            assert!(!permitted(pid, &curve));
+        }
     }
 }

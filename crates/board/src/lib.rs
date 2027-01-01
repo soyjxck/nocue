@@ -6,6 +6,7 @@ mod inventory;
 mod memory;
 mod models;
 mod pawn;
+pub mod pwm;
 mod sensors;
 
 pub use memory::MemoryConnector;

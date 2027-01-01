@@ -18,11 +18,12 @@ pub(crate) struct Stroke {
     pub down: bool,
 }
 
-pub(crate) trait Desktop: Send + Sync {
+pub(crate) trait Desktop: crate::remap::Hotkeys + Send + Sync {
     fn session(&self) -> Session;
     fn elevated_foreground(&self) -> bool;
     /// The number of events Windows accepted, in order.
     fn input(&self, strokes: &[Stroke]) -> usize;
+    fn move_mouse(&self, x: i16, y: i16);
     fn volume(&self, press: Press);
     fn open(&self, target: &str);
 }

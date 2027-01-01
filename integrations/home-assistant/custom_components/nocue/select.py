@@ -7,7 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import NoCueConfigEntry
-from .entity import NoCueControl
+from .entity import NoCueControl, discover
 
 
 async def async_setup_entry(
@@ -17,6 +17,15 @@ async def async_setup_entry(
         NoCueSelect(entry, "profile", "Base cooling profile"),
         NoCueSelect(entry, "effect", "Lighting effect"),
     ])
+
+    def optional() -> dict[str, str]:
+        data = entry.runtime_data.data
+        labels = {key: name + " effect" for key, name in data.zone_names.items()}
+        if "lcdFace" in data.choices:
+            labels.update(lcdFace="Default LCD face", lcdRotation="Default LCD rotation")
+        return labels
+
+    discover(entry, async_add_entities, optional, NoCueSelect)
 
 
 class NoCueSelect(NoCueControl, SelectEntity):

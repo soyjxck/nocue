@@ -8,6 +8,10 @@
 // setupPerformance, setAutoBrightness and setupFlashTap. SCIMITAR power and brightness and K100 AIR sleep from the iCUE protocol notes
 // in kodiakdirus/OpenLinkHub docs/icue-protocol-findings.md (GPL-3.0-or-later).
 // Numeric X and Y property IDs checked against ckb-next src/daemon/bragi_proto.h (GPL-2.0). No code copied.
+// FlashTap selections from OpenLinkHub src/devices/{k70max,k70protkl,clipperpromini60,galleon100sd,vanguard96,vanguard96pro,
+// vanguard96W,vanguard96WU,vanguard99airW,vanguard99airWU}/*.go ProcessGetKeyboardKeys, noFlashTapSet, setupFlashTap
+// and database/keyboard/*.json (Nikola Jurkovic, GPL-3.0-or-later).
+// Sniper lighting from OpenLinkHub src/devices/{m65rgbultra,m65rgbultraWU,m65rgbultraW}/*.go getSniperColor (GPL-3.0-or-later).
 //! What the user can set, and where the device keeps it.
 //!
 //! A device is asked for every setting before it is offered. One that it does not know is left out, so a wrong entry in a table does no harm.
@@ -20,6 +24,10 @@ use nocue_core::{
 };
 
 use crate::model::{Level, Model, Mouse, Setting, StepLight};
+
+mod actuation;
+mod tilt;
+pub(crate) use tilt::tilt_byte;
 
 /// The number in the device, the id and the name.
 type Code = (u8, &'static str, &'static str);
@@ -49,12 +57,14 @@ pub(crate) const RATE: &str = "polling.rate";
 pub(crate) const SLEEP: &str = "sleep.time";
 pub(crate) const BRIGHTNESS: &str = "brightness";
 pub(crate) const LOCKED: &str = "lock.on";
+pub(crate) const WIRELESS_LOCK_COLOR: &str = "wireless.lock.color";
 pub(crate) const DPI_STEP: &str = "dpi.step";
 pub(crate) const SEPARATE: &str = "dpi.separate";
 pub(crate) const DPI_LIGHT: &str = "dpi.light";
 pub(crate) const DPI_COUNT: &str = "dpi.count";
 pub(crate) const DPI_COLOR: &str = "dpi.color";
 pub(crate) const SNIPER: &str = "dpi.sniper";
+pub(crate) const SNIPER_LIGHT: &str = "dpi.sniper.color";
 /// The value of `DPI_STEP` for the sensitivity that the mouse had when noCUE came.
 pub(crate) const OWN: &str = "own";
 /// Sensors with coarse steps round anything finer, and then a value would never read back as it was written.
@@ -63,6 +73,11 @@ const DPI_GRAIN: u16 = 100;
 const COLORS: [Rgb; 5] = [Rgb::new(255, 0, 0), Rgb::new(255, 255, 255), Rgb::new(0, 255, 0), Rgb::new(255, 0, 255), Rgb::new(0, 255, 255)];
 pub(crate) const SNIPER_COLOR: Rgb = Rgb::new(255, 255, 0);
 const USUAL_SNIPER: u16 = 200;
+
+/// A dedicated indicator and the key itself can both light up while locked.
+pub(crate) fn lock_light(light: u8) -> (&'static str, &'static str) {
+    if light < 4 { ("lock.indicator.color", "Indicator colour when locked") } else { ("lock.button.color", "Key colour when locked") }
+}
 
 /// Where the device keeps a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +97,8 @@ pub(crate) enum Register {
     },
     AutoBrightness,
     FlashTap,
-    FlashKey(u16),
+    FlashKey(u16, FlashKeys),
+    Tilt(u16),
 }
 
 #[derive(Clone)]
@@ -102,29 +118,26 @@ impl Settings {
         Self { items: Vec::new() }
     }
 
-    pub fn actuation(&mut self, points: Vec<nocue_bragi::Actuation>, lights: &[u8]) {
-        self.items.retain(|item| !item.option.id.starts_with("actuation."));
-        for point in points {
-            if !lights.contains(&point.key) || point.min >= point.max {
-                continue;
-            }
-            let Some(name) = key_label(point.key) else { continue };
-            let value = OptionValue::Number(i32::from(point.point));
+    /// Only for a live key session with a confirmed passing status file.
+    pub fn lock_color(&mut self, rgb: Option<[u8; 3]>) {
+        self.items.retain(|item| item.option.id != WIRELESS_LOCK_COLOR);
+        if let Some([r, g, b]) = rgb {
+            let value = OptionValue::Color(Rgb::new(r, g, b));
             let option = DeviceOption {
-                id: format!("actuation.{}", point.key),
-                name,
-                group: "Key actuation".into(),
-                kind: OptionKind::Number { min: point.min.into(), max: point.max.into(), step: 1, unit: "× 0.1 mm".into() },
+                id: WIRELESS_LOCK_COLOR.into(),
+                name: "Lock light during key control".into(),
+                group: "Lights".into(),
+                kind: OptionKind::Color,
                 usual: value.clone(),
                 value,
-                is_kept: true,
+                is_kept: false,
                 reopens: false,
             };
             self.items.push(Item { option, register: None });
         }
     }
 
-    /// These models expose individual settings over the radio. Their lighting profiles and key maps stay on the keyboard.
+    /// These models expose individual settings over the radio. Their stored lighting profiles stay on the keyboard.
     pub fn wireless_keyboard(model: &Model, wire: &Wire, limit: &Limit) -> DeviceResult<Self> {
         let minimum = match model.products.first() {
             Some(0x2B10) => 5, // K65 PLUS starts at five minutes.
@@ -176,7 +189,7 @@ impl Settings {
             items.extend(offered(&Setting::AutoBrightness, wire, limit)?);
         }
         if model.products.iter().any(|pid| matches!(pid, 0x2B0F | 0x2B21)) {
-            let keys = flash_keys(wire, limit)?;
+            let keys = flash_keys(model, wire, limit)?;
             if !keys.is_empty() {
                 let tap = offered(&Setting::FlashTap, wire, limit)?;
                 if !tap.is_empty() {
@@ -206,7 +219,7 @@ impl Settings {
             if is_by_cable || !matches!(setting, Setting::PollingRate(_)) {
                 items.extend(offered(setting, wire, limit)?);
                 if matches!(setting, Setting::FlashTap) && items.iter().any(|item| item.register == Some(Register::FlashTap)) {
-                    items.extend(flash_keys(wire, limit)?);
+                    items.extend(flash_keys(model, wire, limit)?);
                 }
             }
         }
@@ -237,6 +250,26 @@ impl Settings {
         }
         if shines && model.level().is_none() {
             items.push(Item { option: percent("Brightness", OptionValue::Number(100), false), register: None });
+        }
+        if shines
+            && is_by_cable
+            && let Some(keyboard) = model.keyboard()
+            && items.iter().any(|item| item.option.id == LOCKED)
+        {
+            for &(light, color) in keyboard.locked {
+                let (id, name) = lock_light(light);
+                let option = DeviceOption {
+                    id: id.into(),
+                    name: name.into(),
+                    group: "Windows lock key".into(),
+                    kind: OptionKind::Color,
+                    value: OptionValue::Color(color),
+                    usual: OptionValue::Color(color),
+                    is_kept: false,
+                    reopens: false,
+                };
+                items.push(Item { option, register: None });
+            }
         }
         Ok(Self { items })
     }
@@ -360,13 +393,31 @@ fn key_label(n: u8) -> Option<String> {
     Some(name.into())
 }
 
-// OpenLinkHub k70max.go setupFlashTap. Restrict both selectors to the letters and numbers common to every supported layout.
-fn flash_keys(wire: &Wire, limit: &Limit) -> DeviceResult<Vec<Item>> {
+/// Only physical keys in this model's map, excluding layout-specific positions, locks, modifiers and special buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FlashKeys(u128);
+
+impl FlashKeys {
+    fn contains(self, key: u8) -> bool {
+        self.0.checked_shr(key.into()).is_some_and(|bits| bits & 1 == 1)
+    }
+}
+
+fn flash_keys(model: &Model, wire: &Wire, limit: &Limit) -> DeviceResult<Vec<Item>> {
+    let Some(board) = model.keyboard() else { return Ok(Vec::new()) };
+    let mut allowed = FlashKeys(0);
+    for &(_, _, _, row) in board.keys.iter().copied().flatten() {
+        for &key in row {
+            if matches!(key, 4..=48 | 51..=56 | 58..=70 | 72..=82 | 84..=99) {
+                allowed.0 |= 1 << key;
+            }
+        }
+    }
     let mut items = Vec::new();
     for (address, id, name) in [(0xFE, "flash.key1", "First key"), (0xFF, "flash.key2", "Second key")] {
-        let register = Register::FlashKey(address);
+        let register = Register::FlashKey(address, allowed);
         let Some(value) = read(register, wire, limit)? else { return Ok(Vec::new()) };
-        let keys = (4..=39).filter_map(|n| Some(choice(&n.to_string(), &key_label(n)?))).collect();
+        let keys = (4..=99).filter(|&n| allowed.contains(n)).filter_map(|n| Some(choice(&n.to_string(), &key_label(n)?))).collect();
         let option = DeviceOption {
             id: id.into(),
             name: name.into(),
@@ -553,6 +604,7 @@ fn steps(mouse: &Mouse, own: Option<Vec<u16>>, separate: bool) -> Vec<Item> {
     }
     if mouse.buttons.contains(&crate::model::Button::Sniper) {
         items.push(only_here(SNIPER, "While the sniper button is down", dpi(), OptionValue::Number(USUAL_SNIPER.into())));
+        items.push(only_here(SNIPER_LIGHT, "Sniper light colour", OptionKind::Color, OptionValue::Color(SNIPER_COLOR)));
     }
     match mouse.step_light {
         StepLight::Row(_) => {
@@ -647,7 +699,12 @@ pub(crate) fn read(register: Register, wire: &Wire, limit: &Limit) -> DeviceResu
             (1..=24 * 60).contains(&minutes).then(|| OptionValue::Choice(minutes.to_string()))
         }
         Register::AutoBrightness => byte(0xC4)?.and_then(switch),
-        Register::FlashKey(address) => byte(address)?.filter(|n| (4..=39).contains(n)).map(|n| OptionValue::Choice(n.to_string())),
+        Register::Tilt(address @ 0xB7..=0xBA) => {
+            byte(address)?.filter(|n| (10..=80).contains(n) && n % 10 == 0).map(|n| OptionValue::Number(n.into()))
+        }
+        Register::Tilt(address @ 0xBB..=0xBF) => byte(address)?.and_then(switch),
+        Register::Tilt(_) => None,
+        Register::FlashKey(address, allowed) => byte(address)?.filter(|&n| allowed.contains(n)).map(|n| OptionValue::Choice(n.to_string())),
         Register::FlashTap => match (byte(0xFB)?, byte(0xFC)?) {
             (Some(0), Some(_)) => Some(OptionValue::Choice(BOTH_COUNT.into())),
             (Some(1), mode) => TAPS.iter().find(|known| Some(known.0) == mode).map(|known| OptionValue::Choice(known.1.into())),
@@ -660,6 +717,7 @@ pub(crate) fn read(register: Register, wire: &Wire, limit: &Limit) -> DeviceResu
 pub(crate) fn write(register: Register, value: &OptionValue, wire: &Wire, limit: &Limit) -> DeviceResult<()> {
     let set = |id: u16, value: u8| keep(wire, id, [value], limit);
     match (register, value) {
+        (Register::Tilt(_), _) => Err(DeviceError::not_allowed("Check the mouse gesture setting again.")),
         (Register::Code(id, codes), OptionValue::Choice(choice)) => {
             let Some(code) = codes.iter().find(|known| known.1 == choice) else { return Ok(()) };
             set(id.into(), code.0)
@@ -717,11 +775,11 @@ pub(crate) fn write(register: Register, value: &OptionValue, wire: &Wire, limit:
             set(0xC4, (*is_on).into())?;
             if *is_on { Ok(()) } else { set(0xC5, 0) }
         }
-        (Register::FlashKey(address @ (0xFE | 0xFF)), OptionValue::Choice(key)) => {
-            let Some(key) = key.parse::<u8>().ok().filter(|n| (4..=39).contains(n)) else {
-                return Err(DeviceError::not_allowed("Choose a letter or number."));
+        (Register::FlashKey(address @ (0xFE | 0xFF), allowed), OptionValue::Choice(key)) => {
+            let Some(key) = key.parse::<u8>().ok().filter(|&n| allowed.contains(n)) else {
+                return Err(DeviceError::not_allowed("Choose a supported FlashTap key."));
             };
-            let Some([other @ 4..=39]) = ask::<1>(wire, address ^ 1, limit)? else {
+            let Some([other]) = ask::<1>(wire, address ^ 1, limit)?.filter(|[n]| allowed.contains(*n)) else {
                 return Err(DeviceError::bad_reply("The keyboard did not confirm the other FlashTap key."));
             };
             if key == other {

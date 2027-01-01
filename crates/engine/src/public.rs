@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opt-in public views shared by the local API and nocuectl. Do not return
 //! raw device paths, serial numbers, macros, private media or process names.
+pub mod controls;
+
 use nocue_core::{
     config::{EffectKind, NoCueConfig},
     cooling::ProfileCatalog,
@@ -87,6 +89,7 @@ pub fn public_state(s: &SystemState, config: Option<&NoCueConfig>) -> Value {
         json!({"profile":config.cooling.active_profile_id,"profiles":profiles,"lights":config.lighting.enabled,
             "brightness":config.lighting.brightness,"effect":config.lighting.effect.kind,"effects":effects})
     });
-    json!({"controls":controls,"cooling":s.cooling,"profile":s.active_profile_id,"preset":preset,"edge":edge,"devices":devices,
+    json!({"controls":controls,"settings":config.map(controls::settings),"lcd":config.map(controls::lcd),
+        "zones":config.map(|c| controls::zones(s,c)),"cooling":s.cooling,"profile":s.active_profile_id,"preset":preset,"edge":edge,"devices":devices,
         "channels":channels,"sensors":sensors,"alerts":alerts,"scenes":scenes})
 }

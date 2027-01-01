@@ -2,9 +2,19 @@
 
 Open [index.html](index.html) directly in a current desktop browser. Keep the two JavaScript files and the stylesheet beside it. No server, service connection or build step is needed. To try a sample, choose **Import JSON** and open [the two-profile library](fixtures/library.json).
 
-The page only works with files you choose. It never records keys, installs a hook, sends input, opens hardware, changes Windows settings or edits a live configuration. It makes no network requests. The manual links open external pages when selected.
+The page works offline. It never installs a hook, sends input, opens hardware, changes Windows settings or edits a live configuration. The manual links open external pages when selected. The optional recorder runs only inside its focused pad, after you choose **Start recording**.
 
-## Remap ordinary keys in Windows
+For profile names, static colours and mouse settings stored on selected devices, see [Onboard profiles](#onboard-lighting). That editor works with separate slot backups.
+
+## Remap typing keys in noCUE
+
+Open **Devices → your keyboard → Key assignments** in the desktop app. Choose **Typing keys in one app**, then **Set up remaps** or the pencil. Enter a process name and key pairs, for example `game.exe: J=Left, L=Right`. Review the app and keys, then choose **Turn on**. To stop, choose **Turn off remaps** or quit noCUE.
+
+This is a single temporary map for **all keyboards** while the named program is in front. It accepts up to 16 unmodified inputs, each mapped to one key tap. Use A–Z, 0–9, Left, Right, Up and Down. Modifiers, system keys, chains and swaps are excluded. Windows virtual keys follow your layout. A held key can produce repeated taps. Games that read raw input may ignore them.
+
+noCUE registers only the selected shortcuts with Windows. It does not monitor the typing stream, send these keys to the service or write this map to disk. Remaps turn off when the keyboard or service disconnects, when you lock or switch sessions, and when registration or input fails. The map skips elevated windows. A rapid focus switch can miss a tap while registrations change. Check the assignment row for errors. Avoid mapping the same keys in multiple tools.
+
+## Prepare a PowerToys map in the offline editor
 
 1. If you use PowerToys already, back up its current profile first and import the backup here. See the commands below. Each import adds a separate profile. It does not merge with the current map.
 2. In **Windows remaps**, pick a trigger and an output on the diagram or enter their names. The lists include both sides of the modifiers, navigation, punctuation, numpad, F1–F24, media and browser keys. A swap creates two independent rules. Edit or remove each direction separately.
@@ -57,9 +67,31 @@ A library can contain up to 32 profiles, 512 remaps and 128 macro notes per prof
 
 ## Macros and onboard profiles
 
-**Macros & onboard profiles** stores a button label and the sequence you want to use. Choose the exact model for manual instructions. Each named profile can have its own sequence list. Profile names and button labels are notes. They do not automatically bind keys or select hardware slots.
+### Record, review and assign a macro
 
-- **In noCUE**, choose **Copy**, then paste into **Devices → your keyboard → Key assignments → Shortcut or macro** for a supported extra button. If the browser blocks clipboard access, copy the selected text manually. A single shortcut is held until release. A sequence like `Ctrl+C, 200ms, Ctrl+V` plays once. Keep noCUE running in the tray. See [Key assignments](../../docs/COMPATIBILITY.md#key-assignments).
+1. In noCUE, select a supported extra button under **Devices → Key assignments**, then **Open macro recorder**. In the offline editor choose **Macros & onboard profiles**. You can also open this tab from the local keyboard editor without running noCUE.
+2. Optionally check **Include mouse movement inside the pad**. Press **Start recording**. Only while the pad displays **Recording** and has focus, enter the sequence. Keep passwords and private information out. Key positions can reveal what you type.
+3. Press **Esc** or **Stop & review** before 30 seconds. **Discard**, Tab, losing focus, hiding the tab or recording indicator, or exceeding the time or step limit discards the take and leaves any existing draft alone. Each take needs a new Start. The pad records press and release times. It skips auto-repeat, composition, clicks and unsupported keys. Alt and Windows keys end a take. Enter system or function keys manually if needed.
+4. Review the editable draft. Choose playback, give the button a label, then choose **Add macro**. This keeps it in the tab. **Save all profiles** downloads the library as plain JSON. Only choose **Copy** if you want the sequence on your clipboard.
+5. Paste the copied sequence into noCUE’s **Shortcut or macro** dialog and choose **Save** to assign it. Keep noCUE running in the tray. **Stop all macros** cancels playback, including pauses. Disconnecting the trigger device or service, locking Windows or changing the assignment also stops a running macro.
+
+### Edit a sequence
+
+| Example | Playback |
+| --- | --- |
+| `Ctrl+Shift+S` | Hold the chord until the trigger is released. |
+| `once: A` | Send a single tap. Multi-step sequences play once by default. |
+| `3x: Ctrl+C, 200ms, Ctrl+V` | Play three passes. The range is 2–100. Press the trigger again to stop early. |
+| `hold: Down Shift, A, 80ms, Up Shift` | Repeat until release. A dial that reports a click plays one pass. |
+| `toggle: Move 20 -5, 500ms, Move -20 5, 500ms` | Repeat until the next press. Hold and toggle stop after five minutes. |
+
+Each pass releases any keys left down. Mouse moves are relative, up to 2048 units per axis per step. Positive values move right and down. Recording groups movement over 50 ms intervals inside the pad. Pointer acceleration, scaling and screen edges affect playback. No absolute positions or mouse buttons are saved.
+
+### Onboard controls
+
+Choose the exact model for manual instructions. Each named profile can have its own sequence list. Profile names and button labels are notes. They do not automatically bind keys or select hardware slots.
+
+- **In noCUE**, if the browser blocks clipboard access, copy the selected sequence manually. See [Key assignments](../../docs/COMPATIBILITY.md#key-assignments).
 - **On the keyboard**, confirm hardware mode and the intended profile. Another controller can put the keyboard into software mode, which changes how these controls work. If you cannot confirm the mode, skip manual recording. Follow the model guide and enter the keys yourself. Saving may replace the existing assignment. The keyboard controls timing and available destinations.
 - **In PowerToys**, literal text is supported. Timed sequences and model notes stay out of the DSC export. No file from this editor should be loaded into a keyboard or firmware tool.
 
@@ -70,10 +102,98 @@ A library can contain up to 32 profiles, 512 remaps and 128 macro notes per prof
 | [K70 CORE](https://www.corsair.com/uk/en/explorer/gamer/keyboards/k70-core/) and [K70 PRO TKL](https://www.corsair.com/uk/en/explorer/gamer/keyboards/k70-pro-tkl/) | Fn+F2 cycles hardware profiles. Corsair documents programming through iCUE. |
 | [VANGUARD 96](https://www.corsair.com/us/en/explorer/gamer/keyboards/vanguard-96/) and [VANGUARD PRO 96](https://www.corsair.com/us/en/explorer/gamer/keyboards/vanguard-pro-96/) | Fn+F2 selects profiles and Fn+M records. An empty recording can clear a key. [Corsair Web Hub](https://www.corsair.com/uk/en/explorer/release-notes/webhub/webhub-v11431/) supports separate hardware profile exports and imports. Open the [vendor tool](https://www.corsair.com/web-hub) only when the keyboard is free of other controllers. |
 
-For macro notes, use letters at US positions, digits, F1–F24, arrows, Ctrl, Shift, Alt, Win, Enter, Esc, Tab, Space, Backspace, Insert, Delete, Home, End, PageUp and PageDown. A note accepts up to eight distinct keys together, 256 steps and 4096 bytes. Each pause can be up to 60 seconds, with five minutes of pauses in total.
+Use US letter positions, digits, named punctuation such as Comma or Equals, F1–F24, arrows, Ctrl, Shift, Alt, Win, Enter, Esc, Tab, Space, Backspace, Insert, Delete, Home, End, PageUp and PageDown. Prefix right-side modifiers with R, as in RShift. Win+L and Ctrl+Alt+Delete are reserved. A macro accepts up to eight distinct keys per chord, 256 steps and 4096 bytes. Each pause can be up to 60 seconds, with five minutes of pauses in total across counted passes.
+
+## Onboard lighting
+
+[Open the profile editor](onboard.html) to rename a profile or slot, paint individual keys and zones, or adjust mouse sensitivity, default stage, lift distance and angle snapping. It runs locally and only reads and downloads JSON files. The separate [command-line tool](onboard.py) reads, saves and restores these settings on the device. Macro assignments, profile IDs, animated effects, firmware and active modes stay outside the write path.
+
+**Experimental.** Tested with simulated devices only. A failed or interrupted write can leave names, colours or mouse settings partly changed. Start with the offline sample. Avoid repeated saves, keep recovery files and use a direct USB connection with stable power.
+
+The utility recognises 13 keyboard and seven mouse product IDs. Only the original K95 RGB offers three slots. Every other listed model has one.
+
+| Corsair product ID | Keyboard | Stored lighting | Accepted 3.x version |
+| --- | --- | --- | --- |
+| `1B17` / `1B37` / `1B39` | K65 RGB / K65 LUX RGB / K65 RGB RAPIDFIRE | RGB | 3.08 |
+| `1B13` / `1B33` / `1B38` | K70 RGB / K70 LUX RGB / K70 RGB RAPIDFIRE | RGB | 3.08 |
+| `1B11` | Original K95 RGB | RGB | 3.08 |
+| `1B4F` | K68 RGB | RGB | 3.24 |
+| `1B20` | Original STRAFE RGB | RGB | 3.08 |
+| `1B40` / `1B3F` | Wired K63 / K68 | Red brightness | 3.08 |
+| `1B15` / `1B44` | STRAFE red, first / second version | Red brightness | 3.08 |
+
+| Corsair product ID | Mouse | Static zones | DPI range | Accepted 3.x version |
+| --- | --- | --- | --- | --- |
+| `1B2E` | M65 PRO RGB | 2 | 100–12,000 | 3.06 |
+| `1B1E` | Original SCIMITAR RGB | 4 | 100–12,000 | 3.04 |
+| `1B12` | Original M65 RGB | 2 | 100–8,200 | 3.02 |
+| `1B14` | SABRE RGB OPTICAL, first version | 3 | 100–6,400 | 3.02 |
+| `1B19` | SABRE RGB LASER | 3 | 100–8,200 | 3.02 |
+| `1B2F` | SABRE RGB | 3 | 100–10,000 | 3.04 |
+| `1B32` | SABRE RGB OPTICAL, second version | 3 | 100–6,400 | 3.04 |
+
+Check **Device Manager → Properties → Details → Hardware Ids** for `VID_1B1C` and the exact `PID`. Model suffixes matter. In addition to the specific 3.x releases above, the tool accepts firmware 1.20–2.xx. The wired K63, both K68 models and STRAFE red `1B44` can also use the same storage format from 1.00. The tool requires a stable USB serial number and a single matching vendor collection on interface 1 with 65-byte input and output reports. The mouse identification reply must match the known layout byte 1. It will stop if the device is busy or returns unexpected data. Leave cooling services running. If necessary use another computer free of lighting controllers.
+
+### Try a sample
+
+In the installed 0.4.0 preview, choose **Settings → Audio and onboard profiles → Edit profiles**. You can also open [onboard.html](onboard.html) directly. Choose **Try a K95 RGB** for a keyboard slot or **Try an M65 PRO RGB** for mouse settings. These samples need no Python or connected device. Exported sample edits are for offline review only.
+
+To generate sample files for other supported devices, use Windows CPython 3.10 or later with its standard library. Copy the keyboard integration folder to a writable location or use absolute paths for the JSON files. For example, in PowerShell from this folder, run
+
+```powershell
+python -B onboard.py demo 1B11 3 sample.json
+python -B onboard.py demo 1B2E 1 mouse.json
+python -B onboard.py demo 1B40 1 red.json
+```
+
+Open [onboard.html](onboard.html), choose **Open slot backup**, and select `sample.json`, `mouse.json` or `red.json`.
+
+- **Profile name** is shared by all slots. **Slot name** belongs only to the selected slot. Each accepts up to 15 printable UTF-16 units. A shared rename requires the additional word `PROFILE` in the confirmation phrase.
+- **Paint** a key or zone with the brush. Shift + click samples a colour. **Copy colours from another backup** matches physical key positions or mouse zone and stage numbers. The keyboard labels follow US positions, with extra ISO keys where present. A numbered zone can be in a different place on another mouse. Check the preview.
+- **Red brightness** replaces the RGB brush on the four red keyboards. Set a level from 0 to 255 and paint individual keys. Firmware may display fewer distinct levels. Copying from an RGB board takes the highest of the three colour values. Hidden green and blue data on the target are preserved on both save and restore.
+- **Mouse settings** lets you edit X and Y separately for Sniper and up to five enabled stages within the range in the table. **Copy DPI from another mouse** transfers only X and Y on stages enabled on both mice. If any transferred value exceeds the target’s range, the entire copy is skipped and your edits remain intact. A colour-only edit to a DPI stage preserves its X and Y. Disabled stages and the enable mask stay untouched.
+- **Default DPI stage** can be any enabled stage from DPI1 through DPI5. A saved Sniper default stays read-only so the tool can safely put back the original settings. **Lift distance** uses five device levels from low to high. **Angle snapping** is either on or off. Changing any of these three settings adds `SETTINGS` to the confirmation phrase. Review the exact change before typing it.
+- **Undo** reverses one operation. **Export edits** downloads `paint.json`. Review the downloaded file offline with
+
+```powershell
+python -B onboard.py review "$HOME\Downloads\paint.json"
+```
+
+Sample edits cannot be applied to hardware. A real edit contains a copy of the original slot data, including device and profile fingerprints and the saved names. Keep these files private. Version 1 keyboard files still work for colours and leave names untouched. Version 2 mouse files still support names, colours and X/Y DPI. They cannot change the default stage, lift distance or snapping. To edit these settings, read the mouse again to create a version 3 backup. If a previously read setting has changed, make a fresh backup before editing.
+
+### Read, save and recover a real slot
+
+1. Connect exactly one device with the selected ID. Substitute your own ID and slot below. **Read** checks the model, layout and firmware, then reads all supported settings twice. The backup contains the selected slot and the shared profile name.
+2. Open the new `slot.json`, make edits and export. Use the actual download path throughout. Check the product, slot, fingerprint and every changed value in the preview.
+
+```powershell
+python -B onboard.py read 1B33 1 slot.json
+# Edit slot.json in onboard.html and export your changes before continuing.
+python -B onboard.py review "$HOME\Downloads\paint.json"
+python -B onboard.py save "$HOME\Downloads\paint.json" --backup before.json
+```
+
+3. **Save** rereads the device, rejects stale edits, creates and verifies a new recovery file and asks for the exact phrase shown on the console. Only confirm if the details match. Keep the device connected until verification finishes. The tool rereads every captured setting and checks adjacent slots and profile IDs. It never retries a failed write. A save can change the stored colours without immediately changing live software lighting. Some keyboards display fewer shades.
+4. If verification fails, keep both backups. Read again to a new filename. To put back the editable settings of the original slot, use the matching recovery file. Review any shared profile rename before confirming. **Restore** also requires a fresh backup, review, typed confirmation and readback. Stop if the device or profile has changed unexpectedly.
+
+```powershell
+python -B onboard.py restore before.json --backup current.json
+```
+
+If a version 3 mouse backup has a different default DPI stage, lift distance or angle snapping setting, the normal restore stops before writing. To restore those settings too, review the preview and use the explicit option below. Use a new recovery filename. Confirmation must include `SETTINGS`. A changed enable mask or an unfamiliar reply format prevents restoration even with this option.
+
+```powershell
+python -B onboard.py restore before.json --backup current-mouse.json --mouse-settings
+```
+
+### Protocol evidence and limits
+
+The project checked the [listed firmware versions](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/FIRMWARE.unsigned) against the [NXP transport](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/daemon/usb_nxp.c) and [device exceptions](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/daemon/usb.h#L236-L288). An eligible version still needs matching identification, profile data and two stable reads. The utility never downloads firmware. Earlier 512-colour keyboards need a different control-transfer path. K63 Wireless, K95 Platinum and MK.2 models use a different onboard file format. This tool cannot safely back up or restore those records.
+
+The supported hardware profiles follow ckb-next’s [keyboard list](https://github.com/ckb-next/ckb-next/wiki/Supported-Keyboards), [mouse list](https://github.com/ckb-next/ckb-next/wiki/Supported-Mice) and [protocol notes](https://github.com/ckb-next/ckb-next/wiki/Maintainers-Corsair-Protocol). The format and packet checks use protocol facts from [profile handling](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/daemon/profile_keyboard.c), [keyboard lighting](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/daemon/led_keyboard.c#L192-L304), [mouse lighting](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/daemon/led_mouse.c#L60-L104), [onboard mouse settings](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/daemon/dpi.c#L218-L302) and [lift distance levels](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/gui/kbperf.h#L29-L36). The [DPI range minimum](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/gui/kbperf.h#L46) and [per-model limits](https://github.com/ckb-next/ckb-next/blob/e22eaf2fba7f93764b4c6d4413bb83eeca75d10a/src/daemon/usb.c#L14-L30) apply to imported and edited values. Corsair lists the 12,000 DPI sensors for the [M65 PRO RGB](https://www.corsair.com/ca/en/p/gaming-mouse/ch-9300011-na/m65-pro-rgb-fps-gaming-mouse-a-black-ch-9300011-na) and [SCIMITAR RGB](https://www.corsair.com/ww/en/p/gaming-mouse/ch-9000091-ap/scimitar-rgb-optical-moba-mmo-gaming-mouse-ap-ch-9000091-ap). The Windows transport is independently implemented for noCUE. Other models and full onboard profile formats remain unsupported.
 
 ## Verification and limits
 
 The [peripheral driver](../../crates/peripheral/src/keys.rs) selects who handles a key in software mode. Its [Bragi button file](../../crates/bragi/src/file.rs) is temporary. There is no verified way here to read, back up or replace onboard macro tables safely. This editor leaves those operations to the keyboard or its vendor tools.
 
-Run `node --test integrations/keyboard/*.test.js` from the repository root with Node 24. Tests use synthetic fixtures. No keyboard, PowerToys instance or active noCUE configuration is required. The profile format was checked against Microsoft’s reference. Playback, live DSC application and physical keyboard behaviour have not been tested.
+Run `node --test integrations/keyboard/*.test.js` from the repository root with Node 24. Tests use a simulated page and synthetic events. Run `python -B -m unittest discover -s integrations/keyboard` for simulated USB replies, recovery, readback, device swaps and failed transfers. The Rust tests for `nocue-hands` use a fake desktop and service. The profile format was checked against Microsoft’s reference. Native remaps, browser recording, playback and DSC application have not been tested on live devices.

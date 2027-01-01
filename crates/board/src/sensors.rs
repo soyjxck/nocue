@@ -6,8 +6,12 @@ use nocue_core::sensor::{SensorInfo, SensorKind, SensorSource, Values, ids};
 use crate::pawn::{self, Clock, Processor};
 
 mod dimms;
+mod external;
+mod fans;
 mod formats;
 mod gpu;
+mod storage;
+mod wddm;
 #[cfg(test)]
 use gpu::{Gpu, Graphics, Metric};
 
@@ -27,9 +31,20 @@ pub fn sensor_sources() -> Vec<Box<dyn SensorSource>> {
             providers.push(Box::new(source));
         }
     }
-    let next = gpu::register(&mut providers, 1, native::Nvidia::load);
-    let next = gpu::register(&mut providers, next, native::Radeon::load);
-    gpu::register(&mut providers, next, native::Intel::load);
+    let after_nvidia = gpu::register(&mut providers, 1, native::Nvidia::load);
+    let after_amd = gpu::register(&mut providers, after_nvidia, native::Radeon::load);
+    let next = gpu::register(&mut providers, after_amd, native::Intel::load);
+    // Vendor APIs and Windows may enumerate the same boards in different orders.
+    // Append only vendors with no native provider, keeping all existing IDs.
+    let covered = [(0x10de, after_nvidia > 1), (0x1002, after_amd > after_nvidia), (0x8086, next > after_amd)];
+    providers.push(Box::new(wddm::Windows::new(next, covered, native::adapters)));
+    if let Some(drives) = storage::Drives::start() {
+        providers.push(Box::new(drives));
+    }
+    if let Some(headers) = fans::Headers::start() {
+        providers.push(Box::new(headers));
+    }
+    providers.push(Box::new(external::Feed::default()));
     providers
 }
 

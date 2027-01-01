@@ -158,6 +158,106 @@ fn typing_is_never_reported() {
 }
 
 #[test]
+fn tilt_gestures_are_separate_from_the_mouse_button_map() {
+    for name in ["M65 RGB ULTRA", "M65 RGB ULTRA WIRELESS", "DARKSTAR RGB WIRELESS"] {
+        for &pid in model(name).products {
+            let world = World::new();
+            let toy = Toy::plug_sized(&world, model(name), infos(pid, "ABC123"), support_tilts);
+            let scene = Scene::on(toy, family(&world, CALM));
+            let map = scene.toy.file(2).unwrap();
+            let tilts = [
+                ("tilt.forward", 0xb7, 0xbc, 0),
+                ("tilt.back", 0xb8, 0xbb, 1),
+                ("tilt.left", 0xb9, 0xbd, 2),
+                ("tilt.right", 0xba, 0xbe, 3),
+            ];
+            let send = |direction| scene.toy.say(9, &[0, 1, direction, 0, 0]);
+            scene.take(&tilts.map(|(key, ..)| key));
+            send(0);
+            assert_eq!(scene.next(), None);
+            assert_eq!(scene.toy.kept_writes(), 0);
+            scene.set("tilt.multi", switch(true));
+            assert_eq!(scene.toy.property(0xbf), [1]);
+            for (key, angle, enabled, direction) in tilts {
+                for _ in 0..2 {
+                    scene.set(key, switch(true));
+                    scene.set(&format!("{key}.angle"), OptionValue::Number(10));
+                }
+                assert_eq!(scene.toy.property(enabled), [1]);
+                assert_eq!(scene.toy.property(angle), [10]);
+                send(direction);
+                assert_eq!(scene.next(), Some((key.into(), KeyChange::Clicked, None)));
+            }
+            assert_eq!(scene.toy.kept_writes(), 9);
+            assert_eq!(scene.toy.file(2), Some(map));
+            send(4);
+            scene.toy.say(9, &[0, 0, 2, 0, 0]);
+            scene.toy.say(9, &[0, 1, 2, 1, 0]);
+            scene.toy.events.inject(event(format(scene.toy.model), 2, 9, &[0, 1, 2, 0, 0]));
+            assert_eq!(scene.next(), None);
+            scene.take(&[]);
+            send(2);
+            assert_eq!(scene.next(), None);
+            assert_eq!(scene.toy.kept_writes(), 9);
+        }
+    }
+}
+
+#[test]
+fn invalid_or_incomplete_tilt_settings_leave_the_mouse_buttons_working() {
+    for (name, address, bad) in [
+        ("M65 RGB ULTRA", 0xb8, Some(90)),
+        ("M65 RGB ULTRA", 0xbf, Some(2)),
+        ("M65 RGB ULTRA", 0xbd, Some(2)),
+        ("DARKSTAR RGB WIRELESS", 0xba, None),
+        ("M75 WIRELESS", 0xba, Some(40)),
+    ] {
+        let world = World::new();
+        let toy = Toy::plug_with(&world, model(name), "ABC123", |target| {
+            support_tilts(target);
+            target.properties.remove(&address);
+            if let Some(value) = bad {
+                target.properties.insert(address, vec![value]);
+            }
+        });
+        let scene = Scene::on(toy, family(&world, CALM));
+        assert!(!scene.lights.options().iter().any(|item| item.id.starts_with("tilt.")));
+        assert!(!scene.keys.keys().iter().any(|key| key.id.starts_with("tilt.")));
+        assert_eq!(scene.lights.set_option("tilt.multi", &switch(true), &soon()).unwrap_err().fault, Fault::NotAllowed);
+        scene.take(&["right"]);
+        scene.toy.say(9, &[0, 1, 1, 0, 0]);
+        scene.toy.press(&[1]);
+        assert_eq!(scene.next(), Some(("right".into(), KeyChange::Down, None)));
+        assert_eq!(scene.toy.kept_writes(), 0);
+    }
+}
+
+#[test]
+fn a_tilt_change_requires_a_matching_old_value_and_fresh_confirmation() {
+    let world = World::new();
+    let toy = Toy::plug_with(&world, model("M65 RGB ULTRA"), "ABC123", support_tilts);
+    let family = family(&world, CALM);
+    let lights = family.lights("mouse:ABC123");
+    let set = |angle| lights.set_option("tilt.right.angle", &OptionValue::Number(angle), &soon());
+    for angle in [-1, 0, 5, 11, 81, i32::MAX] {
+        assert_eq!(set(angle).unwrap_err().fault, Fault::NotAllowed);
+    }
+    toy.firmware().main().properties.insert(0xba, vec![50]);
+    assert_eq!(set(80).unwrap_err().fault, Fault::BadReply);
+    assert_eq!(toy.kept_writes(), 0);
+    toy.firmware().main().properties.insert(0xba, vec![40]);
+    let at = toy.firmware().commands;
+    toy.firmware().reject = Some(at + 3);
+    assert_eq!(set(80).unwrap_err().fault, Fault::BadReply);
+    assert_eq!(lights.options().iter().find(|o| o.id == "tilt.right.angle").unwrap().value, OptionValue::Number(40));
+    assert_eq!(toy.kept_writes(), 1);
+    assert_eq!(toy.mode(), 1);
+    set(80).unwrap();
+    assert_eq!(toy.kept_writes(), 1);
+    assert_eq!(toy.property(0xba), [80]);
+}
+
+#[test]
 fn a_dial_turns_the_volume_only_through_somebody() {
     for model in all() {
         let Some(keyboard) = model.keyboard().filter(|keyboard| keyboard.dial != Dial::None) else { continue };
@@ -364,6 +464,12 @@ fn the_sniper_button_works_as_long_as_it_is_down() {
     scene.toy.press(&[7]);
     scene.wait_for("slow", || scene.dpi() == 200);
     scene.wait_for("yellow", || scene.toy.colors()[1] == SNIPER_COLOR);
+    let count = scene.toy.kept_writes();
+    scene.toy.main.clear();
+    scene.set("dpi.sniper.color", OptionValue::Color(GREEN));
+    assert_eq!(scene.toy.colors()[1], GREEN);
+    assert_eq!(scene.toy.kept_writes(), count);
+    assert!(scene.toy.main.reports().iter().all(|report| report[2] == 6));
     scene.toy.press(&[]);
     scene.wait_for("as before", || scene.dpi() == 900);
     // If noCUE goes meanwhile, the mouse gets its own sensitivity back with its own mode.
@@ -511,6 +617,10 @@ fn the_lock_key_locks_and_shows_it() {
     scene.toy.press(&[114]);
     scene.wait_for("locked", || scene.toy.property(0x45) == [1]);
     scene.wait_for("red", || scene.toy.colors()[114] == RED && scene.toy.colors()[2] == Rgb::WHITE);
+    scene.set("lock.indicator.color", OptionValue::Color(RED));
+    scene.set("lock.button.color", OptionValue::Color(GREEN));
+    assert_eq!(scene.toy.colors()[114], GREEN);
+    assert_eq!(scene.toy.colors()[2], RED);
     assert_eq!(scene.toy.kept_writes(), 1);
     // That is no setting, so noCUE neither shows nor remembers it.
     assert!(!scene.lights.options().iter().any(|option| option.id == "lock.on"));

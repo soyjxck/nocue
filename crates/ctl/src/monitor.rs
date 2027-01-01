@@ -86,6 +86,10 @@ pub struct Snapshot {
 pub trait Backend {
     fn snapshot(&mut self) -> Result<Snapshot, String>;
     fn apply(&mut self, request: Request) -> Result<(), String>;
+    /// The pairing guide needs successive service events, never repeated reads of the cached state.
+    fn subscribe(&mut self, _: Box<dyn Fn(ServiceEvent) + Send + Sync>) -> Result<(), String> {
+        Err("Pairing watch requires a live service. Try --demo pairing for an example snapshot.".into())
+    }
 }
 
 #[derive(Default)]
@@ -126,6 +130,12 @@ impl Live {
 
 const BUSY: &str = "No recent readings. Check the noCUE service and try again.";
 impl Backend for Live {
+    fn subscribe(&mut self, listener: Box<dyn Fn(ServiceEvent) + Send + Sync>) -> Result<(), String> {
+        self.connect();
+        self.client.as_ref().ok_or(BUSY)?.listen(listener);
+        Ok(())
+    }
+
     fn snapshot(&mut self) -> Result<Snapshot, String> {
         self.connect();
         let (lock, ready) = &*self.cache;
@@ -182,7 +192,7 @@ impl Default for Demo {
 impl Backend for Demo {
     fn snapshot(&mut self) -> Result<Snapshot, String> {
         use nocue_core::{
-            device::ChannelKind,
+            device::{ChannelKind, LedShape, LedZone},
             sensor::{SensorInfo, SensorKind},
             state::{ChannelState, DeviceKind, DeviceState},
         };
@@ -202,12 +212,36 @@ impl Backend for Demo {
             problem: None,
             needs_consent: false,
             cooling: Some(CoolingStatus::Normal),
-            zones: vec![],
+            zones: vec![LedZone { id: "ring".into(), name: "Ring".into(), shape: LedShape::Ring, offset: 0, count: 12, places: vec![] }],
             options: vec![],
             keys: vec![],
         });
         state.sensors.push(SensorInfo::new(ids::COOLANT, "Demo coolant", SensorKind::Temperature));
         state.values.insert(ids::COOLANT.into(), 34.5);
+        state.devices.push(DeviceState {
+            kind: DeviceKind::Accessory,
+            id: "receiver:simulated".into(),
+            parent: None,
+            name: "Demo SLIPSTREAM receiver".into(),
+            firmware: None,
+            is_tested: false,
+            connected: true,
+            problem: None,
+            needs_consent: false,
+            cooling: None,
+            zones: vec![],
+            options: vec![],
+            keys: vec![],
+        });
+        for (part, name, on) in [
+            ("paired", "Devices paired", true),
+            ("1.1B98", "1 · SABRE RGB PRO WIRELESS connected", true),
+            ("2.1BAB", "2 · K100 AIR WIRELESS connected", false),
+        ] {
+            let id = format!("receiver:simulated/radio.{part}");
+            state.sensors.push(SensorInfo::new(&id, name, SensorKind::Switch));
+            state.values.insert(id, f64::from(on));
+        }
         for i in 0..=6 {
             let pump = i == 0;
             let (rpm, duty) = match i {
@@ -240,6 +274,7 @@ impl Backend for Demo {
         match request {
             Request::Adjust(a) => a.apply(&mut self.0),
             Request::ChooseScene(id) => self.0.scene.id = id,
+            Request::Identify { zone } if zone == "simulated/ring" => (),
             _ => return Err("Unavailable in demo".into()),
         }
         Ok(())

@@ -44,6 +44,31 @@ class NoRedirects(HTTPRedirectHandler):
         return None
 
 
+def strict_json(data):
+    """Neither the first nor the last occurrence of a duplicate field is authoritative."""
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return result
+
+    def invalid_number(_):
+        raise ValueError("invalid JSON number")
+
+    return json.loads(data, object_pairs_hook=unique_keys, parse_constant=invalid_number)
+
+
+def read_export(path):
+    limit = 4 << 20
+    if not path.is_file():
+        raise ValueError("expected a local JSON export")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if not 0 < len(data) <= limit:
+        raise ValueError("empty or oversized JSON export")
+    return strict_json(data)
+
+
 def read_files(snapshot):
     files = {}
     for name, (url, limit) in FILES.items():
@@ -62,10 +87,20 @@ def signatures(data, digest):
     raw = gzip.decompress(data, 1 << 20)
     if not gzip.eof or gzip.unused_data not in (b"", b"IHATECDN"):
         raise ValueError("invalid or oversized Jcat")
-    items = [i for i in json.loads(raw)["Items"] if i["Id"] == INDEX or INDEX in i.get("AliasIds", [])]
+    items = strict_json(raw)["Items"]
+    if not isinstance(items, list) or any(
+            not isinstance(i, dict) or not isinstance(i.get("Id"), str)
+            or not isinstance(i.get("AliasIds", []), list)
+            or not all(isinstance(alias, str) for alias in i.get("AliasIds", [])) for i in items):
+        raise ValueError("invalid Jcat entries")
+    items = [i for i in items if i["Id"] == INDEX or INDEX in i.get("AliasIds", [])]
     if len(items) != 1:
         raise ValueError("expected one catalogue entry")
     blobs = items[0]["Blobs"]
+    if not isinstance(blobs, list) or any(
+            not isinstance(b, dict) or type(b.get("Kind")) is not int or not isinstance(b.get("Data"), str)
+            for b in blobs):
+        raise ValueError("invalid Jcat blobs")
     if [b["Data"] for b in blobs if b["Kind"] == 1] != [digest]:
         raise ValueError("catalogue digest mismatch")
     return [b["Data"].encode("ascii") for b in blobs if b["Kind"] == 3]
@@ -104,8 +139,14 @@ def verify(files):
 
 def inventory():
     with (ROOT / "crates/known/devices.csv").open(encoding="utf-8-sig", newline="") as source:
-        return {r["pid"]: r["name"] for r in csv.DictReader(source)
-                if r["vid"] == "1B1C" and r["connection"].startswith("USB") and re.fullmatch("[0-9A-F]{4}", r["pid"])}
+        devices = {}
+        for row in csv.DictReader(source):
+            pid = row["pid"]
+            if row["vid"] == "1B1C" and row["connection"].startswith("USB") and re.fullmatch("[0-9A-F]{4}", pid):
+                if pid in devices or not row["name"]:
+                    raise ValueError("ambiguous USB inventory")
+                devices[pid] = row["name"]
+        return devices
 
 
 def guid(pid):
@@ -179,7 +220,7 @@ def identify_cab(path, releases):
     return match
 
 
-def releases(data, devices):
+def catalogue_root(data):
     stream = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=64 << 20)
     xml = stream.decompress(data, 48 << 20)
     if not stream.eof or stream.unused_data or b"<!DOCTYPE" in xml:
@@ -187,6 +228,10 @@ def releases(data, devices):
     root = ET.fromstring(xml)
     if root.tag != "components" or root.get("origin") != "lvfs":
         raise ValueError("unexpected catalogue origin")
+    return root
+
+
+def catalogue_releases(root, devices):
     products = {guid(pid): pid for pid in devices}
     rows = []
     for device in root.findall("component[@type='firmware']"):
@@ -209,6 +254,10 @@ def releases(data, devices):
             for pid in ids:
                 rows.append(Release(pid, released, version, device.findtext("id"), archive_identity(device, release, pid)))
     return sorted(rows, key=lambda row: (row.pid, row.released, triplet(row.version)))
+
+
+def releases(data, devices):
+    return catalogue_releases(catalogue_root(data), devices)
 
 
 def matches(data, devices):

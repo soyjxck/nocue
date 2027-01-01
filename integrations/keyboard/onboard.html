@@ -1,0 +1,133 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>noCUE · Onboard profiles</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="onboard.css">
+  <script defer src="onboard.js"></script>
+</head>
+<body>
+  <header>
+    <div><span class="brand">noCUE</span> <span class="local">Offline editor</span></div>
+    <div class="tools">
+      <a href="index.html">Keyboard profiles</a>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+      <button id="open">Open slot backup</button>
+      <button id="export" class="primary" disabled>Export edits</button>
+    </div>
+  </header>
+  <main>
+    <h1>Onboard profiles</h1>
+    <p>Rename hardware profiles, paint static colours and edit mouse DPI, lift distance and angle snapping. This page only edits files.</p>
+    <noscript>Enable JavaScript to edit a backup.</noscript>
+    <div class="tools">
+      <button id="keyboardSample">Try a K95 RGB</button>
+      <button id="mouseSample">Try an M65 PRO RGB</button>
+      <small>Samples stay offline. No device or Python needed.</small>
+    </div>
+    <!-- Device layouts from onboard.py sample(). The installed-file tests check both against the CLI. -->
+    <script type="application/json" id="keyboardData">
+      {
+        "format": "nocue/onboard/2",
+        "pid": "1B11",
+        "slot": 3,
+        "firmware": "0205",
+        "layout": 0,
+        "names": {"profile":"Desktop","slot":"Mode 3"},
+        "rows": [
+          [["Esc",0],["F1",12],["F2",24],["F3",36],["F4",48],["F5",60],["F6",72],["F7",84],["F8",96],["F9",108],["F10",120],["F11",132],["F12",6]],
+          [["Grave",1],["1",13],["2",25],["3",37],["4",49],["5",61],["6",73],["7",85],["8",97],["9",109],["0",121],["-",133],["=",7],["Backspace",31]],
+          [["Tab",2],["Q",14],["W",26],["E",38],["R",50],["T",62],["Y",74],["U",86],["I",98],["O",110],["P",122],["[",134],["]",90],["Backslash",102]],
+          [["Caps",3],["A",15],["S",27],["D",39],["F",51],["G",63],["H",75],["J",87],["K",99],["L",111],["Semicolon",123],["Quote",135],["Enter",126]],
+          [["LShift",4],["Z",28],["X",40],["C",52],["V",64],["B",76],["N",88],["M",100],[",",112],[".",124],["/",136],["RShift",79]],
+          [["LCtrl",5],["Win",17],["Alt",29],["Space",53],["AltGr",89],["RWin",101],["Menu",113],["RCtrl",91]],
+          [["Print",18],["Scroll",30],["Pause",42],["Ins",54],["Home",66],["PgUp",78],["Del",43],["End",55],["PgDn",67]],
+          [["Left",115],["Up",103],["Down",127],["Right",139]],
+          [["Num",80],["N/",92],["N*",104],["N-",116],["N7",9],["N8",21],["N9",33],["N+",128],["N4",57],["N5",69],["N6",81],["N1",93],["N2",105],["N3",117],["NEnter",140],["N0",129],["N.",141]],
+          [["G1",10],["G2",22],["G3",34],["G4",46],["G5",58],["G6",70],["G7",82],["G8",94],["G9",106],["G10",118],["G11",59],["G12",71],["G13",83],["G14",95],["G15",107],["G16",119],["G17",131],["G18",143]]
+        ]
+      }
+    </script>
+    <script type="application/json" id="mouseData">
+      {
+        "format": "nocue/onboard/3",
+        "pid": "1B2E",
+        "slot": 1,
+        "firmware": "0205",
+        "layout": 1,
+        "names": {"profile":"Desktop","slot":"Mode 1"},
+        "mouse": {"mask":63,"default":2,"lift":3,"snap":0,"snapByte":5,"stages":[[400,400],[800,800],[1600,1600],[2400,2400],[3200,3200],[6400,6400]]},
+        "rows": [
+          [["Zone1",0],["Zone2",1]],
+          [["Sniper",2],["DPI1",3],["DPI2",4],["DPI3",5],["DPI4",6],["DPI5",7]]
+        ]
+      }
+    </script>
+    <p id="status" role="status">Try a sample or open a slot backup made with onboard.py. Keep the original for recovery.</p>
+    <section id="editor" hidden>
+      <div class="heading">
+        <h2 id="target"></h2>
+        <span id="count"></span>
+      </div>
+      <div id="labels" class="tools" hidden>
+        <label>Profile name · shared by every slot <input id="profileName" maxlength="15" autocomplete="off"></label>
+        <label>Slot name <input id="slotName" maxlength="15" autocomplete="off"></label>
+        <small>Up to 15 UTF-16 units per name. Some symbols use two.</small>
+      </div>
+      <div id="sensitivity" hidden>
+        <div class="heading">
+          <h2>Mouse settings</h2>
+          <button id="copyDpi">Copy DPI from another mouse</button>
+        </div>
+        <p id="mouseInfo"></p>
+        <div class="tools" id="mouseSettings" hidden>
+          <label>Default DPI stage <select id="default"></select></label>
+          <label>Lift distance <select id="lift"></select></label>
+          <label>Angle snapping <select id="snap"></select></label>
+        </div>
+        <div id="stages"></div>
+        <small id="dpiLimits"></small>
+      </div>
+      <div class="tools">
+        <label id="brushLabel" for="brush">Brush</label>
+        <input type="color" id="brush" value="#7ce6cc">
+        <label id="brightnessLabel" for="brightness" hidden>Red brightness</label>
+        <input type="range" id="brightness" min="0" max="255" step="1" value="192" hidden>
+        <output id="hex" for="brush brightness">#7CE6CC</output>
+        <button id="fill">Paint all</button>
+        <button id="wasd">Paint WASD</button>
+        <button id="copy">Copy colours from another backup</button>
+        <button id="undo">Undo</button>
+        <button id="reset">Reset</button>
+      </div>
+      <p>Select a key or mouse zone to paint it. Shift + click samples its colour. Underlines mark changes.</p>
+      <small id="monoHelp" hidden>Only red brightness is editable. Copying RGB uses the brightest channel of each key. The saved green and blue values stay unchanged.</small>
+      <small id="layoutHelp">Labels follow physical US positions with extra ISO keys where fitted.</small>
+      <div class="scroll"><div id="board"></div></div>
+      <details>
+        <summary>Review changes</summary>
+        <pre id="changes"></pre>
+      </details>
+    </section>
+    <section>
+      <h2>From backup to device</h2>
+      <p>Use Windows CPython 3.10 or later in a writable folder. Run the scripts from the keyboard integration folder. Read “Onboard lighting” in the <a href="README.md">keyboard guide</a> first.</p>
+      <ol>
+        <li>Try a sample without connecting a device. Use 1B2E for a mouse. The sample cannot be saved to hardware.
+          <code>python -B onboard.py demo 1B33 1 sample.json</code></li>
+        <li>For a real device, substitute the correct product ID and slot. Close any app using its lighting. Leave cooling services running.
+          <code>python -B onboard.py read 1B33 1 slot.json</code></li>
+        <li>Open the backup above, edit the profile or copy settings from a second slot, then export. Use the actual download path.
+          <code>python -B onboard.py review paint.json</code></li>
+        <li>Only continue if the preview is correct. The save requires a new recovery file and typed confirmation. Keep the device connected until readback finishes.
+          <code>python -B onboard.py save paint.json --backup before.json</code></li>
+      </ol>
+      <p class="warning">Experimental. Disconnecting during a save can leave partial changes. Keep both backups.</p>
+    </section>
+  </main>
+</body>
+</html>

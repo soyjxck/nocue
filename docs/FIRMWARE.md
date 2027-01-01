@@ -1,10 +1,20 @@
 # Device firmware without iCUE
 
-**Windows preview 0.3.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
+**Windows preview 0.4.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
 
 **Test status** · The Windows handoff has simulated tests only. A spare wired KATAR PRO XT with another input device available is the first hardware test candidate. There is no native flasher. Commander CORE, ELITE LCD, wireless devices and receivers remain read-only for firmware.
 
-## Offline checks in 0.3.0
+## Comparing versions in 0.4.0
+
+The [firmware image audit](../integrations/firmware/README.md#audit-the-firmware-image-inside-a-cabinet) covers historical KATAR PRO XT (`1BAC`), SABRE RGB PRO (`1B79`) and SABRE PRO CS (`1B7A`) releases. Run it offline with signed LVFS metadata and a matching local cabinet to check the archive and the image inside. On Windows, the optional live check verifies the USB identity before and after two service readings. An audit leaves the device unchanged.
+
+For the wired SABRE PRO CS (`1B7A`), the [firmware companion](../integrations/firmware/README.md#sabre-pro-cs-updater) checks one upgrade from 1.9.23 to 1.15.25 against signed LVFS data. Windows supports saved reports and live readiness checks. With one eligible mouse connected, `--prepare` saves verified metadata, the pinned cabinet and a salted identifier in a private `.nocupd` file. On Linux, `--install --prepared` rechecks eligibility and identity before asking system fwupd to install. Back on Windows, `--verify` checks the package and the original mouse’s reported version twice. The Windows browser updater selects its own firmware and cannot use this file. This workflow is experimental, with simulated tests only and no automatic rollback.
+
+Use **Devices → Copy firmware report** before and after a handoff to save redacted JSON. The [offline checker](../integrations/firmware/README.md) can compare those files. The most recent resume result lasts only for this service connection. Save it before starting another check.
+
+On **Resume control**, you can enter the final version shown by Corsair. The service first checks the device identity, mode and reported version. The app then compares that verified version with your optional entry. A mismatch at this point can appear after control has resumed. Review **Check the firmware result** before attempting another update. noCUE has no direct view of the browser or proof of what was installed.
+
+## Offline checks in 0.4.0
 
 The [firmware and recovery guide](../integrations/firmware/README.md) covers model lookup, reviewing a saved handoff and checking local LVFS packages for supported mice. The tool can run without a connected device. Successful package checks alone do not establish the board revision, bootloader behaviour or a reliable recovery path. The only in-app update route for devices remains the vendor handoff below.
 

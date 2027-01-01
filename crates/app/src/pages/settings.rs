@@ -18,7 +18,7 @@ use crate::{
         session::{Link, Pace},
         units,
     },
-    parts::AppParts,
+    parts::{AppParts, Companion},
     rows::{Rows, choice},
     shell::{Body, ImportPlan, Question, Tick},
     troubles,
@@ -36,6 +36,7 @@ pub struct SettingsPage {
     import: Option<Import>,
     units: Rows<Choice>,
     update_modes: Rows<Choice>,
+    thermal_sources: Rows<Choice>,
 }
 
 /// How far the test warning has come.
@@ -275,13 +276,16 @@ impl SettingsPage {
         );
     }
 
-    pub fn open_integrations(&mut self, cx: &mut Cx<'_>) {
+    pub fn open_companion(&mut self, cx: &mut Cx<'_>, tool: Companion) {
+        if !cx.core.integrations.available {
+            return;
+        }
         let desk = cx.core.desk.clone();
         cx.core.mail.run(
-            move || Ok(desk.open_integrations()),
-            |app, opened| {
+            move || Ok(desk.open_companion(tool)),
+            move |app, opened| {
                 if opened != Ok(true) {
-                    app.complain("Cannot open the local guide. Check for integrations\\index.html in your noCUE folder.");
+                    app.complain(format!("Could not open the tool. Check for {} in your noCUE folder.", tool.file()));
                 }
             },
         );
@@ -303,6 +307,7 @@ impl SettingsPage {
 
     pub fn show(&mut self, core: &Core, window: &MainWindow) {
         let data = window.global::<SettingsData>();
+        crate::thermal_actions::show(core, &data, &mut self.thermal_sources);
         let updates = &core.updates;
         data.set_can_update(updates.enabled() && !core.backups.writing());
         data.set_install_block(crate::firmware::install_block(core).unwrap_or_default().into());

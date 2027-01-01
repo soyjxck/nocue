@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenLinkHub src/devices/lsh/lsh.go UpdateLinkAdapter, SetCommanderDuoOverride, setupPortProtection,
-// setDeviceProtection, pumpInnerLedPosition, writeColor and database/external/linkadapter.json (GPL-3.0-or-later).
+// setDeviceProtection, setupOpenRGBController, pumpInnerLedPosition, writeColor and
+// database/external/linkadapter.json (GPL-3.0-or-later).
+// OpenRGB Controllers/CorsairICueLinkController/CorsairICueLinkProtocol.h (GPL-2.0-or-later), case model hints only.
 use crate::{
     catalog::Role,
     chain::{Chain, Item},
+    time_warp::{Applied, TimeWarp},
 };
-use nocue_bragi::Call;
+use nocue_bragi::{Call, File, Port};
 use nocue_core::{
     color::Rgb,
     device::{DeviceError, DeviceResult, LedShape, LedZone},
     option::{Choice, DeviceOption, OptionKind, OptionValue, Options},
 };
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 // Option id, name, LEDs per piece, largest supported set, command.
 const ADAPTERS: &[(&str, &str, u16, u8, u8)] = &[
     ("ls350", "LS350 Aurora", 40, 5, 1),
     ("ls430", "LS430 Aurora", 49, 4, 1),
-    ("5000t", "5000T RGB case", 204, 1, 28),
+    ("5000t", "5000T RGB case (204 LEDs)", 204, 1, 28),
     ("9000d", "9000D AIRFLOW case", 22, 1, 1),
     ("qx", "QX RGB fan", 34, 6, 1),
     ("ll", "LL RGB fan", 16, 6, 1),
@@ -37,37 +41,99 @@ const STRIPS_5000T: &[Section] = &[
     ("top-right", "5000T top right", 32),
 ];
 const PANELS_9000D: &[Section] = &[("logo", "9000D logo", 4), ("io", "9000D I/O panel", 18)];
+const QX: &[Section] = &[
+    ("front-outer", "QX front outer ring", 12),
+    ("back-outer", "QX back outer ring", 12),
+    ("front-inner", "QX front inner ring", 6),
+    ("back-inner", "QX back inner ring", 4),
+];
+const LX: &[Section] = &[("outer", "LX outer ring", 12), ("inner", "LX inner ring", 6)];
 
-fn sections(item: &Item, saved: &Options, options: &mut Vec<DeviceOption>) -> &'static [Section] {
-    if item.model.role != Role::Adapter {
-        return &[];
-    }
-    let Some(OptionValue::Choice(choice)) = saved.get(&format!("{}.lights", item.key)) else { return &[] };
-    let (name, layout) = match choice.as_str() {
-        "5000t.1" => ("Control the six strips separately", STRIPS_5000T),
-        "9000d.1" => ("Control the logo and I/O panel separately", PANELS_9000D),
-        _ => return &[],
-    };
-    // Preserve existing whole-case effects and zone IDs until the user opts in.
-    let id = format!("{}.zones", item.key);
-    let separate = saved.get(&id) == Some(&OptionValue::Switch(true));
+fn switch(item: &Item, suffix: &str, name: &str, saved: &Options, options: &mut Vec<DeviceOption>) -> bool {
+    let id = format!("{}.{suffix}", item.key);
+    let selected = saved.get(&id) == Some(&OptionValue::Switch(true));
     options.push(DeviceOption {
         id,
         name: name.into(),
         group: format!("{} on channel {}", item.model.name, item.index),
         kind: OptionKind::Switch,
-        value: OptionValue::Switch(separate),
+        value: OptionValue::Switch(selected),
         usual: OptionValue::Switch(false),
         is_kept: false,
         reopens: true,
     });
-    if separate { layout } else { &[] }
+    selected
+}
+
+#[derive(Clone, Copy)]
+struct Kit {
+    id: &'static str,
+    name: &'static str,
+    leds: u16,
+    qty: u8,
+    code: u8,
+}
+
+impl Kit {
+    fn parse(choice: &str) -> Option<Self> {
+        let (id, qty) = choice.split_once('.')?;
+        let qty = qty.parse::<u8>().ok()?;
+        let &(id, name, leds, max, code) = ADAPTERS.iter().find(|d| d.0 == id)?;
+        (1..=max).contains(&qty).then_some(Self { id, name, leds, qty, code })
+    }
+}
+
+fn zones(item: &Item, kit: Option<Kit>, saved: &Options, options: &mut Vec<DeviceOption>, offset: usize, out: &mut Vec<LedZone>) {
+    let mut next = offset;
+    let mut add = |id, name, shape, count| {
+        out.push(LedZone { id, name, shape, count, offset: next, places: vec![] });
+        next += count;
+    };
+    // Preserve whole-device effects and zone IDs until the user opts in.
+    let mut separate = |name| switch(item, "zones", name, saved, options);
+    let mut shape = if matches!(item.model.role, Role::Adapter | Role::Duo | Role::Lights) { LedShape::Strip } else { LedShape::Ring };
+    let sections = match (item.model.kind, kit) {
+        (1, _) if separate("Control each ring separately") => QX,
+        (2, _) if separate("Control each ring separately") => LX,
+        (_, Some(Kit { id: "5000t", .. })) if separate("Control the six strips separately") => STRIPS_5000T,
+        (_, Some(Kit { id: "9000d", .. })) if separate("Control the logo and I/O panel separately") => PANELS_9000D,
+        (_, Some(Kit { id: "lc100", .. })) if separate("Control each triangle separately") => {
+            for n in 1..=9 {
+                add(format!("{}-triangle-{n}", item.key), format!("LC100 triangle {n}"), LedShape::Ring, 9);
+            }
+            return;
+        }
+        (_, Some(kit)) => {
+            let fan = matches!(kit.id, "qx" | "ll" | "eight");
+            let label = if fan { "Control each fan separately" } else { "Control each strip separately" };
+            if kit.qty > 1 && separate(label) {
+                for n in 1..=kit.qty {
+                    let shape = if fan { LedShape::Ring } else { LedShape::Strip };
+                    add(format!("{}-{}-{n}", item.key, kit.id), format!("{} {n}", kit.name), shape, usize::from(kit.leds));
+                }
+                return;
+            }
+            if kit.qty == 1 && fan {
+                shape = LedShape::Ring;
+            }
+            &[]
+        }
+        _ => &[],
+    };
+    if sections.is_empty() {
+        add(item.key.clone(), item.name.clone(), shape, usize::from(item.leds));
+    } else {
+        for &(id, name, count) in sections {
+            add(format!("{}-{id}", item.key), name.into(), shape, count);
+        }
+    }
 }
 
 pub(super) struct Lighting {
     pub zones: Vec<LedZone>,
     pub count: usize,
-    pub options: Vec<DeviceOption>,
+    options: Vec<DeviceOption>,
+    warp: Mutex<TimeWarp>,
     dark: Vec<std::ops::Range<usize>>,
     brightness: u16,
 }
@@ -83,18 +149,17 @@ fn power(max: u16) -> u16 {
 
 struct Change {
     index: usize,
-    commands: Vec<u8>,
-    leds: u16,
+    port: Port,
+    kit: Option<Kit>,
+    check_only: bool,
 }
 
 fn configure(item: &mut Item, saved: &Options, options: &mut Vec<DeviceOption>) -> Option<Change> {
     let (kind, usual, name) = if item.model.role == Role::Duo {
         (OptionKind::Number { min: 0, max: 50, step: 1, unit: "LEDs".into() }, OptionValue::Number(0), "LED count (0 for automatic)")
     } else {
-        let mut choices = vec![
-            Choice { id: "auto".into(), name: "Leave as configured (no hub lighting control)".into() },
-            Choice { id: "none".into(), name: "Nothing".into() },
-        ];
+        let auto = if matches!(item.variant, 1 | 2) { "Leave as configured" } else { "Leave as configured (no hub lighting control)" };
+        let mut choices = vec![Choice { id: "auto".into(), name: auto.into() }, Choice { id: "none".into(), name: "Nothing".into() }];
         for &(id, name, _, max, _) in ADAPTERS {
             for qty in 1..=max {
                 choices.push(Choice { id: format!("{id}.{qty}"), name: format!("{qty} × {name}") });
@@ -114,24 +179,34 @@ fn configure(item: &mut Item, saved: &Options, options: &mut Vec<DeviceOption>) 
         is_kept: true,
         reopens: true,
     });
-    let (commands, leds) = match chosen? {
-        OptionValue::Number(0) => (vec![0], item.leds),
-        OptionValue::Number(n) => (vec![1], u16::try_from(*n).ok()?),
-        OptionValue::Choice(value) if value == "none" => (vec![], 0),
-        OptionValue::Choice(value) => {
-            let (id, qty) = value.split_once('.')?;
-            let qty = qty.parse::<u8>().ok()?;
-            let &(_, name, count, max, code) = ADAPTERS.iter().find(|d| d.0 == id)?;
-            if !(1..=max).contains(&qty) {
+    let index = usize::from(item.index);
+    let mut change = Change { index, port: Port { commands: vec![], leds: 0 }, kit: None, check_only: false };
+    match chosen {
+        Some(OptionValue::Number(0)) => change.port = Port { commands: vec![0], leds: item.leds },
+        Some(OptionValue::Number(n)) => change.port = Port { commands: vec![1], leds: u16::try_from(*n).ok()? },
+        Some(OptionValue::Choice(value)) if value == "none" => {}
+        Some(OptionValue::Choice(value)) if value != "auto" => change.kit = Some(Kit::parse(value)?),
+        _ if item.model.role == Role::Adapter => {
+            // A case hint can offer a read-only check. It never authorises changing a port.
+            let (choice, name) = match item.variant {
+                1 => ("9000d.1", "Use the existing 9000D layout if it matches"),
+                2 => ("5000t.1", "Use the existing 204-LED 5000T layout if it matches"),
+                _ => return None,
+            };
+            if !switch(item, "case", name, saved, options) {
                 return None;
             }
-            item.name = format!("{qty} × {name}");
-            (vec![code], count * u16::from(qty))
+            change.check_only = true;
+            change.kit = Some(Kit::parse(choice)?);
         }
         _ => return None,
-    };
-    item.leds = leds;
-    Some(Change { index: usize::from(item.index), commands, leds })
+    }
+    if let Some(kit) = change.kit {
+        item.name = format!("{} × {}", kit.qty, kit.name);
+        change.port = Port { commands: vec![kit.code], leds: kit.leds * u16::from(kit.qty) };
+    }
+    item.leds = change.port.leds;
+    Some(change)
 }
 
 impl Lighting {
@@ -145,25 +220,44 @@ impl Lighting {
             .collect();
         // An unconfigured adapter might already drive a large strip. Its count is absent from the
         // inventory. Until identified, do not shift neighbours' pixels or undercount the power draw.
-        let unknown =
+        let mut unknown =
             chain.items.iter().any(|item| item.model.role == Role::Adapter && !changes.iter().any(|c| c.index == usize::from(item.index)));
         if !changes.is_empty() {
+            // Adapter settings follow the device, but the hub stores them by slot.
+            chain.verify(&call.discover(File::DEVICES)?)?;
             let count = usize::from(chain.max_index()) + 1;
-            call.configure_ports(count, true, |ports| {
-                for change in changes {
+            let mut expected = Vec::new();
+            let changed = call.configure_ports(count, true, |ports| {
+                for change in &changes {
                     let port = ports.get_mut(change.index).ok_or_else(|| DeviceError::bad_reply("Missing LINK adapter port."))?;
-                    port.commands = change.commands;
-                    port.leds = change.leds;
+                    if change.check_only {
+                        unknown |= *port != change.port;
+                    } else {
+                        port.clone_from(&change.port);
+                    }
                 }
+                expected = ports.to_vec();
                 Ok(())
             })?;
+            if changed {
+                // This callback never modifies the reread tables. Do not retry a kept write
+                // or use its offsets if the hub did not confirm the entire layout.
+                call.configure_ports(count, true, |ports| {
+                    if ports != expected {
+                        return Err(DeviceError::bad_reply("The LINK hub did not confirm the lighting layout."));
+                    }
+                    Ok(())
+                })?;
+            }
         }
-        let mut zones = Vec::new();
+        let mut layout = Vec::new();
+        let mut fan_options = Vec::new();
+        let mut warp = TimeWarp::default();
         let mut dark = Vec::new();
         let mut ports = [0u16; 2];
         let mut offset = 0;
         let second = if chain.old { 7 } else { 13 };
-        for item in &chain.items {
+        for item in chain.items.iter().filter(|_| !unknown) {
             if item.leds == 0 {
                 continue;
             }
@@ -173,35 +267,31 @@ impl Lighting {
             if item.lcd {
                 dark.push(offset + 16..offset + 20);
             }
-            let parts = sections(item, saved, &mut options);
-            if !parts.is_empty() {
-                for &(id, name, count) in parts {
-                    zones.push(LedZone {
-                        id: format!("{}-{id}", item.key),
-                        name: name.into(),
-                        shape: LedShape::Strip,
-                        offset,
-                        count,
-                        places: vec![],
-                    });
-                    offset += count;
-                }
-                continue;
-            }
-            let shape = if matches!(item.model.role, Role::Adapter | Role::Duo | Role::Lights) { LedShape::Strip } else { LedShape::Ring };
-            zones.push(LedZone { id: item.key.clone(), name: item.name.clone(), shape, offset, count, places: vec![] });
+            let group = if item.model.role == Role::Adapter { &mut options } else { &mut fan_options };
+            let kit = changes.iter().find(|c| c.index == usize::from(item.index)).and_then(|c| c.kit);
+            zones(item, kit, saved, group, offset, &mut layout);
+            warp.add(item, offset..offset + count, saved);
             offset += count;
         }
-        if unknown {
-            zones.clear();
-            offset = 0;
-        }
-        Ok(Self { zones, count: offset, dark, brightness: power(ports[0].max(ports[1])), options })
+        options.extend(fan_options);
+        Ok(Self { zones: layout, count: offset, dark, brightness: power(ports[0].max(ports[1])), options, warp: Mutex::new(warp) })
     }
-    pub fn encode(&self, frame: &[Rgb]) -> DeviceResult<Vec<u8>> {
-        if frame.len() != self.count {
-            return Err(DeviceError::not_allowed("The number of colours must match the LINK LEDs."));
-        }
+    fn warp(&self) -> MutexGuard<'_, TimeWarp> {
+        self.warp.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn options(&self) -> Vec<DeviceOption> {
+        let mut options = self.options.clone();
+        options.extend(self.warp().options());
+        options
+    }
+    pub fn change(&self, id: &str, value: &OptionValue) -> DeviceResult<()> {
+        self.warp().change(id, value)
+    }
+    pub fn encode(&self, frame: &[Rgb], applied: &Applied) -> (Vec<u8>, Option<Vec<u8>>) {
+        let warp = self.warp();
+        let pending = warp.pending(applied);
+        let frame = warp.paint(frame);
+        drop(warp);
         let mut data = Vec::with_capacity(self.count * 3);
         for (i, rgb) in frame.iter().enumerate() {
             if self.dark.iter().any(|r| r.contains(&i)) {
@@ -210,7 +300,7 @@ impl Lighting {
                 data.extend([rgb.r, rgb.g, rgb.b].map(|v| (u16::from(v) * self.brightness / 100) as u8));
             }
         }
-        Ok(data)
+        (data, pending)
     }
 }
 

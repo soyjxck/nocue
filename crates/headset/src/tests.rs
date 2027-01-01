@@ -3,6 +3,7 @@ use super::*;
 use crate::model::MODELS;
 use nocue_core::{
     device::{Family, Found},
+    hid::{HidInfo, HidSystem},
     limit::Stop,
 };
 use nocue_fakes::{Bragi, Fault as Damage, Firmware, Format, Plug, RgbLength, World, info};
@@ -29,6 +30,7 @@ struct Sim {
     firmware: [u8; 5],
     mode: u8,
     stop: Option<(u8, Stop)>,
+    ignore_setting: Option<u8>,
     lit: bool,
 }
 impl Firmware for Sim {
@@ -92,6 +94,13 @@ impl Firmware for Sim {
                 _ => panic!("unexpected command"),
             };
             assert!(q[used..].iter().all(|b| *b == 0));
+            if q[2] == 1 && self.ignore_setting == Some(q[3]) {
+                let id = u16::from(q[3]);
+                let old = self.bragi.target(self.target).properties[&id].clone();
+                let ack = self.bragi.report(q, now);
+                self.bragi.target(self.target).properties.insert(id, old);
+                return ack;
+            }
             return self.bragi.report(q, now);
         }
         assert_eq!(q.len(), 20);
@@ -125,9 +134,12 @@ fn setup(m: Model) -> (HeadsetFamily, Plug<Sim>) {
 fn setup_in(m: Model, world: Arc<World>) -> (HeadsetFamily, Plug<Sim>) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut desc = info(m.usb, "test", 64);
-    desc.interface = Some(m.interface);
+    desc.interface = m.interface.or(Some(3));
     desc.usage_page = m.page();
-    if !m.bragi() {
+    if m.series == Series::Consumer {
+        desc.input_len = 3;
+        desc.output_len = 0;
+    } else if !m.bragi() {
         desc.input_len = 5;
         desc.output_len = 20;
     }
@@ -153,7 +165,7 @@ fn setup_in(m: Model, world: Arc<World>) -> (HeadsetFamily, Plug<Sim>) {
     ]);
     let status = [0x64, 0, 0x80 | 63, if m.wireless() { 177 } else { 16 }, 5];
     let firmware = [0x66, 3, 8, 2, 14];
-    let plug = world.plug(desc, Sim { model: m, bragi, target, status, firmware, mode: 0, stop: None, lit: true });
+    let plug = world.plug(desc, Sim { model: m, bragi, target, status, firmware, mode: 0, stop: None, ignore_setting: None, lit: true });
     let name = format!(r"Local\nocue-headset-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     (HeadsetFamily::with_mutex(world, Arc::new(SharedMutex::new(&name))), plug)
 }
@@ -257,6 +269,7 @@ fn classic_never_takes_mute_and_validates_status() {
             flag("charging", "Charging", true),
             flag("battery.low", "Battery low", false),
             flag("battery.critical", "Battery critical", false),
+            flag("battery.full", "Fully charged", false),
             flag("muted", "Microphone boom raised", true)
         ]
     );
@@ -267,6 +280,7 @@ fn classic_never_takes_mute_and_validates_status() {
             flag("charging", "Charging", false),
             flag("battery.low", "Battery low", false),
             flag("battery.critical", "Battery critical", false),
+            flag("battery.full", "Fully charged", true),
             flag("muted", "Microphone boom raised", false)
         ]
     );
@@ -325,8 +339,9 @@ fn classic_battery_warnings_come_from_the_headset() {
             }
             if pid == 0x0a51 {
                 assert!(readings.contains(&flag("battery.critical", "Battery critical", charge == 3)));
+                assert!(readings.contains(&flag("battery.full", "Fully charged", charge == 4)));
             } else {
-                assert!(!readings.iter().any(|r| r.id == "battery.critical"));
+                assert!(!readings.iter().any(|r| matches!(r.id.as_str(), "battery.critical" | "battery.full")));
             }
         }
     }
@@ -360,6 +375,35 @@ fn receiver_and_headset_versions_stay_distinct_and_refresh_on_radio_reconnect() 
     let packets = plug.reports();
     assert_eq!(packets[0], padded(&[2, 8, 2, 0x13], 64));
     assert_eq!(packets.last().unwrap(), &padded(&[2, 9, 2, 0x13], 64));
+}
+
+#[test]
+fn hs80_max_recognizes_receiver_firmware_zero_major_and_checks_the_headset_id_before_exposing_controls() {
+    let (family, plug) = setup(model(0x0a97));
+    {
+        let mut sim = lock(&plug.firmware);
+        sim.bragi.main().properties.insert(0x13, vec![0, 0x10, 0x76, 0]);
+        sim.bragi.target(1).properties.insert(0x12, vec![0x97, 0x0a]);
+    }
+    let receiver = rx(&family);
+    assert_eq!(receiver.identity().firmware.as_deref(), Some("0.16.118"));
+    assert_eq!(
+        receiver.read(&limit()).unwrap(),
+        [flag("radio.connected", "Headset connected", false), flag("radio.mismatch", "Unexpected device 0A97 (expected 0A96)", true)]
+    );
+    assert!(meters(&family).is_empty() && lights(&family).is_empty());
+    lock(&plug.firmware).bragi.target(1).properties.insert(0x12, vec![0x96, 0x0a]);
+    assert_eq!(receiver.read(&limit()).unwrap(), [flag("radio.connected", "Headset connected", true)]);
+    assert_eq!(meters(&family).len(), 1);
+    assert_eq!(lights(&family).len(), 1);
+    assert!(plug.reports().iter().all(|q| q[2] == 2));
+    receiver.close();
+    for version in [[0, 0, 0, 0], [0, 1, 0, 0], [0, 0xff, 20, 0]] {
+        lock(&plug.firmware).bragi.main().properties.insert(0x13, version.to_vec());
+        let receiver = rx(&family);
+        assert!(receiver.identity().firmware.is_none());
+        receiver.close();
+    }
 }
 
 #[test]
@@ -469,7 +513,7 @@ fn every_row_shared_connection_options_release_and_hot_unplug() {
         assert_eq!(readings.iter().any(|r| r.id == "battery"), m.bragi() || m.wireless());
         assert_eq!(lights(&f).len(), usize::from(m.lights()));
         let lamp = m.lights().then(|| light(&f, &Options::new()));
-        assert_eq!(plug.open_count(), 1);
+        assert_eq!(plug.open_count(), if m.usb == 0x0a55 { 2 } else { 1 });
         assert_eq!(lock(&plug.firmware).bragi.target(u8::from(m.wireless())).mode, 1);
         if let Some(lamp) = &lamp {
             assert!(dev.options().is_empty());
@@ -619,6 +663,38 @@ fn kept_is_compared_and_written_once_even_on_reopen() {
 }
 
 #[test]
+fn kept_changes_require_readback_even_when_the_device_acknowledges_them() {
+    use OptionValue::{Choice, Number, Switch};
+    for (pid, property, name, wanted) in [
+        (0x0a62, 0x0e, "sleep", Number(4)),
+        (0x0a62, 0x0d, "sleep", Number(0)),
+        (0x0a62, 0x47, "sidetone_level", Number(20)),
+        (0x0a3d, 0x02, "brightness", Number(5)),
+        (0x0a97, 0x46, "sidetone", Switch(true)),
+        (0x2a02, 0xd1, "noise", Choice("on".into())),
+        (0x2a02, 0xd2, "left_wheel", Choice("bluetooth".into())),
+        (0x2a02, 0xd3, "right_wheel", Choice("system".into())),
+        (0x2a02, 0xd4, "mic_light", Switch(false)),
+    ] {
+        let (family, plug) = setup(model(pid));
+        let _rx = model(pid).wireless().then(|| rx(&family));
+        let lamp = light(&family, &Options::new());
+        let initial = lamp.options();
+        lock(&plug.firmware).ignore_setting = Some(property);
+        plug.clear();
+        assert_eq!(lamp.set_option(name, &wanted, &limit()).unwrap_err().fault, Fault::BadReply);
+        assert_eq!(lamp.options(), initial);
+        let mut sim = lock(&plug.firmware);
+        let target = sim.target;
+        assert_eq!(sim.bragi.target(target).mode, 1);
+        assert_eq!(sim.bragi.target(target).kept_writes, 1);
+        let sent = plug.reports();
+        let handed_back = sent.iter().position(|q| q[2..6] == [1, 3, 0, 1]).unwrap();
+        assert_eq!(sent[handed_back..].iter().filter(|q| q[2..4] == [2, property]).count(), 2);
+    }
+}
+
+#[test]
 fn incompatible_modes_are_not_implicitly_changed_and_restore_in_either_direction() {
     use OptionValue::{Choice, Switch};
     let (f, plug) = setup(model(0x2a02));
@@ -710,7 +786,7 @@ fn products_only_lists_usb_ids_for_the_respective_job() {
     let meters = Family::<dyn MeterDevice>::products(&family);
     let mut buttons = Family::<dyn nocue_core::key::KeyDevice>::products(&family);
     buttons.sort_unstable();
-    assert_eq!(buttons, [0x0a8f, 0x0a97, 0x2a0c, 0x2a0f, 0x2a1a]);
+    assert_eq!(buttons, [0x0a55, 0x0a8f, 0x0a97, 0x2a0c, 0x2a0f, 0x2a1a]);
     let receivers = family.receivers().products();
     assert_eq!(meters.len(), MODELS.len());
     assert!(!meters.contains(&0x2a00)); // Radio address, no wired VIRTUOSO MAX driver.
@@ -726,6 +802,160 @@ struct InputOnly;
 impl Firmware for InputOnly {
     fn report(&mut self, _: &[u8], _: Duration) -> Vec<Vec<u8>> {
         panic!("The optional input collection must not receive commands.")
+    }
+}
+
+struct ConsumerSystem(Arc<World>);
+struct ConsumerInput(Box<dyn HidConnection>);
+
+impl HidSystem for ConsumerSystem {
+    fn enumerate(&self, vendor: u16) -> DeviceResult<Vec<HidInfo>> {
+        self.0.enumerate(vendor)
+    }
+    fn open(&self, info: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
+        Ok(Box::new(ConsumerInput(self.0.open(info)?)))
+    }
+}
+
+impl HidConnection for ConsumerInput {
+    fn info(&self) -> &HidInfo {
+        self.0.info()
+    }
+    fn usb_version(&self) -> Option<u16> {
+        Some(0x0110)
+    }
+    fn consumer_usages(&self, report: &[u8]) -> Option<Vec<u16>> {
+        // HeadsetControl #594 has a bitmap on report 06. The other layout
+        // is deliberately synthetic: the driver must leave decoding to HID.
+        match report {
+            [6, bits, 0] if self.info().product_id == 0x2a13 => {
+                let usages = [0xe9, 0xea, 0xe2, 0xcd, 0xb5, 0xb6, 0xb1, 0xb7];
+                Some(usages.into_iter().enumerate().filter_map(|(i, usage)| (bits & (1 << i) != 0).then_some(usage)).collect())
+            }
+            [99, 0, 0] => Some(vec![]),
+            [99, lo, hi] => Some(vec![u16::from_le_bytes([*lo, *hi])]),
+            _ => None,
+        }
+    }
+    fn read(&self, report: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
+        self.0.read(report, limit)
+    }
+    fn discard_input(&self) -> DeviceResult<()> {
+        self.0.discard_input()
+    }
+    fn close(&self) {
+        self.0.close();
+    }
+    fn write(&self, _: &[u8], _: &Limit) -> DeviceResult<()> {
+        panic!("a media listener cannot send commands")
+    }
+    fn set_feature(&self, _: &[u8], _: &Limit) -> DeviceResult<()> {
+        panic!("a media listener cannot set features")
+    }
+    fn get_feature(&self, _: &mut [u8], _: &Limit) -> DeviceResult<()> {
+        panic!("a media listener cannot request features")
+    }
+}
+
+#[test]
+fn standard_consumer_activity_is_passive_and_only_reports_observed_controls() {
+    use nocue_core::key::KeyDevice;
+    for pid in [0x0a06, 0x0a3b, 0x0a4d, 0x0a58, 0x0a5f, 0x0a61, 0x0a86, 0x0a87, 0x0a92, 0x1b1b, 0x1b1d, 0x2a13] {
+        let world = Arc::new(World::new());
+        let family = HeadsetFamily::new(Arc::new(ConsumerSystem(world.clone())));
+        let keys: &dyn Family<dyn KeyDevice> = &family;
+        let hs35 = pid == 0x2a13;
+        let desc = HidInfo { usage_page: 0x0c, output_len: 0, interface: Some(if hs35 { 0 } else { 3 }), ..info(pid, "headset", 3) };
+        let input = world.plug(desc, InputOnly);
+        let dev = meter(&family);
+        assert_eq!(dev.identity().firmware.as_deref(), Some("USB 1.10"));
+        assert!(dev.options().is_empty());
+        assert!(dev.set_option("sidetone", &OptionValue::Switch(true), &limit()).is_err());
+        assert!(lights(&family).is_empty() && family.receivers().find().unwrap().is_empty());
+        assert!(keys.find().unwrap().is_empty());
+        assert!(keys.open(&dev.identity().id, &Options::new(), &limit()).unwrap().is_none());
+        assert!(dev.read(&limit()).unwrap().is_empty());
+        for noise in [vec![6, 1], vec![99, 0xe9], vec![0, 1, 0], vec![99, 0, 0], vec![99, 0xe9, 1], vec![6, 0, 0]] {
+            input.inject(noise);
+        }
+        input.inject(if hs35 { vec![99, 0xe9, 0] } else { vec![6, 1, 0] });
+        assert!(dev.read(&limit()).unwrap().is_empty());
+        input.inject(if hs35 { vec![6, 1, 0] } else { vec![99, 0xe9, 0] });
+        input.inject(if hs35 { vec![6, 0, 0] } else { vec![99, 0, 0] });
+        assert_eq!(dev.read(&limit()).unwrap(), [flag("volume.up", "Volume up used", true)]);
+        assert_eq!(dev.read(&limit()).unwrap(), [flag("volume.up", "Volume up used", false)]);
+        input.inject(if hs35 { vec![6, 2, 0] } else { vec![99, 0xea, 0] });
+        input.inject(if hs35 { vec![6, 4, 0] } else { vec![99, 0xe2, 0] });
+        assert_eq!(
+            dev.read(&limit()).unwrap(),
+            [
+                flag("volume.up", "Volume up used", false),
+                flag("volume.down", "Volume down used", true),
+                flag("playback.mute", "Playback mute button used", true),
+            ]
+        );
+        assert!(keys.find().unwrap().is_empty());
+        assert!(dev.read(&limit()).unwrap().iter().all(|v| v.value == 0.0));
+        if hs35 {
+            for (bits, id) in
+                [(8, "playback.toggle"), (16, "playback.next"), (32, "playback.previous"), (64, "playback.pause"), (128, "playback.stop")]
+            {
+                input.inject(vec![6, bits, 0]);
+                let values = dev.read(&limit()).unwrap();
+                let active: Vec<_> = values.iter().filter(|v| v.value == 1.0).map(|v| v.id.as_str()).collect();
+                assert_eq!(active, [id]);
+            }
+        }
+        dev.close();
+        assert_eq!(input.open_count(), 0);
+        let fresh = meter(&family);
+        assert!(fresh.read(&limit()).unwrap().is_empty());
+        let stop = Stop::new();
+        stop.request();
+        assert_eq!(fresh.read(&Limit::new(Duration::from_secs(1), &stop)).unwrap_err().fault, Fault::Stopped);
+        input.unplug();
+        assert!(fresh.read(&limit()).unwrap_err().is_lost());
+        assert!(input.reports().is_empty());
+    }
+}
+
+#[test]
+fn consumer_discovery_requires_a_read_only_media_collection_and_decoding_can_be_unavailable() {
+    for invalid in [0, 0x1c01, 0x030a, 0xffff] {
+        assert!(usb_release(invalid).is_none());
+    }
+    for pid in [0x0a06, 0x0a87, 0x1b1b, 0x1b1d, 0x2a13] {
+        let world = Arc::new(World::new());
+        let family = HeadsetFamily::new(world.clone());
+        let desc = HidInfo { usage_page: 0x0c, output_len: 0, ..info(pid, "test", 3) };
+        for wrong in [
+            HidInfo { vendor_id: 0x1234, ..desc.clone() },
+            HidInfo { product_id: 0x1234, ..desc.clone() },
+            HidInfo { usage_page: 0xff90, ..desc.clone() },
+            HidInfo { usage_page: 0xff82, ..desc.clone() },
+            HidInfo { usage_page: 0x0b, ..desc.clone() },
+            HidInfo { usage: 2, ..desc.clone() },
+            HidInfo { input_len: 1, ..desc.clone() },
+            HidInfo { input_len: 65, ..desc.clone() },
+            HidInfo { output_len: 3, ..desc.clone() },
+            HidInfo { feature_len: 1, ..desc.clone() },
+        ] {
+            let other = world.plug(wrong, InputOnly);
+            assert!(meters(&family).is_empty());
+            assert_eq!(other.open_count(), 0);
+            other.unplug();
+        }
+        if pid == 0x2a13 {
+            let _other = world.plug(HidInfo { interface: Some(3), ..desc.clone() }, InputOnly);
+            let _wrong_len = world.plug(HidInfo { input_len: 4, ..desc.clone() }, InputOnly);
+            assert!(meters(&family).is_empty());
+        }
+        let input = world.plug(desc, InputOnly);
+        let dev = meter(&family);
+        input.inject(vec![6, 1, 0]);
+        input.inject(vec![99, 0xe9, 0]);
+        assert!(dev.read(&limit()).unwrap().is_empty());
+        assert!(input.reports().is_empty());
     }
 }
 
@@ -872,4 +1102,183 @@ fn the_unmuted_light_option_is_local_and_never_hides_the_red_mute_indicator() {
     dev.show(&[Rgb::WHITE; 3], &limit()).unwrap();
     assert_eq!(&plug.reports().last().unwrap()[8..17], &[255, 255, 255, 255, 255, 0, 255, 255, 0]);
     assert_eq!(lock(&plug.firmware).bragi.main().kept_writes, 0);
+}
+
+#[test]
+fn void_elite_eq_press_uses_a_private_input_queue_and_never_claims_mute() {
+    use nocue_core::key::{KeyChange, KeyDevice, KeyEvent};
+    use std::collections::BTreeSet;
+    let (f, plug) = setup(model(0x0a55));
+    let keys: &dyn Family<dyn KeyDevice> = &f;
+    assert!(keys.find().unwrap().is_empty());
+    let receiver = rx(&f);
+    let meter = meter(&f);
+    let id = keys.find().unwrap()[0].id.clone();
+    assert_eq!(id, meter.identity().id);
+    plug.clear();
+    let dev = keys.open(&id, &Options::new(), &limit()).unwrap().unwrap();
+    assert_eq!(plug.open_count(), 3);
+    assert!(keys.open(&id, &Options::new(), &limit()).is_err());
+    assert_eq!(dev.keys()[0].id, "eq.press");
+    assert!(dev.take_keys(&BTreeSet::from(["wheel.press".into()]), &limit()).is_err());
+    let press = vec![0x64, 1, 0xe4, 0xb1, 5];
+    plug.inject(press.clone());
+    dev.take_keys(&BTreeSet::from(["eq.press".into()]), &limit()).unwrap();
+    for bad in [
+        vec![0x64, 1, 90, 0xb1],
+        vec![0x64, 1, 90, 0x33, 5],
+        vec![0x64, 1, 90, 0xb1, 0],
+        vec![0x64, 1, 0xff, 0xb1, 1],
+        vec![0x64, 2, 90, 0xb1, 1],
+        vec![0x64, 0x80, 90, 0xb1, 1],
+        vec![0x64, 3, 90, 0xb1, 1],
+        vec![0x66, 1, 90, 0xb1, 1],
+    ] {
+        plug.inject(bad);
+    }
+    assert_eq!(dev.next_key(&limit()).unwrap(), None);
+    assert!(plug.reports().is_empty());
+    plug.inject(press.clone());
+    plug.inject(press.clone());
+    // Polling the meter discards pending replies on the command handle only.
+    assert_eq!(meter.read(&limit()).unwrap()[0], battery(63.));
+    let click = Some(KeyEvent { key: 0, change: KeyChange::Clicked });
+    assert_eq!(dev.next_key(&limit()).unwrap(), click);
+    assert_eq!(dev.next_key(&limit()).unwrap(), None);
+    plug.inject(press);
+    assert_eq!(dev.next_key(&limit()).unwrap(), click);
+    dev.take_keys(&BTreeSet::new(), &limit()).unwrap();
+    assert_eq!(dev.next_key(&limit().at_most(Duration::from_millis(1))).unwrap(), None);
+    assert_eq!(plug.reports(), [padded(&[0xc9, 0x64], 20)]);
+    lock(&plug.firmware).status = [0x64, 0, 0, 0x33, 0];
+    receiver.read(&limit()).unwrap();
+    assert!(dev.next_key(&limit()).unwrap_err().is_lost());
+    dev.close();
+    meter.close();
+    assert_eq!(plug.open_count(), 1);
+}
+
+#[test]
+fn xt_sidetone_is_inverted_and_mute_takes_priority_over_profile_restore_and_manual_enable() {
+    use OptionValue::Switch;
+    for (pid, target) in [(0x0a62, 0), (0x0a64, 1)] {
+        let (family, plug) = setup(model(pid));
+        let _rx = model(pid).wireless().then(|| rx(&family));
+        let set_mic = |value| {
+            lock(&plug.firmware).bragi.target(target).properties.insert(0x8e, vec![value]);
+        };
+        set_mic(1);
+        plug.clear();
+        let lamp = light(&family, &Options::from([("sidetone".into(), Switch(true))]));
+        assert!(lamp.options().iter().any(|o| o.id == "sidetone" && o.value == Switch(false)));
+        for status in [1, 2, 255] {
+            set_mic(status);
+            assert_eq!(lamp.set_option("sidetone", &Switch(true), &limit()).unwrap_err().fault, Fault::NotAllowed);
+        }
+        set_mic(0);
+        plug.fault(Damage::Pass);
+        plug.fault(Damage::Pass);
+        plug.fault(Damage::Wrong { at: 4, byte: 1 });
+        assert_eq!(lamp.set_option("sidetone", &Switch(true), &limit()).unwrap_err().fault, Fault::BadReply);
+        assert!(plug.reports().iter().all(|q| q[2] == 2));
+        for (on, raw) in [(true, 0), (false, 1)] {
+            plug.clear();
+            lamp.set_option("sidetone", &Switch(on), &limit()).unwrap();
+            let writes: Vec<_> = plug.reports().into_iter().filter(|q| q[2] == 1 && q[3] != 3).collect();
+            assert_eq!(writes, [padded(&[2, 8 + target, 1, 0x46, 0, raw], 64)]);
+            assert_eq!(lock(&plug.firmware).bragi.target(target).mode, 1);
+            assert!(lamp.options().iter().any(|o| o.id == "sidetone" && o.value == Switch(on)));
+        }
+    }
+}
+
+#[test]
+fn xt_button_reports_match_the_source_and_never_override_the_mic_or_charge_status() {
+    for (pid, target) in [(0x0a62, 0), (0x0a64, 1)] {
+        let world = Arc::new(World::new());
+        let (family, plug) = setup_in(model(pid), world.clone());
+        let input = world.plug(event_collection(&plug), InputOnly);
+        let _rx = model(pid).wireless().then(|| rx(&family));
+        let dev = meter(&family);
+        lock(&plug.firmware).bragi.target(target).properties.extend([(0x8e, vec![1]), (0x10, vec![3])]);
+        for noise in [[3, 1 - target, 2, 1], [3, target, 1, 0x8e], [3, target, 2, 0]] {
+            input.inject(padded(&noise, 64));
+        }
+        assert!(!dev.read(&limit()).unwrap().iter().any(|value| value.id == "mic.control"));
+        input.inject(padded(&[3, target, 2, 1], 64));
+        input.inject(padded(&[3, target, 2, 0], 64));
+        let values = dev.read(&limit()).unwrap();
+        assert!(values.contains(&flag("charging", "Charging", false)));
+        assert!(values.contains(&flag("battery.full", "Fully charged", true)));
+        assert!(values.contains(&flag("muted", "Microphone muted", true)));
+        assert!(values.contains(&flag("mic.control", "Microphone control used", true)));
+        assert!(dev.read(&limit()).unwrap().contains(&flag("mic.control", "Microphone control used", false)));
+        assert!(input.reports().is_empty());
+        assert!(plug.reports().iter().all(|q| q[2] == 2));
+    }
+}
+
+#[test]
+fn void_elite_button_activity_is_independent_of_boom_position_and_polling() {
+    let (family, plug) = setup(model(0x0a55));
+    let receiver = rx(&family);
+    let dev = meter(&family);
+    for noise in [
+        vec![0x64, 2, 1, 0xb1],
+        vec![0x64, 2, 0xff, 0xb1, 1],
+        vec![0x64, 2, 20, 0x33, 1],
+        vec![0x64, 2, 20, 0xb1, 0],
+        vec![0x64, 1, 20, 0xb1, 1],
+        vec![0x64, 3, 20, 0xb1, 1],
+        vec![0x64, 0x80, 20, 0xb1, 1],
+    ] {
+        plug.inject(noise);
+    }
+    assert!(!dev.read(&limit()).unwrap().iter().any(|v| v.id == "mic.control"));
+    plug.inject(vec![0x64, 2, 20, 0xb1, 1]);
+    receiver.read(&limit()).unwrap();
+    let readings = dev.read(&limit()).unwrap();
+    assert!(readings.contains(&flag("mic.control", "Microphone control used", true)));
+    assert!(readings.contains(&flag("muted", "Microphone boom raised", true)));
+    assert!(dev.read(&limit()).unwrap().contains(&flag("mic.control", "Microphone control used", false)));
+    assert!(plug.reports().iter().all(|q| q[0] == 0xc9));
+}
+
+#[test]
+fn max_mic_button_is_independent_of_the_mute_reading() {
+    let world = Arc::new(World::new());
+    let (f, plug) = setup_in(model(0x2a02), world.clone());
+    let input = world.plug(event_collection(&plug), InputOnly);
+    let _rx = rx(&f);
+    let meter = meter(&f);
+    input.inject(padded(&[3, 1, 2, 1], 64));
+    let values = meter.read(&limit()).unwrap();
+    assert!(values.contains(&flag("muted", "Microphone muted", false)));
+    assert!(values.contains(&flag("mic.control", "Microphone control used", true)));
+    assert!(input.reports().is_empty());
+    assert!(plug.reports().iter().all(|q| q[2] == 2 || q[2] == 0x12));
+}
+
+#[test]
+fn live_brightness_scales_only_requested_frames_and_preserves_mute() {
+    let (f, plug) = setup(model(0x0a97));
+    let _rx = rx(&f);
+    let lamp = light(&f, &Options::from([("live_brightness".into(), OptionValue::Number(50))]));
+    assert!(lamp.options().iter().any(|o| o.id == "live_brightness" && !o.is_kept));
+    plug.clear();
+    let frame = [Rgb::new(10, 20, 30), Rgb::WHITE];
+    lamp.show(&frame, &limit()).unwrap();
+    assert!(lamp.set_option("live_brightness", &OptionValue::Number(101), &limit()).is_err());
+    lamp.set_option("lights", &OptionValue::Switch(true), &limit()).unwrap();
+    assert!(plug.reports().is_empty());
+    lamp.show(&frame, &limit()).unwrap();
+    assert_eq!(&plug.reports().last().unwrap()[10..16], &[5, 10, 15, 128, 128, 128]);
+    lock(&plug.firmware).bragi.target(1).properties.insert(0xa6, vec![1]);
+    lamp.set_option("live_brightness", &OptionValue::Number(0), &limit()).unwrap();
+    lamp.show(&frame, &limit()).unwrap();
+    assert_eq!(&plug.reports().last().unwrap()[10..16], &[0, 0, 0, 255, 0, 0]);
+    assert_eq!(lock(&plug.firmware).bragi.target(1).kept_writes, 0);
+    let (f, _plug) = setup(model(0x0a62));
+    let lamp = light(&f, &Options::new());
+    assert!(!lamp.options().iter().any(|o| o.id == "live_brightness"));
 }

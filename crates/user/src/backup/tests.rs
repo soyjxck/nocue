@@ -165,13 +165,72 @@ fn migration_will_not_import_a_curve_or_unrelated_pictures() {
 }
 
 #[test]
+fn a_matched_cooling_link_checks_rules_before_changing_scenes_keys_or_pictures() {
+    let rig = other();
+    let mut config = rig.service.config();
+    config.groups.push(FanGroup { id: "case".into(), name: "Case".into(), fans: vec!["hub/1".into()], ..Default::default() });
+    rig.service.set(config);
+    let mut backup = open(&saved(&rig));
+    backup.contents.program = "noCUE iCUE migration".into();
+    backup.matched_cooling = vec!["sleep".into()];
+    let initial = rig.service.config();
+    let apply = || {
+        let (review, _, assignments) = everything(&rig);
+        restore::checked(
+            &rig.shared,
+            &backup,
+            backup.review_parts(true),
+            Some((&review, Some(&assignments))),
+            &Stop::new(),
+            &mut no_progress(),
+        )
+    };
+    for change in 0..4 {
+        let mut altered = initial.clone();
+        let linked = altered.cooling.profiles.iter_mut().find(|p| p.id == "night").unwrap();
+        match change {
+            0 => linked.fans.fixed_percent = 81,
+            1 => linked.pump.fixed_percent = 76,
+            2 => linked.overrides = [("hub/1".into(), ChannelRule::default())].into(),
+            _ => linked.groups = [("case".into(), ChannelRule::default())].into(),
+        }
+        rig.service.set(altered);
+        let before = everything(&rig);
+        assert_ne!(before.0.cooling, initial.cooling, "the changed rule must survive normalization in case {change}");
+        assert!(apply().unwrap_err().contains("fresh backup"));
+        assert!(everything(&rig) == before);
+    }
+    let mut renamed = initial;
+    renamed.cooling.profiles.iter_mut().find(|p| p.id == "night").unwrap().name = "Still the same rules".into();
+    rig.service.set(renamed);
+    assert!(apply().is_ok());
+}
+
+#[test]
 #[ignore = "requires Python 3.10+"]
 fn python_migration_restores_an_inactive_scene_and_its_assignments() {
-    use nocue_core::{color::Rgb, config::EffectKind};
+    check_python_migration(None);
+    check_python_migration(Some(("C4", "Old fans")));
+    check_python_migration(Some(("C5", "Games")));
+}
+
+fn check_python_migration(link: Option<(&str, &str)>) {
+    use nocue_core::{color::Rgb, config::EffectKind, import::IcueImporter};
     use nocue_hands::{Play, Step};
     use std::process::Command;
 
     let rig = other();
+    // Feed the converter profiles saved by the actual importer, including the
+    // adjusted pump curve and the separate fixed-RPM fan rule in this fixture.
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/icue");
+    let selected = link.map(|(number, name)| {
+        let mut config = rig.service.config();
+        let imported = nocue_engine::Importer.read(&fixtures);
+        let id = imported.profiles.iter().find(|p| p.name == name).unwrap().id.clone();
+        config.cooling.profiles.extend(imported.profiles);
+        rig.service.set(config);
+        (number, id)
+    });
     let base = saved(&rig);
     let original = fs::read(&base).unwrap();
     let destination = rig.folder.0.join("new.nocue");
@@ -184,6 +243,9 @@ fn python_migration_restores_an_inactive_scene_and_its_assignments() {
             "--key",
             "K1=board/g1",
         ]);
+        if let Some((number, id)) = &selected {
+            command.arg("--curves").arg(fixtures.join("cooling/configurations")).arg("--cooling").arg(format!("{number}={id}"));
+        }
         if let Some(code) = approval {
             command.args(["--approve", code, "--output"]).arg(&destination);
         }
@@ -202,6 +264,7 @@ fn python_migration_restores_an_inactive_scene_and_its_assignments() {
 
     let migrated = open(&destination);
     assert!(migrated.is_migration() && migrated.has_keys());
+    assert_eq!(migrated.matched_cooling, selected.iter().map(|_| id.to_owned()).collect::<Vec<_>>());
     assert!(migrated.contents().problems.is_empty());
     assert_eq!(migrated.review_parts(false), Parts { scenes: true, ..NONE });
     let parts = migrated.review_parts(true);
@@ -209,6 +272,7 @@ fn python_migration_restores_an_inactive_scene_and_its_assignments() {
     // The live machine has changed since export, even the scene selected by hand.
     let target = other();
     let mut config = target.service.config();
+    config.cooling = rig.service.config().cooling;
     config.general.fahrenheit = true;
     config.lighting.brightness = 28;
     config.scene = Chosen { id: Some("sleep".into()), at: 17 };
@@ -222,7 +286,8 @@ fn python_migration_restores_an_inactive_scene_and_its_assignments() {
     assert_eq!(after, before);
     assert_eq!(added.id, id);
     assert_eq!(added.name, "Blue desk");
-    assert!(added.cues.is_empty() && added.profile_id.is_none());
+    assert!(added.cues.is_empty());
+    assert_eq!(added.profile_id, selected.map(|(_, id)| id));
     let lighting = added.lighting.unwrap();
     let effect = &lighting.zone_overrides["board/keys"];
     assert_eq!(effect.kind, EffectKind::Static);
@@ -293,6 +358,28 @@ fn a_newer_key_assignment_survives_a_refused_restore_and_rollback() {
         assert!(result.is_err());
         assert!(everything(&target) == (reviewed.clone(), library.clone(), new_keys.clone()));
     }
+}
+
+#[test]
+fn a_psu_curve_can_be_restored_but_a_pending_boost_cannot() {
+    use nocue_core::option::OptionValue::Choice;
+    let (source, _) = full();
+    let mut config = source.service.config();
+    let options = &mut config.devices.entry("psu".into()).or_default().options;
+    let curve = Choice("30:40,50:100".into());
+    options.insert("psu.fanCurve".into(), curve.clone());
+    options.insert("psu.fanAction".into(), Choice("boost.once".into()));
+    config.scenes[0].options.insert("psu".into(), options.clone());
+    source.service.set(config);
+    let path = saved(&source);
+    assert!(!fs::read(&path).unwrap().windows(b"boost.once".len()).any(|w| w == b"boost.once"));
+    let backup = open(&path);
+    let target = Rig::new();
+    bring_back(&target, &backup, Parts::ALL).unwrap();
+    let restored = target.service.config();
+    assert_eq!(restored.devices["psu"].options["psu.fanCurve"], curve);
+    assert!(!restored.devices["psu"].options.contains_key("psu.fanAction"));
+    assert!(restored.scenes.iter().all(|s| s.options.values().all(|opts| !opts.contains_key("psu.fanAction"))));
 }
 
 #[test]

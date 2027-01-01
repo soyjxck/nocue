@@ -32,7 +32,7 @@ internal sealed class Container : IPluginSensorsContainer
 
 internal sealed class Pipe(byte[] input, bool hold = false) : MemoryStream(input)
 {
-    public static readonly byte[] Greeting = [110, 111, 67, 85, 69, 0, 3, 0];
+    public static readonly byte[] Greeting = [110, 111, 67, 85, 69, 0, 4, 0];
     public readonly MemoryStream Sent = new();
     public readonly TaskCompletionSource Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Action? BeforeRead;

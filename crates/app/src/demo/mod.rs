@@ -8,6 +8,10 @@ pub mod full;
 pub mod render;
 pub mod service;
 
+fn rpm_duty(target: Option<u16>, intercept: f64, slope: f64) -> u8 {
+    target.map_or(100, |rpm| ((f64::from(rpm) - intercept) / slope).round().clamp(20.0, 100.0) as u8)
+}
+
 use std::{
     path::PathBuf,
     sync::{
@@ -78,6 +82,8 @@ pub struct DemoDesk {
     pub dialogs: AtomicUsize,
     #[cfg(test)]
     pub firmware_visits: AtomicUsize,
+    #[cfg(test)]
+    pub companions: Mutex<Vec<crate::parts::Companion>>,
     /// Windows says no to everything.
     pub refuses: bool,
     pub notifications: Notifications,
@@ -95,6 +101,8 @@ impl Default for DemoDesk {
             dialogs: AtomicUsize::new(0),
             #[cfg(test)]
             firmware_visits: AtomicUsize::new(0),
+            #[cfg(test)]
+            companions: Mutex::default(),
             refuses: false,
             notifications: Notifications::On,
             told: Mutex::default(),
@@ -131,6 +139,12 @@ impl Desk for DemoDesk {
     }
 
     fn open_licence(&self) -> bool {
+        !self.refuses
+    }
+
+    #[cfg(test)]
+    fn open_companion(&self, tool: crate::parts::Companion) -> bool {
+        self.companions.lock().unwrap_or_else(PoisonError::into_inner).push(tool);
         !self.refuses
     }
 

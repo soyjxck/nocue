@@ -126,6 +126,7 @@ pub fn measure(seconds: f64, build: &Build, config: &NoCueConfig) -> SystemState
     let catalog = Catalog::new();
     let config = config.clone().with_group_rules();
     let profile = catalog.resolve(&config.cooling);
+    nocue_core::sensor::add_chip_max(&mut sensors, &mut values);
     let mut channels = Vec::new();
     let mut add = |device: &str, index: u8, kind: ChannelKind| {
         let is_pump = kind == ChannelKind::Pump;
@@ -134,6 +135,7 @@ pub fn measure(seconds: f64, build: &Build, config: &NoCueConfig) -> SystemState
         let rule: &ChannelRule = profile.rule(device, &channel);
         let duty = match rule.kind {
             RuleKind::Fixed => rule.fixed_percent,
+            RuleKind::Rpm => super::rpm_duty(rule.target_rpm, 310.0, 17.4),
             RuleKind::Curve => values.get(&rule.sensor_id).map_or(40, |t| catalog.evaluate(&rule.points, *t)),
         };
         let duty = if is_pump { duty.max(MIN_PUMP_PERCENT) } else { duty };

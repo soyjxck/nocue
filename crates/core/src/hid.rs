@@ -35,6 +35,12 @@ pub trait HidConnection: Send + Sync {
     }
 
     fn info(&self) -> &HidInfo;
+    /// Active button usages on the Consumer page (0x0C) of this complete input report.
+    /// An empty list is a release. None means the descriptor or report cannot be used.
+    fn consumer_usages(&self, _report: &[u8]) -> Option<Vec<u16>> {
+        None
+    }
+
     fn write(&self, report: &[u8], limit: &Limit) -> DeviceResult<()>;
 
     /// The number of bytes read, including the report id.
