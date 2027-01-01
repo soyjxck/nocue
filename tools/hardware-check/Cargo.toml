@@ -14,7 +14,6 @@ nocue-hid.workspace = true
 [target.'cfg(windows)'.dependencies]
 nocue-board.workspace = true
 nocue-cooler.workspace = true
-
 nocue-lcd.workspace = true
 nocue-screen.workspace = true
 
