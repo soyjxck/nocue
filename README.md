@@ -8,29 +8,43 @@
 
 Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
-<a href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.5.1 preview for Windows x64"></a>
-&nbsp;
-<a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
+<p align="center">
+  <a href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.5.1 preview for Windows x64"></a>
+  &nbsp;
+  <a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
+  &nbsp;
+  <a href="https://buymeacoffee.com/soyjack"><img src="docs/images/buy-me-a-coffee.svg" height="44" alt="Buy Me a Coffee"></a>
+</p>
 
-[![Latest preview](https://img.shields.io/github/v/release/soyjxck/nocue?include_prereleases&label=preview&color=E18B32)](https://github.com/soyjxck/nocue/releases)
-[![Downloads](https://img.shields.io/github/downloads/soyjxck/nocue/total?label=downloads)](https://github.com/soyjxck/nocue/releases)
-[![GitHub stars](https://img.shields.io/github/stars/soyjxck/nocue?style=flat&label=stars)](https://github.com/soyjxck/nocue/stargazers)
-[![Source licence GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-3478C7)](LICENSE)
-[![Last commit](https://img.shields.io/github/last-commit/soyjxck/nocue?label=last%20commit)](https://github.com/soyjxck/nocue/commits/main)
-[![Open issues](https://img.shields.io/github/issues/soyjxck/nocue?label=issues)](https://github.com/soyjxck/nocue/issues)
+**[Website](https://soyjxck.github.io/nocue/) · [App tour](https://soyjxck.github.io/nocue/#tour) · [Device lookup](https://soyjxck.github.io/nocue/#devices)**
 
-[![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6)](#get-started)
-[![Rust 1.95 or newer](https://img.shields.io/badge/Rust-1.95%2B-B7410E?logo=rust&logoColor=white)](#build-from-source)
-[![Native UI using GPUI](https://img.shields.io/badge/native%20UI-GPUI-007654)](https://github.com/soyjxck/gpui)
-[![Optional PawnIO driver](https://img.shields.io/badge/PawnIO-optional-178272)](crates/board/README.md)
-
-[![Cooling with four built-in profiles](https://img.shields.io/badge/cooling-4%20profiles-2383C4)](#set-up-your-fans)
-[![RGB lighting with 29 effects](https://img.shields.io/badge/RGB-29%20effects-C33E8D)](#lighting-and-lcd)
-[![480 by 480 LCD](https://img.shields.io/badge/LCD-480%20%C3%97%20480-7856C4)](docs/COMPATIBILITY.md#lighting-and-screens)
-[![Five minutes of sensor history](https://img.shields.io/badge/sensor%20history-5%20min-16836C)](#lighting-and-lcd)
-[![Scenes with app and time triggers](https://img.shields.io/badge/scenes-apps%20%2B%20schedules-446CB3)](#scenes-and-preview-limits)
-[![Optional in-app updates](https://img.shields.io/badge/app%20updates-optional-247A60)](#updates-data-and-feedback)
-[![Browser firmware checks for 25 wired USB IDs](https://img.shields.io/badge/firmware-25%20wired%20USB%20IDs-9153B2)](docs/FIRMWARE.md)
+<p align="center">
+  <a href="https://github.com/soyjxck/nocue/releases"><img src="https://img.shields.io/github/v/release/soyjxck/nocue?include_prereleases&amp;label=preview&amp;color=E18B32&amp;labelColor=282C34" alt="Latest preview"></a>
+  <a href="https://github.com/soyjxck/nocue/releases"><img src="https://img.shields.io/github/downloads/soyjxck/nocue/total?label=downloads&amp;labelColor=282C34&amp;color=0969DA" alt="Downloads"></a>
+  <a href="https://github.com/soyjxck/nocue/stargazers"><img src="https://img.shields.io/github/stars/soyjxck/nocue?style=flat&amp;label=stars&amp;labelColor=282C34&amp;color=F4BB47" alt="GitHub stars"></a>
+  <a href="https://github.com/soyjxck/nocue/issues"><img src="https://img.shields.io/github/issues/soyjxck/nocue?label=issues&amp;labelColor=282C34&amp;color=8658BB" alt="Open issues"></a>
+  <a href="https://github.com/soyjxck/nocue/commits/main"><img src="https://img.shields.io/github/last-commit/soyjxck/nocue?label=last%20commit&amp;labelColor=282C34&amp;color=52667A" alt="Last commit"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-3478C7?labelColor=282C34" alt="Source licence GPL-3.0-or-later"></a>
+  <br>
+  <a href="#get-started"><img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?labelColor=282C34" alt="Windows 10 and 11 x64"></a>
+  <a href="#build-from-source"><img src="https://img.shields.io/badge/Rust-1.95%2B-B7410E?logo=rust&amp;logoColor=white&amp;labelColor=282C34" alt="Rust 1.95 or newer"></a>
+  <a href="https://github.com/soyjxck/gpui"><img src="https://img.shields.io/badge/native%20UI-GPUI-007654?labelColor=282C34" alt="Native UI using GPUI"></a>
+  <a href="crates/board/README.md"><img src="https://img.shields.io/badge/PawnIO-optional-178272?labelColor=282C34" alt="Optional PawnIO driver"></a>
+  <a href="#updates-data-and-feedback"><img src="https://img.shields.io/badge/Updates-opt--in-247A60?labelColor=282C34" alt="Optional in-app updates"></a>
+  <a href="docs/FIRMWARE.md"><img src="https://img.shields.io/badge/Firmware-25%20wired%20IDs-9153B2?labelColor=282C34" alt="Browser firmware checks for 25 wired USB IDs"></a>
+  <br>
+  <a href="#set-up-your-fans"><img src="https://img.shields.io/badge/cooling-4%20profiles-2383C4?labelColor=282C34" alt="Cooling with four built-in profiles"></a>
+  <a href="#lighting-and-lcd"><img src="https://img.shields.io/badge/RGB-29%20effects-C33E8D?labelColor=282C34" alt="RGB lighting with 29 effects"></a>
+  <a href="docs/COMPATIBILITY.md#lighting-and-screens"><img src="https://img.shields.io/badge/LCD-480%20%C3%97%20480-7856C4?labelColor=282C34" alt="480 by 480 LCD"></a>
+  <a href="#lighting-and-lcd"><img src="https://img.shields.io/badge/sensor%20history-5%20min-16836C?labelColor=282C34" alt="Five minutes of sensor history"></a>
+  <a href="#scenes-and-preview-limits"><img src="https://img.shields.io/badge/scenes-apps%20%2B%20schedules-446CB3?labelColor=282C34" alt="Scenes with app and time triggers"></a>
+  <br>
+  <a href="docs/CONTROL.md"><img src="https://img.shields.io/badge/Automation-CLI%20%2B%20MCP-7452AE?labelColor=282C34" alt="CLI and MCP automation"></a>
+  <a href="docs/INTEGRATIONS.md"><img src="https://img.shields.io/badge/Local-dashboard%20%2B%20API-3367A0?labelColor=282C34" alt="Local dashboard and HTTP API"></a>
+  <a href="docs/INTEGRATIONS.md#http-and-metrics"><img src="https://img.shields.io/badge/Metrics-Prometheus-B84A22?labelColor=282C34" alt="Prometheus metrics"></a>
+  <a href="docs/INTEGRATIONS.md#openrgb"><img src="https://img.shields.io/badge/OpenRGB-bridge-C33E8D?labelColor=282C34" alt="OpenRGB bridge"></a>
+  <a href="#lighting-and-lcd"><img src="https://img.shields.io/badge/Recording-CSV-11796C?labelColor=282C34" alt="Record sensor readings to CSV"></a>
+</p>
 
 ### [Get started](#get-started) · [Supported hardware](docs/COMPATIBILITY.md) · [Cooling and recovery](#cooling-and-recovery)
 
@@ -163,7 +177,7 @@ A recognised name alone does not guarantee that a device can be controlled. The 
 
 - **Lighting** shows 29 effects with previews. Select a device or zone, then adjust colours, brightness, speed or direction where available. The temperature effect maps a sensor reading to a colour range.
 - **Screen** can show one reading, two readings, a clock or a picture. Choose the sensor, turn the display to suit the pump mounting and overlay a reading on an image. Drag in a PNG, JPEG, WebP or GIF up to 32 MB. Decoded size and animation limits also apply.
-- **Sensors** shows current, low and high readings with a five-minute history. CPU and GPU readings depend on the available drivers. See [how the sensors work](crates/board/README.md).
+- **Sensors** shows current, low and high readings with a five-minute history. In **Settings**, turn on **Record to CSV** to save up to 200 readings every five seconds. CPU and GPU readings depend on the available drivers. See [how the sensors work](crates/board/README.md).
 
 ## Scenes and preview limits
 
@@ -222,4 +236,4 @@ The unsigned installer, corresponding source and checksums go to `artifacts\pack
 
 noCUE is an independent project and has no affiliation with Corsair. Thanks to [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub), [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) and [liquidctl](https://github.com/liquidctl/liquidctl) for their protocol research.
 
-The project source is [GPL-3.0-or-later](LICENSE). The desktop app uses [our GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1). See [third-party licences and source references](THIRD-PARTY.md) for the complete breakdown. [Support development on Ko-fi](https://ko-fi.com/soyjack).
+The project source is [GPL-3.0-or-later](LICENSE). The desktop app uses [our GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1). See [third-party licences and source references](THIRD-PARTY.md) for the complete breakdown. Support development on [Ko-fi](https://ko-fi.com/soyjack) or [Buy Me a Coffee](https://buymeacoffee.com/soyjack).
