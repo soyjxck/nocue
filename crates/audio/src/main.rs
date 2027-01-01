@@ -2,19 +2,29 @@
 //! Single-output EQ and filtered playback routing for Windows.
 #![deny(unsafe_code)]
 #[allow(unsafe_code)]
+#[cfg(windows)]
 mod native;
+#[cfg(windows)]
 mod processor;
+#[cfg(windows)]
 mod system;
+#[cfg(windows)]
 use nocue_headset::equalizer::{Equalizer, MAX_PRESET_BYTES, Preset};
+#[cfg(windows)]
 use processor::Processor;
+#[cfg(windows)]
 use std::ffi::OsString;
+#[cfg(windows)]
 use std::io::{self, IsTerminal, Read, Write};
+#[cfg(windows)]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(windows)]
 const DIALOGUE: &str = include_str!("../../../integrations/audio/noCUE-Dialogue.txt");
+#[cfg(windows)]
 const HELP: &str = "nocue-audio --system [PRESET.txt]   One output with Equalizer APO\n\
     nocue-audio --system-status         Check the managed section of config.txt\n\
     nocue-audio --system-off            Remove only the noCUE filters\n\
@@ -25,6 +35,7 @@ const HELP: &str = "nocue-audio --system [PRESET.txt]   One output with Equalize
     Run without arguments for the menu. Use a preset saved with Keep channel layout.\n\
     The default is Dialogue. A preset filename alone still starts the two-output route.";
 
+#[cfg(windows)]
 pub struct Endpoint {
     pub id: String,
     pub name: String,
@@ -32,6 +43,7 @@ pub struct Endpoint {
 }
 
 // Device names come from drivers. Keep each choice on one line in the console.
+#[cfg(windows)]
 fn label(name: &str) -> String {
     name.trim()
         .chars()
@@ -43,6 +55,7 @@ fn label(name: &str) -> String {
         .collect()
 }
 
+#[cfg(windows)]
 fn choose<'a>(devices: &'a [Endpoint], input: &str) -> Result<Option<&'a Endpoint>, String> {
     let input = input.trim();
     if input.is_empty() {
@@ -64,6 +77,7 @@ fn choose<'a>(devices: &'a [Endpoint], input: &str) -> Result<Option<&'a Endpoin
     Ok(Some(selected))
 }
 
+#[cfg(windows)]
 fn prompt(text: &str) -> Result<String, String> {
     print!("{text} ");
     io::stdout().flush().map_err(|e| e.to_string())?;
@@ -72,6 +86,7 @@ fn prompt(text: &str) -> Result<String, String> {
     Ok(line)
 }
 
+#[cfg(windows)]
 fn route(devices: &[Endpoint], mut ask: impl FnMut(&str) -> Result<String, String>) -> Result<Option<(&str, &str)>, String> {
     let Some(source) = choose(devices, &ask("Source number (blank cancels):")?)? else { return Ok(None) };
     let Some(target) = choose(devices, &ask("Headset or second output number:")?)? else { return Ok(None) };
@@ -88,6 +103,7 @@ fn route(devices: &[Endpoint], mut ask: impl FnMut(&str) -> Result<String, Strin
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg(windows)]
 enum Mode {
     Driver,
     DriverStatus,
@@ -99,6 +115,7 @@ enum Mode {
     Help,
 }
 
+#[cfg(windows)]
 fn parse(args: &[OsString]) -> Result<(Mode, Option<&OsString>), String> {
     let Some(first) = args.first() else { return Err(HELP.into()) };
     let (mode, path) = match first.to_str() {
@@ -119,6 +136,7 @@ fn parse(args: &[OsString]) -> Result<(Mode, Option<&OsString>), String> {
     Ok((mode, path))
 }
 
+#[cfg(windows)]
 fn menu() -> Result<Vec<OsString>, String> {
     println!(
         "noCUE Audio\n1  Apply EQ to one output with Equalizer APO\n2  Check the Equalizer APO configuration\n\
@@ -146,6 +164,7 @@ fn menu() -> Result<Vec<OsString>, String> {
     Ok(args)
 }
 
+#[cfg(windows)]
 fn driver(device: &Endpoint, profile: Preset<'_>, listening: &mut bool) -> Result<(), String> {
     use std::{sync::mpsc, time::Duration};
     let guard = native::ConsoleGuard::register()?;
@@ -183,6 +202,7 @@ fn driver(device: &Endpoint, profile: Preset<'_>, listening: &mut bool) -> Resul
     Ok(())
 }
 
+#[cfg(windows)]
 fn run(listening: &mut bool) -> Result<(), String> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
@@ -261,6 +281,7 @@ fn run(listening: &mut bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
     let mut listening = false;
     let result = run(&mut listening);
@@ -274,6 +295,7 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 mod tests {
     use super::*;
 
@@ -326,4 +348,9 @@ mod tests {
     fn bundled_preset_is_valid_for_stereo_streaming() {
         assert!(Equalizer::from_preset(processor::RATE, DIALOGUE).is_ok());
     }
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> Result<(), String> {
+    Err("This Windows utility is unavailable on Linux.".into())
 }
