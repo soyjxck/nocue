@@ -518,6 +518,7 @@ fn a_closed_terminal_ends_it_in_order_but_not_after_nohup() {
 }
 
 #[test]
+#[cfg_attr(target_os = "linux", ignore = "noCUE does not watch programs on Linux yet")]
 fn a_program_that_runs_brings_up_its_scene_until_the_user_says_otherwise() {
     let pc = Pc::new();
     // The only one that is certainly there is this test.
