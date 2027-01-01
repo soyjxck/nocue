@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // `Ink` adds up areas in the way of font-rs by Raph Levien (Apache-2.0): https://github.com/raphlinus/font-rs
 //! Large figures and small words, both made to be read from a metre away.
-use std::{cell::OnceCell, collections::HashMap, fs, path::PathBuf};
+use std::{collections::HashMap, fs};
 
 use nocue_core::{
     color::Rgb,
@@ -19,10 +19,12 @@ use crate::canvas::{Canvas, Point, blend};
 pub const HEIGHT: f32 = 0.715;
 
 /// A file, and the place on its axes if it has any.
+#[cfg(not(target_os = "linux"))]
 type Font = (&'static str, &'static [(&'static str, f32)]);
 
 /// The first one that is there and has digits is used. Bahnschrift is an even typeface in the style of road signs, made to be read
 /// from afar, and part of every Windows 10 and 11.
+#[cfg(not(target_os = "linux"))]
 const PLAIN: [Font; 5] = [
     ("bahnschrift.ttf", &[("wght", 600.0), ("wdth", 100.0)]),
     ("SegUIVar.ttf", &[("wght", 600.0), ("opsz", 36.0)]),
@@ -30,18 +32,21 @@ const PLAIN: [Font; 5] = [
     ("segoeuib.ttf", &[]),
     ("arialbd.ttf", &[]),
 ];
+#[cfg(not(target_os = "linux"))]
 const LIGHT: [Font; 3] = [
     ("bahnschrift.ttf", &[("wght", 340.0), ("wdth", 100.0)]),
     ("SegUIVar.ttf", &[("wght", 300.0), ("opsz", 36.0)]),
     ("segoeuisl.ttf", &[]),
 ];
+#[cfg(not(target_os = "linux"))]
 const NARROW: [Font; 2] = [("bahnschrift.ttf", &[("wght", 600.0), ("wdth", 75.0)]), ("ARIALNB.TTF", &[])];
 /// Windows 11 has the first one, and every Windows the second.
+#[cfg(not(target_os = "linux"))]
 const MONO: [Font; 3] = [("CascadiaMono.ttf", &[("wght", 600.0)]), ("consolab.ttf", &[]), ("courbd.ttf", &[])];
 
 /// Each typeface is read when it is first needed.
 #[derive(Default)]
-pub struct Typefaces([OnceCell<Letters>; 4]);
+pub struct Typefaces(#[cfg(windows)] [std::cell::OnceCell<Letters>; 4]);
 
 impl Typefaces {
     pub fn get(&self, typeface: Typeface) -> &Letters {
@@ -51,7 +56,13 @@ impl Typefaces {
             Typeface::Narrow => 2,
             Typeface::Mono => 3,
         };
-        self.0[place].get_or_init(|| Letters::load(typeface))
+        #[cfg(target_os = "linux")]
+        static FACES: [std::sync::OnceLock<Letters>; 4] = [const { std::sync::OnceLock::new() }; 4];
+        #[cfg(target_os = "linux")]
+        let faces = &FACES;
+        #[cfg(windows)]
+        let faces = &self.0;
+        faces[place].get_or_init(|| Letters::load(typeface))
     }
 }
 
@@ -77,15 +88,61 @@ struct Glyph {
 
 impl Letters {
     pub fn load(typeface: Typeface) -> Self {
-        let folder = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into())).join("Fonts");
-        let fonts: &[Font] = match typeface {
-            Typeface::Plain => &[],
-            Typeface::Light => &LIGHT,
-            Typeface::Narrow => &NARROW,
-            Typeface::Mono => &MONO,
+        #[cfg(target_os = "linux")]
+        let letters = {
+            let pattern = match typeface {
+                Typeface::Plain => "sans-serif:bold",
+                Typeface::Light => "sans-serif:light",
+                Typeface::Narrow => "sans-serif:condensed:bold",
+                Typeface::Mono => "monospace:bold",
+            };
+            // Resolve the desktop's family once per face, outside the frame loop.
+            let path = std::process::Command::new("fc-match")
+                .args(["-f", "%{file}", pattern])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok());
+            let mut face = path
+                .as_deref()
+                .into_iter()
+                .chain(["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"])
+                .find_map(|file| Self::read(&fs::read(file).ok()?, &[]))
+                .unwrap_or_default();
+            // Keep the clock and figures inside the circular display regardless of
+            // the desktop font. Preserve the different widths of the editor faces.
+            if face.cap > 0.0 && face.digit > 0.0615 {
+                let digit = match typeface {
+                    Typeface::Narrow => 0.43,
+                    Typeface::Light => 0.51,
+                    Typeface::Plain => 0.53,
+                    Typeface::Mono => 0.60,
+                };
+                let sx = (digit - 0.0615) / (face.digit - 0.0615);
+                for glyph in face.glyphs.values_mut() {
+                    glyph.advance *= sx;
+                    for point in glyph.curves.iter_mut().flatten() {
+                        point[0] *= sx;
+                        point[1] *= HEIGHT / face.cap;
+                    }
+                }
+                face.cap = HEIGHT;
+                face.digit = digit;
+            }
+            face
         };
-        let read = |(file, axes): &Font| Self::read(&fs::read(folder.join(file)).ok()?, axes);
-        let letters = fonts.iter().chain(&PLAIN).find_map(read).unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        let letters = {
+            let folder = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into())).join("Fonts");
+            let fonts: &[Font] = match typeface {
+                Typeface::Plain => &[],
+                Typeface::Light => &LIGHT,
+                Typeface::Narrow => &NARROW,
+                Typeface::Mono => &MONO,
+            };
+            let read = |(file, axes): &Font| Self::read(&fs::read(folder.join(file)).ok()?, axes);
+            fonts.iter().chain(&PLAIN).find_map(read).unwrap_or_default()
+        };
         let weight = if typeface == Typeface::Light { 0.62 } else { 1.0 };
         Self { weight, is_mono: typeface == Typeface::Mono, ..letters }
     }
@@ -223,9 +280,9 @@ impl Letters {
         self.glyphs.contains_key(&c)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn read_only(file: &str, axes: &[(&str, f32)]) -> Option<Self> {
-        Self::read(&fs::read(PathBuf::from(r"C:\Windows\Fonts").join(file)).ok()?, axes)
+        Self::read(&fs::read(std::path::PathBuf::from(r"C:\Windows\Fonts").join(file)).ok()?, axes)
     }
 }
 

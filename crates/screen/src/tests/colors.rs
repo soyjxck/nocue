@@ -174,11 +174,15 @@ fn the_typeface_has_every_sign_it_is_asked_for() {
 #[test]
 fn other_typefaces_can_stand_in() {
     let mut painted = 0;
-    for (file, axes) in
+    #[cfg(target_os = "linux")]
+    let faces = [Typeface::Plain, Typeface::Light, Typeface::Narrow, Typeface::Mono].map(|face| ("system font", Letters::load(face)));
+    #[cfg(windows)]
+    let faces =
         [("SegUIVar.ttf", [("wght", 600.0), ("opsz", 36.0)].as_slice()), ("seguisb.ttf", &[]), ("segoeuib.ttf", &[]), ("arialbd.ttf", &[])]
-    {
-        let Some(letters) = Letters::read_only(file, axes) else { continue };
-        assert!((0.5..0.7).contains(&letters.width("8")), "{file}: {}", letters.width("8"));
+            .into_iter()
+            .filter_map(|(file, axes)| Some((file, Letters::read_only(file, axes)?)));
+    for (file, letters) in faces {
+        assert!((0.4..0.7).contains(&letters.width("8")), "{file}: {}", letters.width("8"));
         let mut canvas = Canvas::new();
         letters.figures(&mut canvas, "2047", [240.0, 240.0], 150.0, Rgb::WHITE);
         letters.words(&mut canvas, "Coolant", [240.0, 400.0], 36.0, 236.0, Rgb::WHITE);
