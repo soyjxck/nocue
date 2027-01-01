@@ -2,13 +2,15 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::mpsc::sync_channel,
     thread,
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION},
     Storage::FileSystem::{
@@ -17,25 +19,30 @@ use windows::Win32::{
 };
 
 /// Everything may go on with the file while it is open.
+#[cfg(windows)]
 const SHARED: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
 
 /// For opening a file in the data folder: if it is a link, then the link itself, which no function here reads.
+#[cfg(windows)]
 pub fn options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.share_mode(SHARED).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
     options
 }
 
+#[cfg(windows)]
 pub fn is_link(about: &Metadata) -> bool {
     about.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
 /// Someone else has the file open.
+#[cfg(windows)]
 pub fn is_in_use(error: &io::Error) -> bool {
     [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].iter().any(|code| error.raw_os_error() == Some(code.0 as i32))
 }
 
 /// Whether trying again may help. A file that is being deleted denies access until the last program lets go of it.
+#[cfg(windows)]
 pub fn is_busy(error: &io::Error) -> bool {
     is_in_use(error) || error.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32)
 }
@@ -110,4 +117,20 @@ pub fn remove(path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn options() -> OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut o = OpenOptions::new();
+    o.mode(0o600).custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32);
+    o
+}
+#[cfg(target_os = "linux")]
+pub fn is_link(m: &Metadata) -> bool {
+    m.is_symlink()
+}
+#[cfg(target_os = "linux")]
+pub fn is_busy(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::WouldBlock
 }

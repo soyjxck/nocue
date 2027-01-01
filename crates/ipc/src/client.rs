@@ -20,13 +20,16 @@ use crate::{
     lock,
     pipe::{self, Ends, Link, Writer},
     server::PIPE,
-    service,
     wire::{self, Kind, VERSION},
 };
 
 /// The name under which the installer registers the service.
+#[cfg(windows)]
 const SERVICE: &str = "noCUE";
 
+#[cfg(target_os = "linux")]
+const OFFLINE: &str = "The noCUE service is not running. Start nocue-service in your desktop session.";
+#[cfg(windows)]
 const OFFLINE: &str = "The noCUE service is not running. Restart the PC, or start noCUE in Windows Services.";
 const BUSY: &str = "The noCUE service is still busy. Try again in a moment.";
 const LOST: &str = "The connection to the noCUE service was lost. Check whether your change was made before you try again.";
@@ -87,10 +90,13 @@ struct Shared {
 }
 
 impl Client {
-    /// Talks only to the installed service. Any program can take the name of a pipe while the service is not running.
+    /// Checks the installed service PID on Windows. Linux authenticates the peer UID before the handshake.
     #[expect(clippy::new_without_default, reason = "it starts threads and connects")]
     pub fn new() -> Self {
-        Self::with(PIPE, Box::new(|process| service::process_of(SERVICE) == Some(process)), Times::APP)
+        #[cfg(target_os = "linux")]
+        return Self::with(PIPE, Box::new(|_| true), Times::APP);
+        #[cfg(windows)]
+        Self::with(PIPE, Box::new(|process| crate::service::process_of(SERVICE) == Some(process)), Times::APP)
     }
 
     /// For tests and console mode: believes whoever answers under this name.

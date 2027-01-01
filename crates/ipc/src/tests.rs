@@ -24,7 +24,6 @@ use crate::{
     lock,
     pipe::{self, Ends, Event, Listener},
     server::{Limits, Server},
-    service,
     wire::{self, Kind, VERSION},
 };
 
@@ -335,6 +334,12 @@ impl Trap {
 
     fn catch(&mut self, name: &str) -> Ends {
         assert!(self.0.accept(&self.1).unwrap());
+        #[cfg(target_os = "linux")]
+        {
+            let _ = name;
+            self.0.take_ends().unwrap()
+        }
+        #[cfg(windows)]
         std::mem::replace(&mut self.0, Listener::create(name, false).unwrap()).into_ends().unwrap()
     }
 
@@ -737,6 +742,7 @@ fn the_name_is_never_free_however_clients_come_and_go() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_name_that_is_taken_is_waited_for_and_never_shared() {
     let (name, service) = (new_name(), Service::new());
     let mut trap = Trap::set(&name);
@@ -752,6 +758,7 @@ fn a_name_that_is_taken_is_waited_for_and_never_shared() {
 }
 
 #[test]
+#[cfg(windows)]
 fn windows_applied_exactly_the_rights_we_meant() {
     let listener = Listener::create(&new_name(), true).unwrap();
     // SAFETY-relevant order: the network is refused before anyone is let in. 0x100083 has no right to add an instance.
@@ -778,8 +785,9 @@ fn the_client_asks_who_it_is_before_it_says_a_word() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_service_that_is_not_installed_has_no_process() {
-    assert_eq!(service::process_of("noCUE test, not installed"), None);
+    assert_eq!(crate::service::process_of("noCUE test, not installed"), None);
 }
 
 #[test]

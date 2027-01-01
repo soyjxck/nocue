@@ -6,18 +6,21 @@
 //! for it.
 #![deny(unsafe_code)]
 
+#[cfg_attr(target_os = "linux", path = "consent.rs")]
 pub mod allowed;
 mod files;
 mod firmware;
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod folder;
 mod log;
 mod media;
 mod private;
 mod settings;
 #[allow(unsafe_code)]
+#[cfg_attr(target_os = "linux", path = "unix.rs")]
 mod win;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

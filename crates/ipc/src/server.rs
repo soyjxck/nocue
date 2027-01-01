@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
     collections::HashMap,
-    io, mem,
+    io,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
@@ -139,6 +139,9 @@ impl Server {
             left: Condvar::new(),
         });
         // Right here if possible, so that the app can connect as soon as this returns.
+        #[cfg(target_os = "linux")]
+        let first = Some(Listener::create(name, true).map_err(failed)?);
+        #[cfg(windows)]
         let first = Listener::create(name, true).ok();
         let listener = spawn("noCUE pipe", {
             let shared = shared.clone();
@@ -212,8 +215,12 @@ fn admit(shared: &Arc<Shared>, listener: &mut Listener) -> io::Result<()> {
             return listener.hang_up();
         }
     }
+    #[cfg(windows)]
     let next = Listener::create(&shared.name, false)?;
-    let ends = mem::replace(listener, next).into_ends()?;
+    #[cfg(target_os = "linux")]
+    let ends = listener.take_ends()?;
+    #[cfg(windows)]
+    let ends = std::mem::replace(listener, next).into_ends()?;
     let seat = Seat::take(shared, process, &ends.link);
     spawn("noCUE pipe client", move || serve(&seat, ends, session)).map(drop)
 }
