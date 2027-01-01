@@ -2,8 +2,7 @@
 //! The fixture is made up: the structure is iCUE 5's, and every name, number and id in it is invented.
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    os::windows::fs::OpenOptionsExt,
+    fs::{self, File},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -575,7 +574,9 @@ fn a_damaged_point_means_full_speed() {
 }
 
 #[test]
+#[cfg(windows)]
 fn files_that_icue_has_open_can_be_read_and_locked_ones_give_a_note() {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
     let folder = Folder::new("files_that_icue_has_open");
     folder.curves(CURVES);
     let one = folder.picture("a/one", PNG, 0);
