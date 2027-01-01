@@ -90,24 +90,27 @@ impl Letters {
     pub fn load(typeface: Typeface) -> Self {
         #[cfg(target_os = "linux")]
         let letters = {
-            let pattern = match typeface {
-                Typeface::Plain => "sans-serif:bold",
-                Typeface::Light => "sans-serif:light",
-                Typeface::Narrow => "sans-serif:condensed:bold",
-                Typeface::Mono => "monospace:bold",
+            // The weights are those of Bahnschrift. A family that is a single variable file would come in its usual weight without them.
+            let (pattern, axes): (_, &[_]) = match typeface {
+                Typeface::Plain => ("sans-serif:bold", &[("wght", 600.0)]),
+                Typeface::Light => ("sans-serif:light", &[("wght", 340.0)]),
+                Typeface::Narrow => ("sans-serif:condensed:bold", &[("wght", 600.0), ("wdth", 75.0)]),
+                Typeface::Mono => ("monospace:bold", &[("wght", 600.0)]),
             };
             // Resolve the desktop's family once per face, outside the frame loop.
-            let path = std::process::Command::new("fc-match")
-                .args(["-f", "%{file}", pattern])
+            let answer = std::process::Command::new("fc-match")
+                .args(["-f", "%{index} %{file}", pattern])
                 .output()
                 .ok()
                 .filter(|o| o.status.success())
                 .and_then(|o| String::from_utf8(o.stdout).ok());
-            let mut face = path
+            let usual = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"];
+            let mut face = answer
                 .as_deref()
+                .and_then(file_and_place)
                 .into_iter()
-                .chain(["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"])
-                .find_map(|file| Self::read(&fs::read(file).ok()?, &[]))
+                .chain(usual.map(|file| (file, 0)))
+                .find_map(|(file, place)| Self::read_one(&fs::read(file).ok()?, place, axes))
                 .unwrap_or_default();
             // Keep the clock and figures inside the circular display regardless of
             // the desktop font. Preserve the different widths of the editor faces.
@@ -148,8 +151,18 @@ impl Letters {
     }
 
     /// `None` when there is something wrong with the font.
+    #[cfg(not(target_os = "linux"))]
     fn read(file: &[u8], axes: &[(&str, f32)]) -> Option<Self> {
-        let font = FontRef::new(file).ok()?;
+        Self::read_font(&FontRef::new(file).ok()?, axes)
+    }
+
+    /// The same for a file that may hold several fonts.
+    #[cfg(target_os = "linux")]
+    pub fn read_one(file: &[u8], number: u32, axes: &[(&str, f32)]) -> Option<Self> {
+        Self::read_font(&FontRef::from_index(file, number).ok()?, axes)
+    }
+
+    fn read_font(font: &FontRef, axes: &[(&str, f32)]) -> Option<Self> {
         let place = font.axes().location(axes.iter().copied());
         let (charmap, outlines) = (font.charmap(), font.outline_glyphs());
         let metrics = font.glyph_metrics(Size::unscaled(), &place);
@@ -284,6 +297,13 @@ impl Letters {
     pub fn read_only(file: &str, axes: &[(&str, f32)]) -> Option<Self> {
         Self::read(&fs::read(std::path::PathBuf::from(r"C:\Windows\Fonts").join(file)).ok()?, axes)
     }
+}
+
+/// What `fc-match` has answered: a file, and which of its fonts. The upper half of that number is for a variable one and names a style.
+#[cfg(target_os = "linux")]
+pub fn file_and_place(answer: &str) -> Option<(&str, u32)> {
+    let (number, file) = answer.split_once(' ')?;
+    Some((file, number.parse::<u32>().ok()? & 0xFFFF))
 }
 
 const SPACE: f32 = 0.06;

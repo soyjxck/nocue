@@ -174,20 +174,28 @@ fn the_typeface_has_every_sign_it_is_asked_for() {
 #[test]
 fn other_typefaces_can_stand_in() {
     let mut painted = 0;
+    // What fontconfig finds is different on every PC. The narrow one is narrower than all that Windows has, so it has less ink.
+    // So does a light one: 6,350 in the thinnest that was tried, DejaVu Sans ExtraLight.
     #[cfg(target_os = "linux")]
-    let faces = [Typeface::Plain, Typeface::Light, Typeface::Narrow, Typeface::Mono].map(|face| ("system font", Letters::load(face)));
+    let faces = [
+        ("plain", Typeface::Plain, 0.5, 10_000),
+        ("light", Typeface::Light, 0.5, 5_000),
+        ("mono", Typeface::Mono, 0.5, 10_000),
+        ("narrow", Typeface::Narrow, 0.4, 8_000),
+    ]
+    .map(|(name, face, width, ink)| (name, Letters::load(face), width, ink));
     #[cfg(windows)]
     let faces =
         [("SegUIVar.ttf", [("wght", 600.0), ("opsz", 36.0)].as_slice()), ("seguisb.ttf", &[]), ("segoeuib.ttf", &[]), ("arialbd.ttf", &[])]
             .into_iter()
-            .filter_map(|(file, axes)| Some((file, Letters::read_only(file, axes)?)));
-    for (file, letters) in faces {
-        assert!((0.4..0.7).contains(&letters.width("8")), "{file}: {}", letters.width("8"));
+            .filter_map(|(file, axes)| Some((file, Letters::read_only(file, axes)?, 0.5, 10_000)));
+    for (file, letters, narrowest, least) in faces {
+        assert!((narrowest..0.7).contains(&letters.width("8")), "{file}: {}", letters.width("8"));
         let mut canvas = Canvas::new();
         letters.figures(&mut canvas, "2047", [240.0, 240.0], 150.0, Rgb::WHITE);
         letters.words(&mut canvas, "Coolant", [240.0, 400.0], 36.0, 236.0, Rgb::WHITE);
         let ink = canvas.pixels.iter().map(|p| u32::from(p[0])).sum::<u32>() / 255;
-        assert!((10_000..40_000).contains(&ink), "{file}: {ink}");
+        assert!((least..40_000).contains(&ink), "{file}: {ink}");
         painted += 1;
     }
     assert!(painted >= 2);
@@ -195,6 +203,39 @@ fn other_typefaces_can_stand_in() {
     let mut canvas = Canvas::new();
     Letters::default().figures(&mut canvas, "12:34", [240.0, 240.0], 150.0, Rgb::WHITE);
     Letters::default().words(&mut canvas, "Coolant", [240.0, 400.0], 36.0, 236.0, Rgb::WHITE);
+}
+
+/// The fonts for Chinese, Japanese and Korean come several to a file, and with those languages they are the usual ones.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_typeface_can_be_one_of_several_in_a_file() {
+    use crate::letters::file_and_place;
+    assert_eq!(file_and_place("1 /usr/share/fonts/Noto Sans.ttc"), Some(("/usr/share/fonts/Noto Sans.ttc", 1)));
+    assert_eq!(file_and_place("262144 /a.otf"), Some(("/a.otf", 0)), "the fourth style of the only font");
+    assert_eq!(file_and_place(""), None);
+
+    let answer = std::process::Command::new("fc-match").args(["-f", "%{index} %{file}", "sans-serif"]).output().expect("fontconfig");
+    let answer = String::from_utf8(answer.stdout).expect("a file name");
+    let (file, place) = file_and_place(&answer).expect("a font");
+    let single = std::fs::read(file).expect("the font");
+    let alone = Letters::read_one(&single, place, &[]).expect("figures");
+    if single.starts_with(b"ttcf") {
+        return;
+    }
+    // An empty font first, and then this one. What its tables are at is counted from the beginning of the file.
+    let (empty, second) = (20u32, 32u32);
+    let mut several = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
+    several.extend([empty, second].map(u32::to_be_bytes).concat());
+    several.extend(b"\0\x01\0\0\0\0\0\0\0\0\0\0");
+    several.extend(&single);
+    for table in 0..usize::from(u16::from_be_bytes([single[4], single[5]])) {
+        let at = second as usize + 12 + table * 16 + 8;
+        let old = u32::from_be_bytes(several[at..at + 4].try_into().expect("four bytes"));
+        several[at..at + 4].copy_from_slice(&(old + second).to_be_bytes());
+    }
+    assert!(Letters::read_one(&several, 0, &[]).is_none(), "the empty one");
+    let found = Letters::read_one(&several, 1, &[]).expect("the second font");
+    assert_eq!((found.width("2047"), found.has('W')), (alone.width("2047"), true));
 }
 
 #[test]
