@@ -43,7 +43,10 @@ const BUSY: &str = "noCUE is still checking another picture. Try again in a mome
 const TOO_LONG: &str = "Checking this picture takes too long. Choose a smaller or shorter one.";
 const UNREADABLE: &str = "noCUE cannot read this picture. Save it again or choose another one.";
 const STOPPED: &str = "noCUE is stopping, so the picture was not added.";
+#[cfg(windows)]
 const NOT_SAVED: &str = "The picture could not be saved. Check that there is free space on the Windows drive, then try again.";
+#[cfg(target_os = "linux")]
+const NOT_SAVED: &str = "The picture could not be saved. Check that there is free space for your home folder, then try again.";
 const GONE: &str = "This picture is not in the library any more.";
 const NOT_READ: &str = "The picture could not be read from the disk. Try again, or add it again.";
 const NOT_DELETED: &str = "The picture could not be deleted. Try again in a moment.";

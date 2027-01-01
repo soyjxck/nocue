@@ -33,7 +33,10 @@ const UNAVAILABLE: &str = "Settings cannot be saved, because noCUE's data folder
 const BUSY: &str = "noCUE is still busy with the settings. Try again in a moment.";
 const COOLING_FIRST: &str = "The settings were damaged. Choose a cooling profile first.";
 const TOO_LARGE: &str = "These settings are too large to be saved. Delete a scene, some slides or a cooling profile first.";
+#[cfg(windows)]
 const NOT_SAVED: &str = "The change could not be saved. Check that there is free space on the Windows drive, then try again.";
+#[cfg(target_os = "linux")]
+const NOT_SAVED: &str = "The change could not be saved. Check that there is free space for your home folder, then try again.";
 const NO_SUCH_PICTURE: &str = "This picture is not in the library. Choose another one.";
 
 /// The settings in `config.json`, with the ones before the last change in `config.bak`.

@@ -204,7 +204,10 @@ impl Recorder {
     }
 }
 
+#[cfg(windows)]
 const NOT_KEPT: &str = "Windows could not save this setting. Check that there is free space on the Windows drive, then try again.";
+#[cfg(target_os = "linux")]
+const NOT_KEPT: &str = "This setting could not be saved. Check that there is free space for your home folder, then try again.";
 
 fn check(recording: &Recording) -> Result<(), &'static str> {
     let is_text = |text: &str, longest: usize| !text.trim().is_empty() && text.chars().count() <= longest;
