@@ -226,13 +226,26 @@ footer a:hover {
 .resources a {
   gap: 9px;
 }
-.resources .tip {
+.support {
+  display: flex;
+  align-items: center;
   border: 1px solid var(--edge);
   border-radius: 100px;
-  padding: 8px 15px;
   color: var(--ink);
+  white-space: nowrap;
 }
-.tip:hover {
+.support a {
+  min-height: 38px;
+  padding: 0 14px;
+}
+.support a:first-child {
+  border-radius: 100px 0 0 100px;
+}
+.support a + a {
+  border-left: 1px solid var(--edge);
+  border-radius: 0 100px 100px 0;
+}
+.support a:hover {
   background: var(--wash);
 }
 .menu {
@@ -880,6 +893,12 @@ footer .brand img {
   }
 }
 @media (max-width: 1150px) {
+  .resources .support span {
+    display: none;
+  }
+  .resources .support a {
+    padding: 0 10px;
+  }
   .actions {
     gap: 18px;
   }
@@ -930,10 +949,6 @@ footer .brand img {
   .resources a span {
     display: none;
   }
-  .resources .tip {
-    border: none;
-    padding: 0;
-  }
   .resources a svg {
     width: 21px;
     height: 21px;
@@ -969,6 +984,13 @@ footer .brand img {
     font-size: 17px;
   }
 }
+@media (max-width: 800px) {
+  .bar,
+  nav,
+  .resources {
+    gap: 12px;
+  }
+}
 @media (max-width: 720px) {
   :root {
     --gap: clamp(21px, 5.8vw, 40px);
@@ -986,7 +1008,7 @@ footer .brand img {
     height: 31px;
   }
   nav,
-  .resources .tip,
+  .resources .support,
   .resources .github-link {
     display: none;
   }
