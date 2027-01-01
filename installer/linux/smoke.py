@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -11,67 +12,74 @@ import time
 
 bin_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "artifacts/linux").resolve()
 env = dict(os.environ, NOCUE_PIPE=f"noCUE.Fake.Linux{os.getpid()}")
+# With `nohup` in front of this test, the service would rightly go on when its terminal closes.
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 
 def query(key, fake=False):
     args = [bin_dir / "nocuectl", "--json"]
     if fake:
         args.append("--simulated")
-    return json.loads(subprocess.check_output([*args, key], env=env, timeout=10))
+    return json.loads(subprocess.run([*args, key], env=env, timeout=10, check=True, capture_output=True).stdout)
 
 
-def stop(process):
-    process.terminate()
-    assert process.wait(15) == 0
+def stop(process, sign=signal.SIGTERM):
+    process.send_signal(sign)
+    assert process.wait(15) == (-sign if sign == signal.SIGKILL else 0), (sign, process.returncode)
 
 
-def await_status(process, expected, seconds=12):
-    end = time.monotonic() + seconds
+def await_status(process, expected, fake=True, seconds=25):
+    seen, end = None, time.monotonic() + seconds
     while time.monotonic() < end:
-        assert process.poll() is None
-        state = query("status", True)
-        if state["cooling"] == expected:
-            return state
-        time.sleep(0.5)
-    raise AssertionError(state)
+        assert process.poll() is None, "Stop any running noCUE service before this test"
+        try:
+            seen = query("status", fake)
+            if seen["cooling"] == expected:
+                return seen
+        except subprocess.CalledProcessError as error:
+            # It isn't listening yet.
+            seen = error.stderr
+        time.sleep(0.2)
+    raise AssertionError(f"Expected {expected}, got {seen}")
 
 
 with tempfile.TemporaryDirectory(dir=bin_dir.parent) as folder:
     env["XDG_STATE_HOME"] = folder
     service = [bin_dir / "nocue-service", "--no-hardware"]
-    for iteration in range(2):
+    # Ctrl+C, a closed terminal, and at last a crash, which must not stand in the way of the next start.
+    for ending in signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGKILL, signal.SIGTERM:
         process = subprocess.Popen(service, env=env)
         try:
-            time.sleep(1)
-            assert process.poll() is None, "Stop any running noCUE service before this test"
-            assert query("devices")["devices"] == []
-            empty = query("status")
+            empty = await_status(process, "disconnected", fake=False)
             assert empty["channels"] == [] and empty["coolantC"] is None
-            assert empty["cooling"] == "disconnected"
-            if iteration == 0:
-                duplicate = subprocess.run(service, env=env, timeout=6)
-                assert duplicate.returncode != 0
-                assert query("status") == empty
+            assert query("devices")["devices"] == []
+            duplicate = subprocess.run(service, env=env, timeout=10, capture_output=True, text=True)
+            assert duplicate.returncode != 0 and "Another noCUE is running already." in duplicate.stderr, duplicate
+            assert query("status") == empty
+            stop(process, ending)
         finally:
-            stop(process)
-    print("Empty inventory, exclusive ownership, SIGTERM and restart passed", flush=True)
+            process.kill()
+            process.wait()
+        print(f"Empty inventory, exclusive ownership and {ending.name} passed", flush=True)
+    assert (Path(folder) / "nocue").stat().st_mode & 0o777 == 0o700
     pc = Path(folder) / "simulator"
     process = subprocess.Popen([bin_dir / "fake-pc", pc], env=env, stdin=subprocess.PIPE, text=True)
     try:
-        time.sleep(2)
         assert len(await_status(process, "normal")["channels"]) == 7
         assert len(query("sensors", True)["sensors"]) >= 6
         for cmd, expected in [("pump off", "critical"), ("pump on", "normal"),
                               ("cooler out", "disconnected"), ("cooler in", "normal")]:
             print(cmd, file=process.stdin, flush=True)
-            state = await_status(process, expected, 25)
+            state = await_status(process, expected)
             print(cmd, expected, flush=True)
             if cmd == "pump off":
                 assert state["alerts"] and all(c["target"] == 100 for c in state["channels"])
             if cmd == "cooler out":
                 assert not state["channels"]
         assert (pc / "screen.jpg").read_bytes().startswith(b"\xff\xd8")
-    finally:
         stop(process)
+    finally:
+        process.kill()
+        process.wait()
     assert "Handed it back, and it has confirmed that" in (pc / "service.log").read_text()
     print("LCD output and confirmed simulated handback passed")
