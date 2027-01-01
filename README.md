@@ -236,4 +236,4 @@ The unsigned installer, corresponding source and checksums go to `artifacts\pack
 
 noCUE is an independent project and has no affiliation with Corsair. Thanks to [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub), [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) and [liquidctl](https://github.com/liquidctl/liquidctl) for their protocol research.
 
-The project source is [GPL-3.0-or-later](LICENSE). The desktop app uses [our GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1). See [third-party licences and source references](THIRD-PARTY.md) for the complete breakdown. Support development on [Ko-fi](https://ko-fi.com/soyjack) or [Buy Me a Coffee](https://buymeacoffee.com/soyjack).
+The project source is [GPL-3.0-or-later](LICENSE). The desktop app uses [our GPUI fork](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1). See [third-party licences and source references](THIRD-PARTY.md) for the complete breakdown.
