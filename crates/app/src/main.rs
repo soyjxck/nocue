@@ -239,7 +239,7 @@ impl Desk for UserDesk {
         self.startup.set(on)
     }
 
-    fn choose_pictures(&self, owner: Option<WindowId>) -> Vec<PathBuf> {
+    fn choose_pictures(&self, owner: Option<WindowId>) -> Result<Vec<PathBuf>, String> {
         desktop::choose_pictures(owner)
     }
 

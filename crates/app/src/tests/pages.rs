@@ -725,6 +725,17 @@ fn picture_without_any_asks_for_one_and_a_no_changes_nothing() {
 }
 
 #[test]
+fn a_dialog_that_cannot_open_is_explained() {
+    let desk = Arc::new(DemoDesk { refuses: true, ..Default::default() });
+    let s = scene_with(Case::Normal, desk.clone());
+    s.open(Page::Screen);
+    let before = s.service.config().screen.clone();
+    s.data::<ScreenData>().invoke_add();
+    assert_eq!((desk.dialogs.load(Ordering::Relaxed), s.notice().as_str()), (1, "There is no dialog to choose a picture with."));
+    assert_eq!(s.service.config().screen, before);
+}
+
+#[test]
 fn picture_without_any_shows_the_one_that_is_added_then() {
     let folder = Folder::new("first");
     let files = [folder.write(PICTURES[0].0, PICTURES[0].1), folder.write("notes.txt", b"no picture")];
@@ -857,8 +868,8 @@ fn diagnostics_hold_no_names() {
         fn set_starts_with_windows(&self, _: bool) -> bool {
             false
         }
-        fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Vec<std::path::PathBuf> {
-            Vec::new()
+        fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Result<Vec<std::path::PathBuf>, String> {
+            Ok(Vec::new())
         }
         fn copy(&self, text: &str) -> bool {
             *self.0.lock().expect("nobody panics here") = text.into();

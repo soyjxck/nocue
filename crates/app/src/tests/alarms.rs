@@ -220,8 +220,8 @@ fn one_thing_is_said_after_the_other() {
         fn set_starts_with_windows(&self, _: bool) -> bool {
             false
         }
-        fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Vec<std::path::PathBuf> {
-            Vec::new()
+        fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Result<Vec<std::path::PathBuf>, String> {
+            Ok(Vec::new())
         }
         fn copy(&self, _: &str) -> bool {
             false

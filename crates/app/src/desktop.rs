@@ -581,16 +581,16 @@ pub(crate) fn system_directory() -> Option<PathBuf> {
 }
 
 /// Lets the user choose pictures. Empty when they changed their mind.
-pub fn choose_pictures(owner: Option<WindowId>) -> Vec<PathBuf> {
+pub fn choose_pictures(owner: Option<WindowId>) -> Result<Vec<PathBuf>, String> {
     // SAFETY: COM is set up for this thread only for as long as the dialog is used, and `ask_for_pictures` lets go of all
     // of it before it returns.
     unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let files = ask_for_pictures(owner).unwrap_or_default();
         CoUninitialize();
-        files
+        Ok(files)
     }
 }
 
@@ -1094,7 +1094,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(asking.join().expect("the dialog doesn't fail"), std::slice::from_ref(&picture));
+        assert_eq!(asking.join().expect("the dialog doesn't fail"), Ok(vec![picture.clone()]));
         let _ = std::fs::remove_file(picture);
     }
 

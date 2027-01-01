@@ -127,9 +127,9 @@ impl Desk for DemoDesk {
         !self.refuses
     }
 
-    fn choose_pictures(&self, _owner: Option<WindowId>) -> Vec<PathBuf> {
+    fn choose_pictures(&self, _owner: Option<WindowId>) -> Result<Vec<PathBuf>, String> {
         self.dialogs.fetch_add(1, Ordering::Relaxed);
-        self.files.clone()
+        if self.refuses { Err("There is no dialog to choose a picture with.".into()) } else { Ok(self.files.clone()) }
     }
 
     #[cfg(test)]

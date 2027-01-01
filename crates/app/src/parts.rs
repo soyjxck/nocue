@@ -55,7 +55,7 @@ pub trait Desk: Send + Sync {
     /// False when Windows refuses.
     fn set_starts_with_windows(&self, on: bool) -> bool;
     /// Empty when the user changed their mind.
-    fn choose_pictures(&self, owner: Option<WindowId>) -> Vec<PathBuf>;
+    fn choose_pictures(&self, owner: Option<WindowId>) -> Result<Vec<PathBuf>, String>;
     fn choose_backup(&self, _owner: Option<WindowId>, _save: bool) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }

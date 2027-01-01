@@ -260,8 +260,11 @@ impl ScreenPage {
     pub fn choose_files(&mut self, cx: &mut Cx<'_>, owner: Option<WindowId>) {
         let desk = cx.core.desk.clone();
         cx.core.mail.run(
-            move || Ok(desk.choose_pictures(owner)),
-            |app, files| app.screen(|page, cx| page.add_files(cx, files.unwrap_or_default())),
+            move || desk.choose_pictures(owner),
+            |app, files| match files {
+                Ok(files) => app.screen(|page, cx| page.add_files(cx, files)),
+                Err(problem) => app.complain(problem),
+            },
         );
     }
 
