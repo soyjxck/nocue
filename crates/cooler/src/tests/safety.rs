@@ -696,8 +696,9 @@ fn what_this_process_does_is_not_taken_for_somebody_else() {
     let rig = Rig::new();
     let since = Instant::now();
     assert!(matches!(rig.connector.hand_back(Which::All, &limit()), Handback::Done { .. }));
-    let _dev = rig.connect();
+    let dev = rig.connect();
     assert_eq!(rig.connector.hand_back(Which::Unheard { since }, &limit()), NOW);
+    dev.close();
     let _dev = rig.connect();
     assert_eq!(rig.connector.hand_back(Which::Silent { patience: Duration::from_millis(120), since }, &limit()), Handback::Listening);
     // Somebody who was heard keeps it, whatever becomes of the others.
@@ -833,14 +834,38 @@ fn a_cooler_that_did_not_go_back_is_told_before_it_is_asked() {
     assert_eq!(began_with, [[2, 3, 0, 0], [1, 3, 0, 1], [2, 3, 0, 0]]);
 }
 
-/// Windows takes its time for every single command. There is only this one cooler, so nobody else needs any.
+/// The initial status check can time out without using up the time for the switch and both confirmations.
 #[test]
-fn a_cooler_without_neighbours_gets_all_the_time_there_is() {
+fn a_slow_status_check_still_leaves_time_for_handback() {
     let rig = Rig::new();
     rig.controller.mode.store(2, Ordering::SeqCst);
-    *rig.hid.filter.lock().unwrap() = Some(Arc::new(|_, _, _| std::thread::sleep(Duration::from_millis(130))));
-    assert_eq!(rig.connector.hand_back(Which::All, &Limit::time_only(Duration::from_secs(2))), NOW);
+    *rig.hid.filter.lock().unwrap() = Some(Arc::new(|h, _, _| {
+        if h.sent().len() == 1 {
+            thread::sleep(Duration::from_millis(130));
+        }
+    }));
+    assert_eq!(rig.connector.hand_back(Which::All, &Limit::time_only(BUDGET)), NOW);
     assert_eq!(rig.hid.opened().len(), 1, "in one go");
+    assert_eq!(rig.hid.first().commands(), [2, 1, 2, 2]);
+    assert_eq!(rig.controller.mode(), 1);
+}
+
+/// Even a single cooler shares the mutex with other Corsair devices that wait up to 300 ms.
+#[test]
+fn an_unconfirmed_handback_yields_the_mutex_and_can_be_retried() {
+    let rig = Rig::new();
+    rig.controller.mode.store(2, Ordering::SeqCst);
+    *rig.hid.filter.lock().unwrap() = Some(Arc::new(|h, _, reply| {
+        h.wait_for_timeout.store(true, Ordering::Release);
+        reply.clear();
+    }));
+    let start = Instant::now();
+    assert_eq!(rig.connector.hand_back(Which::All, &Limit::time_only(BUDGET)), Handback::Failed);
+    assert!(start.elapsed() < Duration::from_millis(300));
+    assert_eq!(rig.controller.mode(), 1);
+    *rig.hid.filter.lock().unwrap() = None;
+    assert_eq!(rig.connector.hand_back(Which::All, &Limit::time_only(BUDGET)), NOW);
+    assert_eq!(rig.hid.opened()[1].commands(), [1, 2, 2]);
 }
 
 /// What somebody thinks who gets an answer every time he asks.

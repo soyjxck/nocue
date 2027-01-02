@@ -613,12 +613,13 @@ impl App {
         if retired.is_empty() {
             return;
         }
+        let mut ids: Vec<_> = self.core.session.scenes().iter().map(|scene| scene.id.clone()).collect();
         self.core.mail.run(
             move || {
                 let hands = user.hands()?;
                 // Never infer a deletion from a missing settings entry alone. In particular,
                 // preserve any unrelated layers left by another client or a backup.
-                let ids: Vec<_> = hands.jobs().scenes.keys().filter(|id| !retired.contains(id)).cloned().collect();
+                ids.extend(hands.jobs().scenes.keys().filter(|id| !retired.contains(id)).cloned());
                 hands.retain_scenes(&ids)
             },
             |app, result| {

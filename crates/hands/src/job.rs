@@ -18,9 +18,9 @@ pub struct Bindings {
 }
 
 impl Bindings {
-    /// As they are in keys.json, or in a backup. Whatever is damaged, unknown or too much is left out.
-    pub fn from_json(json: &[u8]) -> Self {
-        storage::decode(json).unwrap_or_default()
+    /// Skip damaged individual jobs, but never restore an unreadable document as an empty layer.
+    pub fn from_json(json: &[u8]) -> Option<Self> {
+        storage::decode(json)
     }
 
     /// Last scene on top. Usual cancels an inherited assignment completely,

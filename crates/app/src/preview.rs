@@ -19,7 +19,7 @@ use nocue_core::{
 };
 use nocue_window::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use crate::{app::Core, stage::Face};
+use crate::{app::Core, logic::session::Link, stage::Face};
 
 /// Never faster than the real screen.
 const FASTEST: Duration = Duration::from_millis(33);
@@ -115,6 +115,9 @@ impl Preview {
     /// Gets the picture that the settings ask for at this moment, laid out the way it will be on the screen.
     fn follow_media(&mut self, core: &Core, config: &ScreenConfig) {
         let picture = config.picture(core.now());
+        if picture.is_some() && core.session.link() != Link::Connected {
+            return;
+        }
         let connection = core.session.connection();
         if picture.map(|(id, framing)| (id, framing, connection)) == self.wanted.as_ref().map(|w| (w.id.as_str(), w.framing, w.connection))
         {
@@ -148,7 +151,7 @@ impl Preview {
                 let Some(open) = &mut app.open else { return };
                 let preview = &mut open.preview;
                 // The user can choose the same picture and framing again before a stopped decoder returns.
-                if cancelled.is_requested() {
+                if cancelled.is_requested() || app.core.session.connection() != connection {
                     return;
                 }
                 let media = result.and_then(|(media, file)| {
@@ -217,7 +220,7 @@ impl Still {
         }
         let wanted = (config.clone(), size);
         if config.picture(core.now()).is_some() {
-            if self.of.as_ref() != Some(&wanted) && self.asked.as_ref() != Some(&wanted) {
+            if core.session.link() == Link::Connected && self.of.as_ref() != Some(&wanted) && self.asked.as_ref() != Some(&wanted) {
                 self.ask(core, screen, wanted);
             }
         } else {
@@ -407,30 +410,36 @@ mod tests {
         use crate::{demo::service::Case, tests::scene};
         let demo = scene(Case::Normal);
         let config = ScreenConfig { face: ScreenFace::Image, media_id: Some(format!("{:032x}", 1)), ..Default::default() };
+        demo.service.set_config(|c| {
+            c.screens.insert("lcd".into(), config.clone());
+        });
+        demo.ui.settle();
+        let get_count = || demo.service.take_asked().iter().filter(|r| matches!(r, Request::GetMedia { .. })).count();
         let mut still = Still::default();
         demo.ui.with(|app| {
             let open = app.open.as_mut().unwrap();
             open.preview.follow_media(&app.core, &config);
-            still.ask(&app.core, "lcd", (config.clone(), 32));
+            still.update(&app.core, "lcd", 32);
         });
         demo.ui.settle();
+        assert_eq!(get_count(), 2);
         assert!(demo.ui.with(|app| !app.open.as_ref().unwrap().preview.problem().is_empty()));
         demo.service.add_samples();
         demo.ui.with(|app| {
             app.open.as_mut().unwrap().preview.follow_media(&app.core, &config);
-            assert!(app.core.mail.is_empty());
+            still.update(&app.core, "lcd", 32);
         });
+        assert_eq!(get_count(), 0);
         demo.service.connect(false);
         demo.service.connect(true);
         demo.ui.settle();
         demo.ui.with(|app| {
-            let now = app.core.now();
-            app.core.session.change_screen(None, crate::logic::session::Pace::Click, now, |s| *s = config.clone());
             app.open.as_mut().unwrap().preview.follow_media(&app.core, &config);
             still.update(&app.core, "lcd", 32);
             assert_eq!(still.connection, app.core.session.connection());
         });
         demo.ui.settle();
+        assert_eq!(get_count(), 2);
         demo.ui.with(|app| {
             let preview = &app.open.as_ref().unwrap().preview;
             assert!(preview.problem().is_empty() && preview.media.is_some());

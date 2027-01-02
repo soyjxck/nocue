@@ -41,7 +41,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(120);
 const AT_LEAST_EVERY: Duration = Duration::from_millis(500);
 /// Edits closer together than this are one step to undo: a whole drag, or a key held down.
-const ONE_STEP: Duration = Duration::from_secs(1);
+pub(crate) const ONE_STEP: Duration = Duration::from_secs(1);
 const MOST_STEPS: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +259,15 @@ impl<T: Clone + PartialEq> Section<T> {
         self.accepted.clear();
     }
 
+    /// If only one half was saved, allow undo of the change that actually reached the service.
+    fn unlink_missing<U>(&mut self, other: &Section<U>) {
+        for step in self.undo.iter_mut().chain(&mut self.accepted) {
+            if step.scope == Scope::Linked && !other.undo.iter().any(|s| s.order == step.order) {
+                Arc::make_mut(step).scope = Scope::Section;
+            }
+        }
+    }
+
     /// Apply a change from outside the editor to the pending draft and every undo checkpoint.
     fn update_all(&mut self, mut update: impl FnMut(&mut T)) {
         if let Some(draft) = &mut self.draft {
@@ -362,6 +371,7 @@ pub struct Session {
     general: Section<GeneralConfig>,
     groups: Section<Vec<FanGroup>>,
     scenes: Section<Vec<Scene>>,
+    scenes_wait_for_cooling: bool,
     /// Only explicit deletions made with healthy settings can retire a key layer.
     deleted_scenes: BTreeSet<String>,
     cleaning_keys: bool,
@@ -427,6 +437,7 @@ impl Session {
             general: Section::default(),
             groups: Section::default(),
             scenes: Section::default(),
+            scenes_wait_for_cooling: false,
             deleted_scenes: BTreeSet::new(),
             cleaning_keys: false,
             order: 0,
@@ -474,6 +485,7 @@ impl Session {
         let scope = if linked { Scope::Linked } else { Scope::Section };
         self.cooling.record(&config.cooling, cooling, Pace::Click, now, scope, self.order);
         if linked {
+            self.scenes_wait_for_cooling = true;
             self.scenes.record(&config.scenes, scenes, Pace::Click, now, Scope::Linked, self.order);
         }
     }
@@ -507,6 +519,7 @@ impl Session {
             return;
         }
         if self.linked_step() {
+            self.scenes_wait_for_cooling = true;
             self.scenes.step_back(now);
         }
         self.cooling.step_back(now);
@@ -520,6 +533,7 @@ impl Session {
         if self.can_undo_scenes() {
             self.slider = None;
             if self.linked_step() {
+                self.scenes_wait_for_cooling = true;
                 self.cooling.step_back(now);
             }
             self.scenes.step_back(now);
@@ -976,6 +990,7 @@ impl Session {
         self.general = Section::default();
         self.groups = Section::default();
         self.scenes = Section::default();
+        self.scenes_wait_for_cooling = false;
         self.deleted_scenes.clear();
         self.slider = None;
         self.choices.clear();
@@ -1110,10 +1125,10 @@ impl Session {
         if (old.screens != config.screens || old.screen != config.screen) && !matches!(saving, Some(Edit::Screen(_))) {
             self.screens.clear_history();
         }
-        if old.scenes != config.scenes && !matches!(saving, Some(Edit::Scenes(_)))
-            // Removing a profile also clears its links in the service's cooling reply.
-            && !(matches!(saving, Some(Edit::Cooling(_))) && self.scenes.draft.is_some())
-        {
+        // Removing a profile also clears its links in the service's cooling reply.
+        let saving_scenes =
+            matches!(saving, Some(Edit::Scenes(_))) || (matches!(saving, Some(Edit::Cooling(_))) && self.scenes_wait_for_cooling);
+        if old.scenes != config.scenes && !saving_scenes {
             self.scenes.clear_history();
         }
         if old.groups != config.groups && !matches!(saving, Some(Edit::Groups(_))) {
@@ -1242,7 +1257,9 @@ impl Session {
             );
         }
         requests.extend(self.general.take(now).map(|(edit, v)| (Edit::General(edit), Request::SetGeneral(v))));
-        requests.extend(self.scenes.take(now).map(|(edit, v)| (Edit::Scenes(edit), Request::SetScenes(v))));
+        if !self.scenes_wait_for_cooling {
+            requests.extend(self.scenes.take(now).map(|(edit, v)| (Edit::Scenes(edit), Request::SetScenes(v))));
+        }
         if self.scenes.draft.is_none() {
             requests.extend(self.choices.drain(..).map(|id| (Edit::Chosen, Request::ChooseScene(id))));
         }
@@ -1263,7 +1280,7 @@ impl Session {
             self.devices.due(),
             self.general.due(),
             self.groups.due(),
-            self.scenes.due(),
+            self.scenes.due().filter(|_| !self.scenes_wait_for_cooling),
         ]
         .into_iter()
         .flatten()
@@ -1301,13 +1318,36 @@ impl Session {
                 let refused = refusal.is_some();
                 self.refusals.extend(refusal);
                 match edit {
-                    Edit::Cooling(i) => self.cooling.answered(i, refused, now),
+                    Edit::Cooling(i) => {
+                        self.cooling.answered(i, refused, now);
+                        if self.scenes_wait_for_cooling && self.cooling.draft.is_none() {
+                            self.scenes_wait_for_cooling = false;
+                            if refused {
+                                // The dependent scenes may refer to a profile that was never created.
+                                self.scenes.draft = None;
+                                self.scenes.undo.clone_from(&self.scenes.accepted);
+                                self.scenes.is_drag = false;
+                                self.scenes.hurry = false;
+                            } else if self.config.as_ref().is_some_and(|c| self.scenes.draft.as_ref() == Some(&c.scenes))
+                                && let Some((edit, _)) = self.scenes.take(now)
+                            {
+                                // Removing a profile can already clear its references in this reply.
+                                self.scenes.answered(edit, false, now);
+                            }
+                        }
+                    }
                     Edit::Lighting(i) => self.lighting.answered(i, refused, now),
                     Edit::Screen(i) => self.screens.answered(i, refused, now),
                     Edit::Devices(i, _) => self.devices.answered(i, refused, now),
                     Edit::General(i) => self.general.answered(i, refused, now),
                     Edit::Groups(i) => self.groups.answered(i, refused, now),
-                    Edit::Scenes(i) => self.scenes.answered(i, refused, now),
+                    Edit::Scenes(i) => {
+                        self.scenes.answered(i, refused, now);
+                        if refused && self.scenes.draft.is_none() {
+                            self.cooling.unlink_missing(&self.scenes);
+                            self.scenes.unlink_missing(&self.cooling);
+                        }
+                    }
                     Edit::Chosen => {}
                 }
             }
@@ -2019,6 +2059,42 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_profile_change_never_sends_dangling_references() {
+        let mut b = with_scenes(&[]);
+        let before = b.stored.clone();
+        b.session.change_profiles(b.now, |cooling, scenes| {
+            cooling.profiles.push(nocue_core::config::CoolingProfile { id: "user-1".into(), ..Default::default() });
+            scenes[0].profile_id = Some("user-1".into());
+        });
+        b.refusal = Some("Cannot save".into());
+        b.pass(0);
+        assert!(matches!(b.sent.as_slice(), [Request::SetCooling(_)]));
+        assert_eq!(b.stored, before);
+        assert!(b.session.is_settled());
+        assert!(!b.session.can_undo_scenes() && !b.session.can_undo_cooling());
+    }
+
+    #[test]
+    fn a_saved_copy_can_still_be_undone_if_its_scene_assignment_is_refused() {
+        let mut b = with_scenes(&[]);
+        let before = b.stored.clone();
+        b.session.change_profiles(b.now, |cooling, scenes| {
+            cooling.profiles.push(nocue_core::config::CoolingProfile { id: "user-1".into(), ..Default::default() });
+            scenes[0].profile_id = Some("user-1".into());
+        });
+        b.hold = true;
+        b.pass(0);
+        b.release();
+        b.refusal = Some("Cannot save".into());
+        b.pass(0);
+        assert!(!b.session.can_undo_scenes() && b.session.can_undo_cooling());
+        b.refusal = None;
+        b.session.undo_cooling(b.now);
+        b.pass(0);
+        assert_eq!(b.stored, before);
+    }
+
+    #[test]
     fn undo_on_lighting_or_screen_never_changes_a_different_scene_or_its_conditions() {
         let mut b = with_scenes(&[]);
         b.session.set_whose(Whose::Scene("game".into()));
@@ -2069,7 +2145,13 @@ mod tests {
         b.session.change_scene("night", Pace::Click, b.now, |s| s.require_all = true);
         b.pass(0);
         b.session.set_whose(Whose::Scene("game".into()));
+        // The service removes all references but only returns Done.
+        for screen in b.stored.screens.values_mut().chain([&mut b.stored.screen]) {
+            swap_picture(screen, "old", &None);
+        }
+        swap_in_scenes(&mut b.stored.scenes, "old", &None);
         b.session.replace_picture("old", Some("new".into()), b.now);
+        assert_eq!(b.session.stored(), Some(&b.stored));
         b.pass(0);
         b.session.set_whose(Whose::Usual);
         b.session.undo_screen(b.now);
@@ -2082,6 +2164,19 @@ mod tests {
             assert_eq!(screen.media_id.as_deref(), Some("new"));
             assert_eq!(screen.design.background.media_id.as_deref(), Some("new"));
         }
+    }
+
+    #[test]
+    fn a_refused_replacement_cannot_make_the_deleted_picture_current_again() {
+        let mut b = Bench::new();
+        b.stored.screen.media_id = Some("old".into());
+        b.session.on_event(ServiceEvent::Config(Arc::new(b.stored.clone())), b.now);
+        b.stored.screen.media_id = None;
+        b.refusal = Some("No.".into());
+        b.session.replace_picture("old", Some("another".into()), b.now);
+        b.pass(0);
+        assert_eq!(b.session.screen_of(None).unwrap().media_id, None);
+        assert!(!b.session.can_undo_screen());
     }
 
     #[test]

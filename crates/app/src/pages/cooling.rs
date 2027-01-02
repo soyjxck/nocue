@@ -9,7 +9,7 @@ mod calibration;
 pub(crate) mod split;
 pub use calibration::Calibration;
 
-use std::{cell::RefCell, fmt::Write, rc::Rc};
+use std::{cell::RefCell, fmt::Write, rc::Rc, time::Duration};
 
 use nocue_core::{
     config::{CRITICAL_COOLANT, ChannelRule, CoolingConfig, CoolingProfile, CurvePoint, FanGroup, MAX_POINTS, MAX_PROFILES, RuleKind},
@@ -33,7 +33,7 @@ use crate::{
         names::{self, Names},
         origin::{self, Origin},
         profiles,
-        session::Pace,
+        session::{ONE_STEP, Pace},
         speeds::{self, Part},
         units,
     },
@@ -154,6 +154,7 @@ pub struct CoolingPage {
     part: Part,
     editor: Editor,
     axis: Axis,
+    fixed_drag: Option<(Duration, String, Option<String>, Part)>,
     plan: Rc<RefCell<Plan>>,
     revision: i32,
     profiles: Rows<Choice>,
@@ -301,12 +302,14 @@ impl CoolingPage {
     // The part, and what decides its speed
 
     pub fn choose_part(&mut self, cx: &mut Cx<'_>, id: &str) {
+        self.fixed_drag = None;
         self.part = Part::from_id(id, cx.core.session.hardware(), cx.core.session.groups());
         self.editor.forget();
     }
 
     /// Chooses a controller from outside this page.
     pub fn choose_controller(&mut self, core: &Core, device: &str) {
+        self.fixed_drag = None;
         self.part = Part::of_controller(device, core.session.hardware());
         self.editor.forget();
     }
@@ -352,6 +355,7 @@ impl CoolingPage {
     }
 
     pub fn choose_kind(&mut self, cx: &mut Cx<'_>, id: &str) {
+        self.fixed_drag = None;
         let is_pump = self.part(cx.core).is_pump();
         let kind = match id {
             FIXED => RuleKind::Fixed,
@@ -380,7 +384,19 @@ impl CoolingPage {
     }
 
     pub fn set_fixed(&mut self, cx: &mut Cx<'_>, value: i32) {
-        let least = i32::from(self.part(cx.core).least());
+        let Some(profile) = shown_profile(cx.core) else { return };
+        let now = cx.now();
+        let part = self.part(cx.core);
+        let scene = cx.core.session.profile_scene().map(|s| s.id.clone());
+        if let Some((last, id, owner, target)) = &mut self.fixed_drag
+            && now.saturating_sub(*last) <= ONE_STEP
+            && (*id != profile.id || *owner != scene || *target != part)
+        {
+            *last = now;
+            return;
+        }
+        let least = i32::from(part.least());
+        self.fixed_drag = (!profile.built_in).then_some((now, profile.id, scene, part));
         self.change_rule(cx, Pace::Drag, move |rule| {
             if rule.kind == RuleKind::Rpm {
                 let range = nocue_core::config::FAN_RPM;
@@ -1043,6 +1059,15 @@ mod tests {
         tests::scene,
     };
     use nocue_window::{Page, QuestionData, ShellData, WhoseData};
+
+    #[test]
+    fn no_coolant_hides_its_limit_and_curve_marker() {
+        let demo = scene(Case::OnlyMemory);
+        demo.act(|app| app.go_to(Page::Cooling));
+        assert!(!demo.window.global::<CoolingData>().get_has_coolant());
+        assert_eq!(demo.window.global::<CurveData>().get_limit(), 1.0);
+        assert!(!demo.window.global::<CoolingData>().get_fixed_note().contains("coolant"));
+    }
 
     #[test]
     fn a_changed_profile_ends_the_drag_before_it_can_touch_another_curve() {

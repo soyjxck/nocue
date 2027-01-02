@@ -268,6 +268,26 @@ mod tests {
     use nocue_window::CoolingData;
 
     #[test]
+    fn linux_monitor_only_disables_device_controls_and_simulation_can_still_edit() {
+        use crate::logic::session::Ticket;
+        use nocue_core::ipc::Response;
+        let demo = scene(Case::Normal);
+        demo.act(|app| app.go_to(Page::Cooling));
+        let shell = demo.window.global::<ShellData>();
+        assert!(shell.get_can_change());
+        demo.act(|app| {
+            let now = app.core.now();
+            let session = &mut app.core.session;
+            let mut info = session.info().unwrap().clone();
+            info.read_only = true;
+            session.on_answer(Ticket::Info(session.connection()), Ok(Response::Info(info)), now);
+        });
+        assert_eq!(shell.get_can_change(), !cfg!(target_os = "linux"));
+        demo.act(|app| app.go_to(Page::Settings));
+        assert!(shell.get_can_change());
+    }
+
+    #[test]
     fn a_question_keeps_its_entry_until_the_service_can_save_it() {
         let demo = scene(Case::Normal);
         demo.act(|app| app.go_to(Page::Cooling));

@@ -124,6 +124,8 @@ impl LegacyFamily {
             let Some(&model) = MODELS.iter().find(|m| m.pid == info.product_id) else { continue };
             if info.vendor_id != CORSAIR
                 || info.usage_page != 0xffc2
+                // C2 devices also expose input-only collections on interface zero.
+                || info.output_len == 0
                 || !(info.interface == Some(model.interface()) || model.class() == 0xc2 && info.interface.is_none())
             {
                 continue;

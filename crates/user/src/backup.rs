@@ -334,7 +334,7 @@ impl Backup {
                     settings = Some(without_fan_actions(Rules.parse(json)?));
                 }
                 Kind::Keys => {
-                    let read = Bindings::from_json(&content);
+                    let read = Bindings::from_json(&content).ok_or(Fault::Damaged)?;
                     let lost = count(&content).saturating_sub(jobs(&read).count());
                     if lost > 0 {
                         contents.problems.push(format!("{lost} of its keys have a job that this version of noCUE does not know."));

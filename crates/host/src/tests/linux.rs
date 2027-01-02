@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! On Linux noCUE only watches. What the user has allowed or set has no say in that: whatever could write to a device is not let in.
 use super::{workers::parts, *};
-use crate::{Factory, Memory, Parts, READ_ONLY, monitor_linux, only_reads};
+use crate::{Factory, Memory, Parts, READ_ONLY, monitor_factory, monitor_linux, only_reads};
 use nocue_core::firmware::{FirmwareControl, FirmwareState, FirmwareTarget};
 
 /// A driver that nobody may even ask what is there.
@@ -44,20 +44,36 @@ impl FirmwareControl for Driver {
     }
 }
 
-#[test]
-fn a_cooler_is_refused_before_anything_starts() {
-    let factory = Factory {
-        coolers: || {
-            let rig = nocue_cooler::fake::Rig::new();
-            vec![Arc::new(rig.connector_for(rig.hid.clone()))]
-        },
+fn factory(coolers: fn() -> Vec<Arc<dyn crate::Cooler>>) -> Factory {
+    Factory {
+        coolers,
         parts: |_| unreachable!(),
         lock: |_| unreachable!(),
         memory: Memory { read: || unreachable!(), write: |_| unreachable!() },
         purge: || unreachable!(),
         log_error: |_| unreachable!(),
-    };
+    }
+}
+
+#[test]
+fn a_cooler_is_refused_before_anything_starts() {
+    let factory = factory(|| {
+        let rig = nocue_cooler::fake::Rig::new();
+        vec![Arc::new(rig.connector_for(rig.hid.clone()))]
+    });
     assert_eq!(monitor_linux(factory), Err(READ_ONLY.into()));
+}
+
+#[test]
+fn the_runtime_cannot_get_a_different_list_from_the_factory() {
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    let factory = factory(|| {
+        assert!(!CHECKED.swap(true, SeqCst));
+        Vec::new()
+    });
+    let checked = monitor_factory(factory).unwrap();
+    assert!(CHECKED.load(SeqCst));
+    assert!((checked.coolers)().is_empty());
 }
 
 #[test]

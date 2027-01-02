@@ -288,12 +288,18 @@ begin
 end;
 
 { Only uninstall needs this. AppMutex would block upgrades started by the tray itself. }
+function TrayRunning(): Boolean;
+begin
+  { Another account can own the session's mutex when elevation used different credentials. }
+  Result := CheckForMutexes('Local\noCUE.App') or (FindWindowByClassName('noCUE.App') <> 0);
+end;
+
 procedure CloseTray();
 var
   Window: HWND;
   Attempt: Integer;
 begin
-  while CheckForMutexes('Local\noCUE.App') do
+  while TrayRunning() do
   begin
     Window := FindWindowByClassName('noCUE.App');
     { The hidden window handles WM_ENDSESSION with ENDSESSION_CLOSEAPP. }
@@ -301,7 +307,7 @@ begin
       PostMessage(Window, $0016, 1, 1);
     for Attempt := 1 to 100 do
     begin
-      if not CheckForMutexes('Local\noCUE.App') then Exit;
+      if not TrayRunning() then Exit;
       Sleep(100);
     end;
     if UninstallSilent then Abort;
@@ -319,7 +325,7 @@ begin
   Roaming := ExpandConstant('{userappdata}\noCUE');
   Local := ExpandConstant('{localappdata}\noCUE');
   if SuppressibleMsgBox('Keep noCUE settings and pictures for a future installation?' + #13#10#13#10 +
-    'No removes shared settings and pictures. It also deletes both folders below, including key assignments, ' +
+    'Choose No to delete shared settings and pictures and both folders shown below. These include key assignments, ' +
     'recording preferences and downloaded installers.' + #13#10 + Roaming + #13#10 + Local + #13#10#13#10 +
     'Other Windows accounts keep their own files and sign-in settings.', mbConfirmation, MB_YESNO, IDYES) <> IDNO then Exit;
   Failed := Command('purge') <> 0;

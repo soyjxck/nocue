@@ -285,6 +285,11 @@ impl Lamp {
         let timer = Timer::new();
         while !run.stop.is_requested() && !self.is_gone {
             let now = hub.clock.now();
+            if matches!(self.source, Source::Family(_)) && !self.was_there && self.parent.is_none() && !self.retry.ready(now) {
+                // No frames, settings or sensors are needed during a cold probe's backoff.
+                run.stop.wait(SECOND);
+                continue;
+            }
             let config = lock(&hub.settings).config.clone();
             let sample = hub.sensors();
             self.tick(&Frame { hub, run, effects, config: &config.lighting, sensors: &sample.sensors, now });

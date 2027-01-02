@@ -123,6 +123,20 @@ fn a_window_that_is_closed_is_not_in_front() {
 }
 
 #[test]
+fn an_open_question_cannot_acknowledge_an_alarm_hidden_behind_it() {
+    let (s, desk) = listen(Case::Normal);
+    s.ui.act(|app| {
+        app.is_watched = true;
+        app.open.as_mut().unwrap().shell.ask(crate::shell::Question::new("Question", "", "Yes", |_| {}));
+    });
+    s.service.turn_to(Case::PumpStopped);
+    s.pass(5);
+    assert!(matches!(told(&desk).as_slice(), [Order::Show(m)] if m.code == "pump-stopped"));
+    s.ui.act(App::refuse_question);
+    assert!(matches!(told(&desk).as_slice(), [Order::Remove(_)]));
+}
+
+#[test]
 fn a_service_that_is_gone_is_said_as_well() {
     let (s, desk) = listen(Case::Normal);
     s.service.connect(false);

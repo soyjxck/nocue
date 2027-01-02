@@ -458,6 +458,10 @@ fn rule(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
         let d = d.clone();
         let room = if many {
             (width - 440.).clamp(150., 240.)
+        } else if narrow && limit.is_some() {
+            // Keep the toolbar on one line. Reserve the card padding (40),
+            // rule (190), gaps (18) and coolant limit including °F (200).
+            (width - 448.).clamp(140., 180.)
         } else if narrow {
             180.
         } else {

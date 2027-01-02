@@ -44,7 +44,10 @@ fn document(bytes: &[u8]) -> Option<Value> {
 pub fn decode(bytes: &[u8]) -> Option<Bindings> {
     let mut doc = document(bytes)?;
     // A damaged envelope is not a new, empty set of assignments.
-    if !doc.is_object() || ["usual", "scenes"].iter().any(|name| doc.get(*name).is_some_and(|value| !value.is_object())) {
+    let fields = doc.as_object()?;
+    if (!fields.is_empty() && !fields.contains_key("usual") && !fields.contains_key("scenes"))
+        || ["usual", "scenes"].iter().any(|name| fields.get(*name).is_some_and(|value| !value.is_object()))
+    {
         return None;
     }
     let mut count = 0;

@@ -145,12 +145,17 @@ const READ_ONLY: &str = "noCUE only reads on Linux. Control of devices is not en
 /// without a verified handback and a way to arbitrate with other controllers.
 #[cfg(target_os = "linux")]
 pub fn monitor_linux(factory: Factory) -> Result<i32, String> {
+    let factory = monitor_factory(factory)?;
+    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, only_reads, None, true, || Ok(()))
+}
+
+#[cfg(target_os = "linux")]
+fn monitor_factory(factory: Factory) -> Result<Factory, String> {
     if !(factory.coolers)().is_empty() {
         return Err(READ_ONLY.into());
     }
     // The preflight used the only cooler list we can trust. A second call could return something different.
-    let factory = Factory { coolers: Vec::new, ..factory };
-    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, only_reads, None, true, || Ok(()))
+    Ok(Factory { coolers: Vec::new, ..factory })
 }
 
 /// A meter must explicitly promise read-only operation. Some meters also set fan speeds or device options.

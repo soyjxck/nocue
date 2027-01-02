@@ -179,16 +179,17 @@ impl ServiceClient for Client {
     }
     fn call(&self, request: Request, file: Option<Vec<u8>>) -> Result<Reply, String> {
         assert_eq!(file.is_some(), matches!(request, Request::RestoreIfUnchanged(_)));
+        if matches!(request, Request::Config) {
+            let seen = lock(&self.config).clone();
+            lock(&self.calls).push(request);
+            if let Some(pause) = lock(&self.pause_config).take() {
+                pause.recv_timeout(LONG).unwrap();
+            }
+            return Ok((Response::Config(seen), None));
+        }
         lock(&self.calls).push(request.clone());
         match request {
             Request::Hands(_) => return Ok((Response::Done, None)),
-            Request::Config => {
-                let seen = lock(&self.config).clone();
-                if let Some(pause) = lock(&self.pause_config).take() {
-                    pause.recv_timeout(LONG).unwrap();
-                }
-                return Ok((Response::Config(seen), None));
-            }
             Request::Adjust(change) => change.apply(&mut lock(&self.config)),
             Request::RestoreIfUnchanged(config) => {
                 let mut current = lock(&self.config);

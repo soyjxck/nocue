@@ -97,6 +97,9 @@ fn a_missing_reply_for_fan_three_requires_a_pause_and_a_fresh_connection() {
     assert_eq!(dev.mode(&limit()).unwrap_err().fault, Fault::ConnectionLost);
     assert!(dev.set_mode(DeviceMode::Onboard, &limit()).is_err());
     assert!(dev.set_duties(&duties(3, 100), &limit()).is_err());
+    // The failed exchange closed the wire. Custody still belongs to this device until close.
+    assert_eq!(rig.open().err().unwrap().fault, Fault::NotAllowed);
+    dev.close();
     assert_eq!(rig.open().err().unwrap().fault, Fault::Timeout);
     no_rescue(&rig, 1);
     // Each half individually contains only autonomous, safe settings.

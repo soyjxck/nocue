@@ -67,7 +67,7 @@ impl Tracker {
 
     /// Keep failures visible on the device page without making the device ineligible for its scene.
     /// Marking it disconnected or broken would turn the scene option off and on again every refresh.
-    fn report(&self, hub: &Hub, id: &str, job: &'static str) {
+    pub fn report(&self, hub: &Hub, id: &str, job: &'static str) {
         hub.alert_of(id, job, self.problem().map(|message| Alert::new("device-setting", AlertLevel::Info, message)));
     }
 
@@ -168,8 +168,16 @@ impl Tracker {
                 pending.missing = 0;
             }
             if old.is_some_and(|old| old.value != option.value) {
+                // A new app edit may already be waiting for this pass. Do not queue an older device value over it.
+                let settings = lock(&hub.settings).config.clone();
+                let wanted = settings.devices.get(id).and_then(|device| device.options.get(&option.id));
+                if wanted != self.wanted.get(&option.id) {
+                    continue;
+                }
                 cancelled |= self.pending.remove(&option.id).is_some();
-                lock(&hub.changed).push(Changed { device_id: id.into(), option: option.id.clone(), value: option.value.clone() });
+                if wanted != Some(&option.value) {
+                    lock(&hub.changed).push(Changed { device_id: id.into(), option: option.id.clone(), value: option.value.clone() });
+                }
             }
         }
         *shown = now;

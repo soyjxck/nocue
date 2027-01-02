@@ -972,7 +972,9 @@ fn settings_dependent_workers_wait_for_the_saved_values_while_cooling_can_start(
     });
     let thread = job.start().unwrap();
     r.start();
-    until(|| r.trace.has("target"));
+    // While consent and profiles are loading, only the protective duty is allowed.
+    until(|| r.trace.has("full"));
+    assert!(!r.trace.has("target"));
     assert!(!called.wait(ms(180)));
     {
         let mut settings = lock(&r.hub.settings);
@@ -980,6 +982,7 @@ fn settings_dependent_workers_wait_for_the_saved_values_while_cooling_can_start(
         settings.usable = true;
     }
     assert!(called.wait(SECOND * 3));
+    until(|| r.trace.has("target"));
     assert!(r.host.halt(Reason::Stop));
     thread.join().unwrap();
 }

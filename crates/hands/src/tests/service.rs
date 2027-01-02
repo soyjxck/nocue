@@ -327,6 +327,22 @@ fn broken_key_files_are_refused_before_any_edit_and_a_utf8_mark_is_accepted() {
 }
 
 #[test]
+#[cfg(windows)]
+fn sign_in_lock_does_not_disable_the_existing_keys() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new();
+    fs::write(folder.file(), br#"{"usual":{"kb":{"g1":"nothing"}}}"#).unwrap();
+    let guard = fs::OpenOptions::new().read(true).share_mode(0).open(folder.file()).unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(guard);
+    });
+    let rig = Rig::with(folder);
+    release.join().unwrap();
+    assert!(rig.hands.jobs().usual["kb"]["g1"] == Job::Nothing);
+}
+
+#[test]
 fn a_busy_settings_file_is_retried() {
     let mut attempts = 0;
     let result = crate::read_settings(|| {

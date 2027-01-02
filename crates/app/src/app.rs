@@ -265,6 +265,8 @@ impl App {
 
     /// `plan` is where the window looks for the places of the labels in the plot.
     pub fn opened(&mut self, window: MainWindow, plan: Rc<RefCell<Plan>>) {
+        // A new window has not yet reported its visibility or foreground state.
+        self.is_watched = false;
         // Home always controls the running profile, even after closing a scene editor.
         self.core.session.set_whose(Whose::Now);
         let mut shell = Shell::default();
@@ -554,7 +556,12 @@ impl App {
             crate::troubles::note("Windows did not answer a notification within 15 seconds.".into());
             self.notification_result(&order, Notifications::Refused);
         }
-        let is_watched = self.is_watched && self.open.is_some();
+        // A modal question replaces the page, including its alarm banner.
+        let is_watched = self.is_watched
+            && self
+                .open
+                .as_mut()
+                .is_some_and(|open| open.window.is_visible() && !open.window.is_minimized() && open.shell.question().is_none());
         let core = &mut self.core;
         core.orders.extend(core.alarms.look(now, core.session.link(), core.session.report(), core.session.names(), is_watched));
         if core.telling.is_some() {

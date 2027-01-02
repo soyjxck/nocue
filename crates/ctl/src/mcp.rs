@@ -475,6 +475,38 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_waits_for_its_decision_and_rechecks_the_settings() {
+        for changed in [false, true] {
+            let mut demo = Demo::default();
+            let (tx, rx) = mpsc::sync_channel(16);
+            let mut server = Server {
+                session: Session { initialized: true, ready: true, batches: true },
+                access: Access::Confirm(|_, _| true),
+                tx,
+                disconnected: Arc::default(),
+                waiting: None,
+            };
+            let packet = Packet::new(
+                json!([
+                    {"jsonrpc":"2.0","id":1,"method":"ping"},
+                    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nocue_set_lights","arguments":{"enabled":false}}}
+                ]),
+                &mut Vec::new(),
+            );
+            assert!(server.request(&mut demo, packet).is_none());
+            let Event::Decision(yes) = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap() else { panic!() };
+            if changed {
+                demo.0.general.fahrenheit = !demo.0.general.fahrenheit;
+            }
+            let result = server.decision(&mut demo, yes).unwrap();
+            assert_eq!(result[0]["id"], 1);
+            assert_eq!(result[1]["id"], 2);
+            assert_eq!(result[1]["result"]["isError"], changed);
+            assert_eq!(demo.0.lighting.enabled, changed);
+        }
+    }
+
+    #[test]
     fn only_the_march_protocol_accepts_nonempty_batches_and_notifications_have_no_reply() {
         let mut demo = Demo::default();
         let mut session = Session::default();

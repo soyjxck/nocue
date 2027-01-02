@@ -158,6 +158,7 @@ fn a_change_at_the_device_cancels_a_pending_retry_and_its_message() {
     let mouse = Mouse::new(&["dpi"], &["dpi"]);
     let mut tracker = Tracker::default();
     let mut shown = mouse.options();
+    Arc::make_mut(&mut lock(&hub.settings).config).devices.entry("mouse:one".into()).or_default().options = dpi(1600);
     tracker.live(&mouse, dpi(1600), &hub, "settings", &Stop::new()).unwrap();
     let state = hub.capture();
     assert!(state.alerts.iter().any(|a| a.device_id.as_deref() == Some("mouse:one") && a.level == AlertLevel::Info));
@@ -168,4 +169,18 @@ fn a_change_at_the_device_cancels_a_pending_retry_and_its_message() {
     assert!(mouse.follow(&mut tracker, &dpi(1600), 40_000).is_none());
     mouse.follow(&mut tracker, &dpi(400), 41_000).unwrap();
     assert_eq!(mouse.count("dpi"), 1);
+}
+
+#[test]
+fn a_delayed_device_report_cannot_overwrite_an_incoming_edit() {
+    let hub = Hub::new(Clock::manual(), Arc::new(NoLog), Default::default());
+    let mouse = Mouse::new(&["dpi"], &[]);
+    let mut tracker = Tracker::default();
+    let mut shown = mouse.options();
+    Arc::make_mut(&mut lock(&hub.settings).config).devices.entry("mouse:one".into()).or_default().options = dpi(1600);
+    lock(&mouse.options)[0].value = OptionValue::Number(400);
+    tracker.notice(&hub, "mouse:one", "settings", &mut shown, mouse.options());
+    assert!(lock(&hub.changed).is_empty());
+    mouse.follow(&mut tracker, &dpi(1600), 0).unwrap();
+    assert_eq!(mouse.options()[0].value, OptionValue::Number(1600));
 }

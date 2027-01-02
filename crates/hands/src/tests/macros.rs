@@ -76,7 +76,7 @@ fn movement_and_repeat_limits_also_apply_to_files_and_direct_jobs() {
         let invalid = job(play, vec![step]);
         assert!(invalid.validate().is_err());
         let doc = serde_json::json!({"usual":{"kb":{"g1":invalid,"g2":"nothing"}}});
-        let loaded = crate::Bindings::from_json(doc.to_string().as_bytes());
+        let loaded = crate::Bindings::from_json(doc.to_string().as_bytes()).unwrap();
         assert_eq!(loaded.usual["kb"].len(), 1);
         assert!(loaded.usual["kb"]["g2"] == Job::Nothing);
     }

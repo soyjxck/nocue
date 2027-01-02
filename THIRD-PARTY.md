@@ -64,6 +64,8 @@ The programs include statically linked Rust libraries. [tools/licenses.ps1](tool
 | Library | Licence | Used for |
 | --- | --- | --- |
 | [windows](https://crates.io/crates/windows), Microsoft | MIT OR Apache-2.0 | Windows calls |
+| [HarfRust 0.5.2](https://github.com/harfbuzz/harfrust/blob/efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca/LICENSE) | MIT | Text shaping on Linux |
+| [pathfinder_geometry 0.5.1](https://github.com/servo/pathfinder/blob/1cd5966d3d7c3d395b6886d1ed63eb7b306f9be3/LICENSE-MIT) | MIT | Font geometry on Linux |
 | [chrono](https://crates.io/crates/chrono) | MIT OR Apache-2.0 | Local date and time on Linux |
 | [libc](https://crates.io/crates/libc) | MIT OR Apache-2.0 | Linux socket peer credentials |
 | [rustix](https://crates.io/crates/rustix) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux sockets, permissions and clocks |

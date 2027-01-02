@@ -739,6 +739,8 @@ fn nothing_in_a_file_from_somebody_else_is_trusted() {
         &[head, head, settings, end],
         &[head, settings, settings, end],
         &[head, settings, (Kind::Keys, b"{}"), (Kind::Keys, b"{}"), end],
+        &[head, settings, (Kind::Keys, br#"{"usual":{"kb":{}}"#), end],
+        &[head, settings, (Kind::Keys, br#"{"notKeys":true}"#), end],
         &[head, (Kind::Settings, b"\xff"), end],
         &[(Kind::Head, b"{}"), settings, end],
         &[head, settings, (Kind::Picture, b""), end],

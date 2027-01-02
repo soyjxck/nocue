@@ -222,6 +222,24 @@ fn a_recording_goes_on_after_a_restart_of_the_app() {
 }
 
 #[test]
+#[cfg(windows)]
+fn a_short_sign_in_lock_does_not_turn_off_a_recording() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new();
+    keep(&folder.0, Some(&recording(&folder))).unwrap();
+    let guard = fs::OpenOptions::new().read(true).share_mode(0).open(folder.0.join(KEPT_IN)).unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(guard);
+    });
+    let recorder = Recorder::start(FakeDesktop::new(), Some(folder.0.clone()));
+    release.join().unwrap();
+    assert_eq!(recorder.state().recording, Some(recording(&folder)));
+    assert!(recorder.state().problem.is_none());
+    recorder.close();
+}
+
+#[test]
 fn a_failed_initial_read_can_resume_and_never_overrides_a_later_choice() {
     let folder = Folder::new();
     fs::write(folder.0.join(KEPT_IN), b"bad").unwrap();
