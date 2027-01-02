@@ -6,7 +6,7 @@
 
 Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
-[Linux desktop preview and Steam Deck instructions](docs/LINUX.md) · Simulator and read-only monitoring
+[Download the Linux x86-64 preview](https://github.com/soyjxck/nocue/releases/download/v0.6.0/noCUE-0.6.0-linux-x86_64.tar.gz) · [Linux and Steam Deck instructions](docs/LINUX.md) · Simulator and read-only monitoring
 
 <p align="center">
   <a href="https://github.com/soyjxck/nocue/releases/download/v0.6.0/noCUE-0.6.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.6.0 preview for Windows x64"></a>
@@ -54,7 +54,7 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
 ## About
 
-**Upgrading noCUE on Windows?** Read the [0.6.0 upgrade notes](docs/releases/0.6.0.md#install-or-upgrade-on-windows) and [known limitations](docs/BLOCKERS.md). [Set up case and radiator fans](docs/DEVELOPMENT.md#set-up-three-radiator-fans-and-three-case-fans), measure a fan, choose a target RPM or check [wireless pairing options](docs/CONTROL.md#wireless-pairing). Use matching builds of the service, desktop, CLI and Fan Control plugin.
+**Upgrading noCUE on Windows?** Reselect any SSD temperature used by a curve, display or scene. Read the [0.6.0 upgrade notes](docs/releases/0.6.0.md#install-or-upgrade-on-windows) and [known limitations](docs/BLOCKERS.md). [Set up case and radiator fans](docs/DEVELOPMENT.md#set-up-three-radiator-fans-and-three-case-fans), measure a fan, choose a target RPM or check [wireless pairing options](docs/CONTROL.md#wireless-pairing). Use matching builds of the service, desktop, CLI and Fan Control plugin.
 
 **Also available** · [Single-output Windows EQ](integrations/audio/README.md#single-output-eq-on-windows), [Bluetooth pairing and live receiver checks](docs/CONTROL.md#wireless-pairing), [experimental IRONCLAW link repair](integrations/slipstream/README.md), [onboard profiles for 13 keyboard IDs and seven mouse IDs](integrations/keyboard/README.md#onboard-lighting) and [PSU fan curves and boosts](crates/psu/README.md). See the [feature guide](docs/DEVELOPMENT.md#device-control-and-recovery) for firmware preparation, motherboard fans and exact limits. Tested with simulated devices.
 
@@ -146,7 +146,7 @@ if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
 | [HXi and RMi power supplies](docs/COMPATIBILITY.md#power-supplies) | USB monitoring. On eligible models, noCUE can [raise an existing manual fan request or return control to the supply](crates/psu/README.md). Supported LINK supplies report through their System Hub. |
 | Selected headsets, mice, keyboards, mats and receivers | Monitoring, lighting or device settings vary by model, connection and firmware. |
 
-**Added in 0.2.2** · Case lighting setup, a power supply dashboard, AXi, LINK and older Hydro monitoring, NEXUS touch controls, more mouse and keyboard settings, SCUF battery readings and extra button assignments. The [local dashboard, HTTP API, Prometheus metrics and OpenRGB bridge](docs/INTEGRATIONS.md) are optional. These additions have been tested with simulated devices.
+**Added in 0.2.2** · Case lighting setup, a power supply dashboard, AXi, LINK and older Hydro monitoring, NEXUS touch controls, more mouse and keyboard settings, SCUF battery readings and extra button assignments on supported keyboards. The [local dashboard, HTTP API, Prometheus metrics and OpenRGB bridge](docs/INTEGRATIONS.md) are optional. These additions have been tested with simulated devices.
 
 Find your model in the [USB product index](docs/USB.md) or see [what OpenLinkHub can do that noCUE still lacks](docs/OPENLINKHUB.md).
 

@@ -134,6 +134,26 @@ fn has_size(reply: &[u8], expected: usize) -> bool {
 }
 
 #[test]
+fn recorded_reply_prefixes_are_independent_of_the_simulator() {
+    // Add the Windows report ID to the published bytes. Only the IRONCLAW
+    // length prefix needs padding to complete the little-endian size field.
+    // LINK hub, OpenLinkHub #543. This is control traffic even with a nonzero status.
+    let link = [0, 0x00, 0x00, 0x08, 0x03, 0x03, 0x0a];
+    assert!(Wrapping::Link(0).is_control(&link));
+    assert_eq!(Wrapping::Link(0).reply(&link), Some(&link[3..]));
+    // Delido/signalrgb-plugins, Corsair_Bragi_Device.md, channel 1 response.
+    let vanguard = [0, 0x00, 0x00, 0x01, 0x02, 0x00, 0x01, 0x00];
+    let session = Wrapping::Session { target: 0, session: 1 };
+    assert_eq!(session.reply(&vanguard), Some(&vanguard[4..]));
+    // OpenMouse-Project/mouse-protocol, IRONCLAW wired-dpi-save.hex.
+    let ironclaw = [0, 0x00, 0x09, 0x00, 0x08, 0x0e, 0x38, 0, 0, 0];
+    let record = Wrapping::V1(0).reply(&ironclaw).unwrap();
+    assert_eq!(&record[..2], &[9, 0]);
+    assert!(has_size(&record[2..], 56));
+    assert!(!has_size(&record[2..], 0x0e08));
+}
+
+#[test]
 fn file_info_needs_the_entire_expected_size_in_one_layout() {
     assert!(has_size(&[0x87, 0, 0, 0], 135));
     assert!(has_size(&[0x87, 0, 0, 0, 0, 0, 0xfb], 135));

@@ -32,6 +32,8 @@ pub(super) struct Route {
     pub software: AtomicBool,
     pub generation: AtomicU64,
     pub stream: [Mutex<Option<(File, u64)>>; 3],
+    /// Software-mode generation and whether the keyboard confirmed the Game Mode session.
+    pub rapid: Mutex<Option<(u64, bool)>>,
 }
 
 /// Cloning shares one connection, turn on the wire, and the current target's mode.
@@ -243,9 +245,11 @@ impl<'a> Call<'a> {
     /// Passing. Login uses a fresh nonce supplied by the caller.
     pub fn login(&mut self, nonce: [u8; 4]) -> DeviceResult<()> {
         let _turn = self.acquire()?;
-        let mut bytes = vec![0x1b, 1];
-        bytes.extend(nonce);
-        self.write_once(&bytes)
+        self.login_once(nonce).map(|_| ())
+    }
+    /// Called with the turn already held. A lost reply may still have allocated a session.
+    pub(super) fn login_once(&self, [a, b, c, d]: [u8; 4]) -> DeviceResult<Vec<u8>> {
+        self.wire.exchange(&[0x1b, 1, a, b, c, d], false, false, Check::One, &self.limit)
     }
     /// Passing keepalive.
     pub fn ping(&mut self) -> DeviceResult<()> {

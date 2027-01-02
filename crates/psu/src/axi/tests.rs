@@ -9,6 +9,7 @@ fn limit() -> Limit {
 
 #[derive(Default)]
 struct Board {
+    started: bool,
     stage: Option<Vec<u8>>,
     triggered: bool,
     terminated: bool,
@@ -44,10 +45,10 @@ impl UsbConnection for Port {
         board.count += 1;
         board.stamps.push(Instant::now());
         let mut response = vec![0xa8];
+        let setup = request == [0x54, 0x56, 0x56, 0x59, 0x55, 0x65, 0x69, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0];
+        assert_eq!(setup, !board.started, "setup must precede queries and may not be repeated after acknowledgement");
         match request {
-            [0x54, 0x56, 0x56, 0x59, 0x55, 0x65, 0x69, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0] if self.1 => {
-                assert!(board.stage.is_none());
-            }
+            _ if setup => assert!(board.stage.is_none()),
             [0x54, 0x59, 0x56, 0] if self.1 => {
                 assert!(board.stage.is_some() && !board.triggered);
                 board.triggered = true;
@@ -86,13 +87,16 @@ impl UsbConnection for Port {
             }
             _ => panic!("forbidden AXi operation"),
         }
-        if self.1 || board.terminated {
+        if setup || self.1 || board.terminated {
             response.push(0);
         }
         if let Some((n, bytes)) = &board.replace
             && board.count == *n
         {
             response.clone_from(bytes);
+        }
+        if setup {
+            board.started = response == [0xa8, 0];
         }
         if let Some(stop) = &board.stop {
             stop.request();
@@ -101,7 +105,9 @@ impl UsbConnection for Port {
         Ok(response.len())
     }
     fn close(&self) {
-        self.0.lock().unwrap().closes += 1;
+        let mut board = self.0.lock().unwrap();
+        board.started = false;
+        board.closes += 1;
     }
 }
 
@@ -139,7 +145,7 @@ fn identify_before_sampling_only_global_registers() {
         assert!(dev.read(&limit()).unwrap_err().is_lost());
         drop(dev);
         let board = board.lock().unwrap();
-        assert_eq!(board.count, 12);
+        assert_eq!(board.count, 13);
         assert_eq!(board.closes, 1);
     }
 }
@@ -153,7 +159,7 @@ fn onboard_serial_bridge_requires_ax1500i_identity() {
     let list = dev.read(&limit()).unwrap();
     assert_eq!(list.len(), 6);
     assert_eq!(list[4].id, "power.native");
-    assert_eq!(board.lock().unwrap().count, 12);
+    assert_eq!(board.lock().unwrap().count, 13);
     assert!(serial(&rig(*b"AX1200i").0).is_err());
     assert!(serial(&rig(*b"AX1600i").0).is_err());
 }
@@ -171,7 +177,27 @@ fn serial_bridges_accept_one_zero_after_the_ack_and_each_data_record() {
         let rail_sum = name == *b"AX1500i";
         assert_eq!(list[4].id, if rail_sum { "power.native" } else { "power.out" });
         assert_eq!(list.iter().any(|m| m.id == "load"), !rail_sum);
-        assert_eq!(board.lock().unwrap().count, 12);
+        assert_eq!(board.lock().unwrap().count, 13);
+    }
+}
+
+#[test]
+fn serial_setup_needs_an_exact_ack_before_identification_and_runs_once_per_open() {
+    for (id, name) in [("psu-axi:1C00@123", *b"AX860i\0"), ("psu-axi:1C02@123", *b"AX1500i")] {
+        for bad in [vec![], vec![0], vec![0xa8], vec![0xa9, 0], vec![0xa8, 1], vec![0xa8, 0, 0], vec![0xa8, 0x55, 0x55, 0]] {
+            let (family, board) = rig(name);
+            board.lock().unwrap().replace = Some((1, bad));
+            assert_eq!(family.open(id, &Options::new(), &limit()).err().unwrap().fault, Fault::BadReply);
+            let board = board.lock().unwrap();
+            assert_eq!((board.count, board.closes), (1, 1));
+        }
+        let (family, board) = rig(name);
+        for opens in 1..=2 {
+            let dev = family.open(id, &Options::new(), &limit()).unwrap().unwrap();
+            dev.close();
+            let board = board.lock().unwrap();
+            assert_eq!((board.count, board.closes), (3 * opens, opens));
+        }
     }
 }
 
@@ -186,14 +212,14 @@ fn serial_load_preserves_zero_and_peaks_and_needs_a_real_total() {
         let dev = open(&family).unwrap();
         let mut reply = vec![0xa8];
         reply.extend(raw);
-        board.lock().unwrap().replace = Some((12, reply));
+        board.lock().unwrap().replace = Some((13, reply));
         let list = dev.read(&limit()).unwrap();
         let find = |id| list.iter().find(|m| m.id == id).map(|m| m.value);
         assert_eq!(find("load"), expected);
         assert_eq!(find("power.rated"), expected.map(|_| 760.0));
         assert_eq!(find("temperature.max"), Some(45.5));
         assert_eq!(dev.set_option("psu.fanAction", &OptionValue::Choice("auto".into()), &limit()).unwrap_err().fault, Fault::NotAllowed);
-        assert_eq!(board.lock().unwrap().count, 12);
+        assert_eq!(board.lock().unwrap().count, 13);
     }
 }
 
@@ -202,16 +228,16 @@ fn malformed_product_ack_length_or_symbol_ends_the_link() {
     for name in [*b"AX760II", *b"not-axi", [0; 7], [255; 7]] {
         let (family, board) = rig(name);
         assert!(open(&family).is_err());
-        assert_eq!(board.lock().unwrap().count, 2);
+        assert_eq!(board.lock().unwrap().count, 3);
     }
     for (step, bad) in [
-        (3, vec![]),
-        (3, vec![0xa9]),
-        (3, vec![0xa8, 1]),
-        (3, vec![0xa8, 0, 0]),
-        (4, vec![0xa8, 0x55, 0x55, 0x55, 0x55, 1]),
-        (4, vec![0xa8, 0x55]),
-        (4, vec![0xa8, 0xff, 0x55, 0x55, 0x55]),
+        (4, vec![]),
+        (4, vec![0xa9]),
+        (4, vec![0xa8, 1]),
+        (4, vec![0xa8, 0, 0]),
+        (5, vec![0xa8, 0x55, 0x55, 0x55, 0x55, 1]),
+        (5, vec![0xa8, 0x55]),
+        (5, vec![0xa8, 0xff, 0x55, 0x55, 0x55]),
     ] {
         let (family, board) = rig(*b"AX860i\0");
         let dev = open(&family).unwrap();
@@ -226,19 +252,19 @@ fn malformed_product_ack_length_or_symbol_ends_the_link() {
 fn never_turn_bad_voltage_into_zero_and_stop_between_stages() {
     let (family, board) = rig(*b"AX860i\0");
     let dev = open(&family).unwrap();
-    board.lock().unwrap().replace = Some((4, vec![0xa8, 0x55, 0x55, 0x55, 0x55]));
+    board.lock().unwrap().replace = Some((5, vec![0xa8, 0x55, 0x55, 0x55, 0x55]));
     let list = dev.read(&limit()).unwrap();
     assert_eq!(list.len(), 7);
     assert!(list.iter().all(|m| m.kind != Voltage));
     let stop = Stop::new();
     board.lock().unwrap().stop = Some(stop.clone());
     assert_eq!(dev.read(&Limit::new(Duration::from_secs(1), &stop)).unwrap_err().fault, Fault::Stopped);
-    assert_eq!(board.lock().unwrap().count, 13);
+    assert_eq!(board.lock().unwrap().count, 14);
 }
 
 #[test]
 fn missing_axi_thermometer_drops_the_combined_reading_without_writing_a_fan_setting() {
-    for step in [6, 8] {
+    for step in [7, 9] {
         let (family, board) = rig(*b"AX860i\0");
         let dev = open(&family).unwrap();
         dev.set_option(CURVE, &OptionValue::Choice("30:40,60:100".into()), &limit()).unwrap();
@@ -248,7 +274,7 @@ fn missing_axi_thermometer_drops_the_combined_reading_without_writing_a_fan_sett
         assert_eq!(list.iter().filter(|m| m.kind == Temperature).count(), 1);
         assert!(!list.iter().any(|m| m.id == "temperature.max"));
         assert!(!list.iter().any(|m| m.id.starts_with("fan.curve")));
-        assert_eq!(board.lock().unwrap().count, 12);
+        assert_eq!(board.lock().unwrap().count, 13);
     }
 }
 
@@ -271,7 +297,7 @@ fn axi_saved_and_edited_curves_only_preview_and_use_no_extra_exchanges() {
         assert!(dev.set_option("psu.fanAction", &OptionValue::Choice("boost.123".into()), &limit()).is_err());
     }
     assert!(dev.set_option(CURVE, &OptionValue::Choice("30:90".into()), &limit()).is_err());
-    assert_eq!(board.lock().unwrap().count, 32);
+    assert_eq!(board.lock().unwrap().count, 33);
     dev.close();
     assert!(dev.set_option(CURVE, &OptionValue::Choice(String::new()), &limit()).unwrap_err().is_lost());
 }

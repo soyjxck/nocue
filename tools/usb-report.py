@@ -98,7 +98,7 @@ def report(repo):
             "Docs only" if pid in listed else "—")
         lines.append(f"| `{pid}` | {name} | {ours} | {other} |")
     if scuf:
-        lines.extend(["", "## SCUF", "", "Vendor `2E95` has a separate driver for battery, charging and opt-in controller settings on "
+        lines.extend(["", "## SCUF", "", "Vendor `2E95` has a separate driver for battery and charging readings on "
                       + ", ".join(f"`{pid}`" for pid in sorted(scuf)) + ". These IDs are outside the Corsair counts."])
     return "\n".join(lines) + "\n"
 

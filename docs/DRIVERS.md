@@ -65,9 +65,8 @@ A LINK supply belongs to the hub. Its sensor IDs use its stable item key and the
 
 ## Tests
 
-No driver is tried on a real device by whoever writes it. Each crate has a fake device that behaves like the real one, checks every byte it is sent and refuses what the real one
-would refuse. Tests cover at least: the exact bytes of every command (from captures in the reference if there are any), every model in the table, answers that are late, short, wrong,
-doubled or never come, unplugging at any moment, a stop in the middle of a frame, two threads at once, every option with values that do and do not fit, and saying goodbye after each kind
-of failure.
+Keep development tests off real hardware. A simulated device models the available reference material. Verify the parser independently with examples from captures wherever possible. A successful simulation cannot establish how a particular firmware revision behaves.
+
+Check the bytes of every command, each listed model, delayed, malformed, repeated and missing replies, disconnection, interruption during a frame, concurrent callers, valid and invalid options, and return of control after each failure.
 
 At the end, say what is certain, what is only read from the reference, and what somebody who has the device should try first.

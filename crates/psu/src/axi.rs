@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// OpenLinkHub src/devices/psudongle/psudongle.go, Read, encode, decode,
+// OpenLinkHub src/devices/psudongle/psudongle.go, setupDevice, Read, encode, decode,
 // getProduct, getInputVoltage and getDeviceData (GPL-3.0-or-later).
 // AX1600i protocol, registers and timing from charlescao460/psu-usb-to-pmbus
 // src/psu/corsair_ax1600i/{backend,protocol}.cpp and doc/psu/Corsair_AX1600i.md,
@@ -33,6 +33,9 @@ use std::{
 const DONGLE: u16 = 0x1c00;
 const AX1500: u16 = 0x1c02;
 const AX1600: u16 = 0x1c11;
+// Bridge initialization only, separate from PMBus. AX1500i trace and ACK:
+// https://github.com/liquidctl/liquidctl/issues/332 (2026-09-10).
+const SETUP: [u8; 7] = [0x11, 0x02, 0x64, 0, 0, 0, 0];
 const SYMBOLS: [u8; 16] = [0x55, 0x56, 0x59, 0x5a, 0x65, 0x66, 0x69, 0x6a, 0x95, 0x96, 0x99, 0x9a, 0xa5, 0xa6, 0xa9, 0xaa];
 
 pub struct AxiFamily {
@@ -87,11 +90,7 @@ impl Family<dyn MeterDevice> for AxiFamily {
         limit.check()?;
         let bulk = info.product_id == AX1600;
         let bridge = Bridge { port: self.usb.open(&info, limit)?, closed: AtomicBool::new(false), turn: Mutex::new(None), bulk };
-        if bulk {
-            // AX1600i USB bridge session setup, once per connection. This
-            // is separate from the PSU register protocol. No PMBus writes.
-            bridge.transfer(&[0x11, 2, 100, 0, 0, 0, 0], &mut [], limit)?;
-        }
+        bridge.transfer(&SETUP, &mut [], limit)?;
         let product = bridge.query::<7>(0x9a, limit)?;
         let text = std::str::from_utf8(&product).map_err(|_| invalid())?.trim_end_matches(['\0', ' ']).to_ascii_uppercase();
         // The product field is seven bytes and can omit the final i.
@@ -149,8 +148,8 @@ impl Bridge {
         self.check(limit)
     }
 
-    // Serial traces show both bare A8 records and a trailing zero (AX1500i,
-    // liquidctl issue 332). A USB bulk record always includes the terminator.
+    // Accept bare records for legacy serial queries. The bridge setup ACK
+    // and all USB bulk replies must include the trailing zero.
     fn transfer(&self, data: &[u8], out: &mut [u8], limit: &Limit) -> DeviceResult<()> {
         self.check(limit)?;
         let mut reply = [0; 256];
@@ -171,7 +170,7 @@ impl Bridge {
         };
         let end = 1 + 2 * out.len();
         let terminated = n == end + 1 && reply.get(end) == Some(&0);
-        if n > reply.len() || reply[0] != 0xa8 || !terminated && (self.bulk || n != end) {
+        if n > reply.len() || reply[0] != 0xa8 || !terminated && (self.bulk || data == SETUP || n != end) {
             return Err(invalid());
         }
         for (byte, pair) in out.iter_mut().zip(reply[1..end].as_chunks::<2>().0) {

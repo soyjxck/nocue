@@ -20,6 +20,19 @@ impl Firmware for Magnetic {
     fn report(&mut self, bytes: &[u8], now: Duration) -> Vec<Vec<u8>> {
         let at = self.at;
         let q = &bytes[at..];
+        if bytes.len() == 1025 && q[0] == 0x1b {
+            assert_eq!(&bytes[..6], &[0, 0, 1, 0, 0x1b, 1]);
+            assert_eq!(self.base.main().mode, 2);
+            let mut reply = vec![0; bytes.len()];
+            reply[4] = 0x1b;
+            if self.base.main().files.contains_key(&0x48) {
+                reply[6..10].copy_from_slice(&bytes[6..10]);
+                reply[10] = 2;
+            } else {
+                reply[5] = 0x0f;
+            }
+            return vec![reply];
+        }
         if q[..2] == [0x0D, 2] && matches!(q[2], 0x32 | 0x38 | 0x33 | 0x39 | 0x48) {
             self.file = Some(q[2].into());
             if q[2] == 0x48 {
@@ -103,6 +116,13 @@ fn all_supported_keyboards_preserve_other_keys_and_confirm_the_change() {
             plug.firmware.lock().unwrap().base.main().mode == 2
         });
         let option = options().unwrap_or_else(|| panic!("{}", model.name));
+        if product == 0x2B0E {
+            // A refused Game Mode session must leave ordinary actuation and software control available.
+            let reports = plug.reports();
+            assert_eq!(reports.iter().filter(|r| r[4] == 0x1b).count(), 1);
+            assert!(reports.iter().all(|r| r[3] == 0));
+            assert!(!lights.options().iter().any(|o| o.id.starts_with("rapid.")));
+        }
         assert_eq!(option.name, "A");
         assert_eq!(option.value, OptionValue::Number(20));
         let change = |point| lights.set_option("actuation.4", &OptionValue::Number(point), &soon());
@@ -185,6 +205,10 @@ fn game_mode_rapid_trigger_is_scoped_to_the_checked_vanguard_pro_record() {
         lights.show(&vec![Rgb::WHITE; lights.led_count()], &soon()).unwrap();
         lights.options().iter().any(|o| o.id == "rapid.enabled")
     });
+    let reports = plug.reports();
+    let setup = reports.iter().position(|r| r[4] == 0x1b).unwrap();
+    assert!(reports[..setup].iter().all(|r| r[3] == 0));
+    assert!(reports[setup + 1].starts_with(&[0, 0, 1, 2, 2, 0xe1, 0]));
     assert!(change("rapid.press", number(1)).is_err());
     toggle(true).unwrap();
     toggle(true).unwrap();
@@ -226,6 +250,7 @@ fn game_mode_rapid_trigger_is_scoped_to_the_checked_vanguard_pro_record() {
     assert_eq!(toggle(false).unwrap_err().fault, Fault::NotAllowed);
     assert_eq!(plug.firmware.lock().unwrap().writes, 7);
     lights.release(&soon()).unwrap();
+    assert_eq!(plug.reports().iter().filter(|r| r[4] == 0x1b).count(), 1);
     assert!(!lights.options().iter().any(|o| o.id.starts_with("rapid.")));
 }
 

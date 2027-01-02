@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synthetic reports. Check the wire shapes independently of the shared simulator.
 use super::*;
+use nocue_fakes::Firmware;
+use std::collections::VecDeque;
 
 #[test]
 fn control_and_replies_accept_both_flags_only_at_the_right_address() {
@@ -116,25 +118,53 @@ fn wireless_map_reads_exactly_the_known_table_and_never_retries_a_cursor_advance
     assert_eq!(dev.firmware.lock().unwrap().target(1).writes.len(), 2);
 }
 
+struct Vanguard {
+    base: Bragi,
+    grants: VecDeque<u16>,
+    wrong_nonce: bool,
+}
+
+impl Firmware for Vanguard {
+    fn report(&mut self, bytes: &[u8], now: Duration) -> Vec<Vec<u8>> {
+        if bytes[4] != 0x1b {
+            return self.base.report(bytes, now);
+        }
+        assert_eq!(&bytes[..6], &[0, 0, 1, 0, 0x1b, 1]);
+        assert!(bytes[10..].iter().all(|&b| b == 0));
+        assert_eq!(self.base.main().mode, 2);
+        let mut reply = vec![0; bytes.len()];
+        reply[4] = 0x1b;
+        reply[6..10].copy_from_slice(&bytes[6..10]);
+        reply[6] ^= u8::from(self.wrong_nonce);
+        reply[10..12].copy_from_slice(&self.grants.pop_front().unwrap().to_le_bytes());
+        vec![reply]
+    }
+}
+
+fn vanguard(interface: Option<u8>, usage: u16) -> (World, Plug<Vanguard>, Wire) {
+    let world = World::new();
+    let mut descriptor = info(0x2b0e, "vanguard", 1025);
+    descriptor.interface = interface;
+    descriptor.usage = usage;
+    let mut base = Bragi::new(Format::Session, 1025);
+    base.main().properties.insert(0xe1, vec![1]);
+    base.main().files.insert(0x48, vec![0x63, 0, 1, 10, 0, 9, 0, 37, 0, 34, 1, 10, 7, 4]);
+    let dev = world.plug(descriptor, Vanguard { base, grants: [1, 2].into(), wrong_nonce: false });
+    let wire = Wire::new(world.open(dev.info()).unwrap(), Wrapping::Session { target: 0, session: 0 }, mutex()).unwrap();
+    (world, dev, wire)
+}
+
 #[test]
 fn vanguard_game_mode_checks_the_collection_and_the_exact_record_on_both_interfaces() {
     for (interface, usage, expected) in [(Some(1), 1, true), (Some(2), 1, true), (Some(2), 2, false), (Some(3), 1, false), (None, 1, false)]
     {
-        let world = World::new();
-        let mut descriptor = info(0x2b0e, "vanguard", 1025);
-        descriptor.interface = interface;
-        descriptor.usage = usage;
-        let mut fw = Bragi::new(Format::Session, 1025);
-        fw.main().properties.insert(0xe1, vec![1]);
-        fw.main().files.insert(0x48, vec![0x63, 0, 1, 10, 0, 9, 0, 37, 0, 34, 1, 10, 7, 4]);
-        let dev = world.plug(descriptor, fw);
-        let wire = Wire::new(world.open(dev.info()).unwrap(), Wrapping::Session { target: 0, session: 0 }, mutex()).unwrap();
+        let (_, dev, wire) = vanguard(interface, usage);
         assert_eq!(wire.call(&limit()).rapid_trigger().unwrap(), None);
         assert!(dev.reports().is_empty());
         wire.call(&limit()).software(SoftwareMode::Normal).unwrap();
         dev.clear();
         for prefix in [None, Some([0x3e, 0xf2])] {
-            dev.firmware.lock().unwrap().main().file_info_prefix = prefix;
+            dev.firmware.lock().unwrap().base.main().file_info_prefix = prefix;
             let read = wire.call(&limit()).rapid_trigger().unwrap();
             if !expected {
                 assert_eq!(read, None);
@@ -142,13 +172,71 @@ fn vanguard_game_mode_checks_the_collection_and_the_exact_record_on_both_interfa
                 continue;
             }
             assert_eq!(read, Some(RapidTrigger { enabled: true, press: 7, release: 4, can_toggle: true }));
-            assert!(dev.reports().iter().all(|r| r.starts_with(&[0, 0, 1, 2])));
+            let reports = dev.reports();
+            assert!(reports[..2].iter().all(|r| r.starts_with(&[0, 0, 1, 0, 0x1b, 1])));
+            assert!(reports[2].starts_with(&[0, 0, 1, 2, 2, 0xe1, 0]));
+            assert!(reports[2..].iter().all(|r| r.starts_with(&[0, 0, 1, 2])));
         }
         if expected {
             dev.clear();
-            dev.firmware.lock().unwrap().main().files.get_mut(&0x48).unwrap().push(0);
+            dev.firmware.lock().unwrap().base.main().files.get_mut(&0x48).unwrap().push(0);
             assert_eq!(wire.call(&limit()).edit_rapid_trigger(RapidEdit::Press(6)).unwrap_err().fault, Error::BadReply);
             assert_eq!(dev.reports().iter().map(|r| r[4]).collect::<Vec<_>>(), [2, 13, 9, 5]);
         }
     }
+}
+
+#[test]
+fn vanguard_refuses_unconfirmed_sessions_without_retrying_or_touching_the_record() {
+    for (grants, wrong_nonce, fault, error) in [
+        (vec![2], false, Fault::Wrong { at: 5, byte: 0x0f }, Error::BadReply),
+        (vec![2], false, Fault::Silent, Error::Timeout),
+        (vec![2], true, Fault::Pass, Error::BadReply),
+        (vec![0], false, Fault::Pass, Error::BadReply),
+        (vec![0x102], false, Fault::Pass, Error::BadReply),
+        (vec![1, 1], false, Fault::Pass, Error::BadReply),
+        (vec![1, 3], false, Fault::Pass, Error::BadReply),
+    ] {
+        let (_, dev, wire) = vanguard(Some(2), 1);
+        wire.call(&limit()).software(SoftwareMode::Normal).unwrap();
+        dev.clear();
+        let attempts = grants.len();
+        {
+            let mut fw = dev.firmware.lock().unwrap();
+            fw.grants = grants.into();
+            fw.wrong_nonce = wrong_nonce;
+        }
+        dev.fault(fault);
+        assert_eq!(wire.call(&limit()).rapid_trigger().unwrap_err().fault, error);
+        assert_eq!(wire.call(&limit()).rapid_trigger().unwrap(), None);
+        assert_eq!(wire.call(&limit()).edit_rapid_trigger(RapidEdit::Press(6)).unwrap_err().fault, Error::NotAllowed);
+        assert_eq!(dev.reports().len(), attempts);
+        assert!(dev.reports().iter().all(|r| r.starts_with(&[0, 0, 1, 0, 0x1b, 1])));
+        assert_eq!(wire.call(&limit()).mode().unwrap(), DeviceMode::Software);
+    }
+}
+
+#[test]
+fn vanguard_rechecks_the_session_after_release_and_reconnect_even_for_an_edit() {
+    let (world, dev, wire) = vanguard(Some(2), 1);
+    wire.call(&limit()).software(SoftwareMode::Normal).unwrap();
+    assert!(wire.call(&limit()).rapid_trigger().unwrap().is_some());
+    wire.call(&limit()).set_mode(DeviceMode::Onboard).unwrap();
+    dev.clear();
+    assert_eq!(wire.call(&limit()).rapid_trigger().unwrap(), None);
+    assert!(dev.reports().is_empty());
+    wire.call(&limit()).software(SoftwareMode::Normal).unwrap();
+    dev.firmware.lock().unwrap().grants.push_back(2);
+    dev.clear();
+    wire.call(&limit()).edit_rapid_trigger(RapidEdit::Press(7)).unwrap();
+    assert!(dev.reports()[0].starts_with(&[0, 0, 1, 0, 0x1b, 1]));
+    assert!(dev.reports()[1].starts_with(&[0, 0, 1, 2, 2, 0xe1]));
+    wire.close();
+    let reopened = Wire::new(world.open(dev.info()).unwrap(), Wrapping::Session { target: 0, session: 0 }, mutex()).unwrap();
+    reopened.call(&limit()).software(SoftwareMode::Normal).unwrap();
+    dev.firmware.lock().unwrap().grants.push_back(3);
+    dev.clear();
+    assert_eq!(reopened.call(&limit()).edit_rapid_trigger(RapidEdit::Press(6)).unwrap_err().fault, Error::BadReply);
+    assert_eq!(dev.reports().len(), 1);
+    assert!(dev.reports()[0].starts_with(&[0, 0, 1, 0, 0x1b, 1]));
 }

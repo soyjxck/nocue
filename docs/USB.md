@@ -316,4 +316,4 @@ Driver registrations describe possible roles. A meter can be a battery, a sensor
 
 ## SCUF
 
-Vendor `2E95` has a separate driver for battery, charging and opt-in controller settings on `3A05`, `3A08`, `434D`, `434E`. These IDs are outside the Corsair counts.
+Vendor `2E95` has a separate driver for battery and charging readings on `3A05`, `3A08`, `434D`, `434E`. These IDs are outside the Corsair counts.

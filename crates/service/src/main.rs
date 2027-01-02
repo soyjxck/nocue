@@ -109,9 +109,8 @@ impl Families {
         let lcd = Arc::new(LcdFamily::new(hid.clone()));
         let nexus = Arc::new(NexusFamily::new(hid.clone()));
         let headsets = Arc::new(HeadsetFamily::new(hid.clone()));
-        // SCUF has its own VID and cache. Only an open meter can lend that controller's extra buttons.
+        // SCUF has its own VID. Only monitoring is available in this preview.
         let scuf = Arc::new(nocue_peripheral::ScufFamily::new(Arc::new(WindowsHid::for_peripherals())));
-        let scuf_keys = scuf.keys();
         // One for all jobs of a device, because they go through the same connection.
         let legacy = Arc::new(LegacyFamily::new(hid.clone()));
         let peripherals = Arc::new(PeripheralFamily::with_firmware_store(hid.clone(), Arc::new(FileFirmware::open(folder))));
@@ -139,7 +138,7 @@ impl Families {
                 peripherals.clone(),
                 legacy.clone(),
             ],
-            keys: vec![legacy, peripherals, nexus, headsets, scuf_keys],
+            keys: vec![legacy, peripherals, nexus, headsets],
         }
     }
 
@@ -258,12 +257,12 @@ mod tests {
     }
 
     #[test]
-    fn scuf_meters_and_keys_are_registered_separately_from_corsair_usb_ids() {
+    fn scuf_registers_only_meters_separately_from_corsair_usb_ids() {
         let families = families();
         let meters: Vec<_> = families.meters.iter().filter(|family| family.name().starts_with("SCUF ")).collect();
         let keys: Vec<_> = families.keys.iter().filter(|family| family.name().starts_with("SCUF ")).collect();
         assert!(matches!(meters.as_slice(), [meter] if meter.products().is_empty()));
-        assert!(matches!(keys.as_slice(), [buttons] if buttons.products().is_empty()));
+        assert!(keys.is_empty());
         assert_ne!(nocue_peripheral::SCUF_VENDOR, CORSAIR);
     }
 
@@ -298,7 +297,7 @@ mod tests {
     #[test]
     fn usb_registration_report() {
         for id in nocue_peripheral::SCUF_PRODUCTS {
-            println!("SCUF {:04X} {id:04X} meter,keys", nocue_peripheral::SCUF_VENDOR);
+            println!("SCUF {:04X} {id:04X} meter", nocue_peripheral::SCUF_VENDOR);
         }
         for (id, jobs) in registrations() {
             println!("USB {id:04X} {}", jobs.into_iter().collect::<Vec<_>>().join(","));

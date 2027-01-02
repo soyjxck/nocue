@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Wire facts only from iCUE capture notes in Delido/signalrgb-plugins Corsair_Bragi_Device.js
 // (rapidtrigger_main_enable, main_disable, sensitivity_1.0mm and the 1 mm Game Mode pair). No code ported.
+// Corsair_Bragi_Device.md, Init sequence and Confirmed during plugin bring-up: channel 0 assigns the data sessions.
 //! VANGUARD 96 PRO has a separate Game Mode record. Never manufacture a record or infer a reset from a formula.
 use super::*;
+use std::hash::{BuildHasher, Hasher, RandomState};
 
 impl File {
     pub(super) const RAPID: Self =
@@ -40,8 +42,18 @@ fn parse(data: &[u8]) -> DeviceResult<RapidTrigger> {
 }
 
 impl Call<'_> {
+    fn game_login(&self) -> DeviceResult<u8> {
+        let [a, b, c, d, ..] = RandomState::new().build_hasher().finish().to_le_bytes();
+        let nonce = [a, b, c, d];
+        let reply = self.login_once(nonce)?;
+        match reply.strip_prefix(&nonce) {
+            Some([id @ (1 | 2), 0, ..]) => Ok(*id),
+            _ => Err(invalid()),
+        }
+    }
+
     /// This endpoint uses connection 2, even though OpenLinkHub uses connection 0 for normal input and lighting.
-    fn game_wire(&self) -> Option<Wire> {
+    fn game_wire(&self) -> DeviceResult<Option<Wire>> {
         let info = self.wire.info();
         // The VANGUARD facts list interface 2. Retain the interface 1 layout with the same collection checks.
         if (info.vendor_id, info.product_id, info.input_len, info.output_len) != (0x1b1c, 0x2b0e, 1025, 1025)
@@ -49,16 +61,35 @@ impl Call<'_> {
             || self.wire.address != (Wrapping::Session { target: 0, session: 0 })
             || !self.wire.route.software.load(Ordering::Acquire)
         {
-            return None;
+            return Ok(None);
+        }
+        // The capture opens 1 then 2 on channel 0. Never use an unconfirmed channel, or allocate
+        // another session after an ambiguous result. Mode changes invalidate the previous setup.
+        let generation = self.wire.route.generation.load(Ordering::Acquire);
+        let mut setup = self.wire.route.rapid.try_lock().map_err(|_| invalid())?;
+        if let Some((epoch, ready)) = *setup
+            && epoch == generation
+        {
+            if !ready {
+                return Ok(None);
+            }
+        } else {
+            *setup = Some((generation, false));
+            let first = self.game_login()?;
+            let assigned = if first == 1 { self.game_login()? } else { first };
+            if assigned != 2 {
+                return Err(invalid());
+            }
+            *setup = Some((generation, true));
         }
         let mut wire = self.wire.clone();
         wire.address = Wrapping::Session { target: 0, session: 2 };
-        Some(wire)
+        Ok(Some(wire))
     }
 
     pub fn rapid_trigger(&mut self) -> DeviceResult<Option<RapidTrigger>> {
         let _turn = self.acquire()?;
-        let Some(wire) = self.game_wire() else { return Ok(None) };
+        let Some(wire) = self.game_wire()? else { return Ok(None) };
         let call = wire.call(&self.limit);
         if call.command(&[2, 0xe1, 0])?.first() != Some(&1) {
             return Ok(None);
@@ -69,7 +100,7 @@ impl Call<'_> {
     pub fn edit_rapid_trigger(&mut self, change: RapidEdit) -> DeviceResult<RapidTrigger> {
         let _turn = self.acquire()?;
         let denied = || DeviceError::not_allowed("Choose a supported Rapid Trigger setting in Game Mode.");
-        let wire = self.game_wire().ok_or_else(denied)?;
+        let wire = self.game_wire()?.ok_or_else(denied)?;
         let call = wire.call(&self.limit);
         if call.command(&[2, 0xe1, 0])?.first() != Some(&1) {
             return Err(denied());

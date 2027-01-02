@@ -182,7 +182,7 @@ impl UsbSystem for WindowsUsb {
             }
             Some(usb)
         };
-        Ok(Box::new(Port { interface, file, closed, turn: Mutex::new(()) }))
+        Ok(Box::new(Port { interface, file, closed, turn: Mutex::default() }))
     }
 }
 
@@ -290,18 +290,37 @@ struct Port {
     interface: Option<Interface>,
     file: File,
     closed: AtomicBool,
-    turn: Mutex<()>,
+    turn: Mutex<Session>,
+}
+
+// OpenLinkHub psudongle.setupDevice. This fixed bridge command has no PMBus register or data.
+const AXI_SETUP: [u8; 16] = [0x54, 0x56, 0x56, 0x59, 0x55, 0x65, 0x69, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0];
+
+#[derive(Default)]
+struct Session {
+    serial_started: bool,
+}
+
+impl Session {
+    // Consume the one setup attempt under the transfer lock, even if the I/O fails.
+    fn begin_serial(&mut self, request: &[u8]) -> bool {
+        if self.serial_started {
+            return permitted_serial(request);
+        }
+        self.serial_started = request == AXI_SETUP;
+        self.serial_started
+    }
 }
 
 fn permitted(pid: u16, request: &[u8]) -> bool {
     match pid {
         // charlescao460/psu-usb-to-pmbus, doc/psu/Corsair_AX1600i.md (MIT).
         AX1600I => {
-            permitted_serial(request)
+            request == AXI_SETUP
+                || permitted_serial(request)
                 || matches!(
                     request,
                     [0x54, 0x59, 0x56, 0]
-                        | [0x54, 0x56, 0x56, 0x59, 0x55, 0x65, 0x69, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0]
                         | [0x54, 0x5a, 0x56, 0x5a, 0x55, 0x69, 0x55, 0x56, 0x55, 0x6a, 0x55, 0x59, 0x55, 0x96, 0x95, 0]
                         | [0x54, 0x5a, 0x56, 0x5a, 0x55, 0x69, 0x55, 0x56, 0x55, 0x6a, 0x55, 0x59, 0x55, 0x6a, 0x96, 0]
                 )
@@ -349,7 +368,7 @@ fn permitted_serial(request: &[u8]) -> bool {
 }
 
 impl Port {
-    fn take_turn(&self, limit: &Limit) -> DeviceResult<MutexGuard<'_, ()>> {
+    fn take_turn(&self, limit: &Limit) -> DeviceResult<MutexGuard<'_, Session>> {
         loop {
             check(&self.closed, limit)?;
             match self.turn.try_lock() {
@@ -385,7 +404,7 @@ impl UsbConnection for Port {
     }
 
     fn exchange(&self, request: &[u8], reply: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
-        let _turn = self.take_turn(limit)?;
+        let mut session = self.take_turn(limit)?;
         if request.is_empty() || request.len() > 32 || reply.is_empty() || reply.len() > 256 {
             return Err(DeviceError::not_allowed("Invalid USB request size."));
         }
@@ -395,8 +414,8 @@ impl UsbConnection for Port {
             }
             (Operation::Usb(usb, Command::Write(request)), Operation::Usb(usb, Command::Read(reply)))
         } else {
-            if !permitted_serial(request) {
-                return Err(DeviceError::not_allowed("Only AXi status queries are allowed."));
+            if !session.begin_serial(request) {
+                return Err(DeviceError::not_allowed("Only AXi bridge setup followed by status queries is allowed."));
             }
             (Operation::Write(request), Operation::Read(reply))
         };
@@ -451,6 +470,35 @@ mod tests {
         assert_eq!(drain(&Limit::time_only(Duration::ZERO), |_| panic!("expired")).unwrap_err().fault, Fault::Timeout);
     }
     #[test]
+    fn serial_setup_is_exact_and_only_allowed_before_the_first_query() {
+        let setup = [0x54, 0x56, 0x56, 0x59, 0x55, 0x65, 0x69, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0];
+        let product = [0x54, 0x5a, 0x56, 0x5a, 0x55, 0x69, 0x55, 0x56, 0x55, 0x6a, 0x55, 0x6a, 0x55, 0x99, 0x96, 0];
+        let mut session = Session::default();
+        assert!(!session.begin_serial(&product));
+        for i in 0..setup.len() {
+            assert!(!session.begin_serial(&setup[..i]));
+            for byte in 0..=u8::MAX {
+                if byte != setup[i] {
+                    let mut changed = setup;
+                    changed[i] = byte;
+                    assert!(!session.begin_serial(&changed));
+                }
+            }
+        }
+        let mut extra = setup.to_vec();
+        extra.push(0);
+        assert!(!session.begin_serial(&extra));
+        assert!(session.begin_serial(&setup));
+        assert!(!session.begin_serial(&setup));
+        assert!(session.begin_serial(&product));
+        assert!(!session.begin_serial(&setup));
+        assert!(!session.begin_serial(&[0x54, 0x59, 0x56, 0]));
+        assert!(permitted(AX1600I, &setup));
+        for pid in [0x0c02, 0x0c03, 0x0c07, 0x0c08, 0x0c09, 0x0c0a, 0x0c12, 0x0c13, 0x0c15] {
+            assert!(!permitted(pid, &setup));
+        }
+    }
+    #[test]
     fn serial_bridge_limits_reads_by_register_and_length() {
         let trigger = [0x54, 0x59, 0x56, 0];
         assert!(permitted(AX1600I, &trigger));
@@ -471,7 +519,12 @@ mod tests {
     fn no_other_device_or_composite_interface_qualifies() {
         assert_eq!(product(r"USB\VID_1B1C&PID_0C12\xyz"), Some(0x0c12));
         assert_eq!(product(r"usb\vid_1b1c&pid_1c00\xyz"), Some(AXI));
+        assert_eq!(product(r"USB\VID_1B1C&PID_1C02\xyz"), Some(AX1500I));
         for id in [
+            r"USB\VID_0000&PID_1C00\xyz",
+            r"USB\VID_0000&PID_1C02\xyz",
+            r"USB\VID_1B1C&PID_1C02&MI_00\xyz",
+            r"USB\VID_1B1C&PID_1C01\xyz",
             r"USB\VID_1B1C&PID_0C12&MI_00\xyz",
             r"USB\VID_1B1C&PID_0C12F\x",
             r"USB\VID_1B1C&PID_+C08\x",

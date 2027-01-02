@@ -46,7 +46,7 @@ impl Firmware for Pad {
             0x13 if target == 0 => data[4..7].copy_from_slice(&[3, 7, 48]),
             0x12 if target == 1 => data[4..6].copy_from_slice(&self.paired.unwrap().to_le_bytes()),
             0x0F => data[4..6].copy_from_slice(&self.level.to_le_bytes()),
-            0x10 => data[4] = self.charge,
+            0x10 => data[4..6].copy_from_slice(&[self.charge, 0x80]),
             _ => panic!("unexpected SCUF request"),
         }
         vec![data]
@@ -77,9 +77,8 @@ fn both_generations_by_cable_and_radio_only_answer_read_only_queries() {
         assert_eq!(plug.open_count(), 1);
         assert_eq!(meter.identity().firmware.as_deref(), child.is_none().then_some("3.7.48"));
         assert_eq!(meter.kind(), Some(DeviceKind::Accessory));
-        assert_eq!(meter.options().len(), 1);
-        assert_eq!(meter.options()[0].value, OptionValue::Choice("monitor".into()));
-        assert!(meter.set_option("trigger", &OptionValue::Switch(true), &soon()).is_err());
+        assert!(meter.options().is_empty());
+        assert_eq!(meter.set_option("trigger", &OptionValue::Switch(true), &soon()).unwrap_err().fault, Fault::NotAllowed);
         let values = meter.read(&soon()).unwrap();
         assert_eq!(values.len(), 2);
         assert_eq!((values[0].kind, values[0].value), (SensorKind::Battery, 78.2));
@@ -91,6 +90,53 @@ fn both_generations_by_cable_and_radio_only_answer_read_only_queries() {
         assert!(family.find().unwrap().is_empty());
         assert_eq!(meter.read(&soon()).unwrap_err().fault, Fault::ConnectionLost);
         assert_eq!(plug.open_count(), 0);
+    }
+}
+
+#[test]
+fn old_settings_cannot_enable_control_even_if_the_fake_would_accept_writes() {
+    let saved = Options::from([
+        ("scuf.control".into(), OptionValue::Choice("allow.0123456789abcdef".into())),
+        ("stick.left.deadzone.inner".into(), OptionValue::Number(5)),
+        ("trigger.right.response.20".into(), OptionValue::Number(21)),
+        ("vibration.left".into(), OptionValue::Number(50)),
+        ("light.color".into(), OptionValue::Color(Rgb::WHITE)),
+    ]);
+    for (pid, child) in [(0x434D, None), (0x434E, Some(0x434D)), (0x3A05, None), (0x3A08, Some(0x3A05))] {
+        let world = Arc::new(World::new());
+        let plug = world.plug(port(pid), Configurable::new(child));
+        let family = Arc::new(ScufFamily::new(world));
+        let id = family.find().unwrap().remove(0).id;
+        let meter = family.open(&id, &saved, &soon()).unwrap().unwrap();
+        assert!(meter.options().is_empty());
+        for (setting, value) in &saved {
+            assert_eq!(meter.set_option(setting, value, &soon()).unwrap_err().fault, Fault::NotAllowed);
+        }
+        assert!(family.keys().find().unwrap().is_empty());
+        assert!(family.keys().open(&id, &saved, &soon()).unwrap().is_none());
+        assert_eq!(meter.read(&soon()).unwrap().len(), 2);
+        meter.close();
+        assert_eq!(plug.open_count(), 0);
+        assert!(plug.reports().iter().all(|r| r[2] == 2 && matches!(r[3], 0x0f | 0x10 | 0x12 | 0x13)));
+    }
+}
+
+#[test]
+fn charge_requires_two_matching_values_even_if_the_padding_changes() {
+    for (at, count) in [(5, 2), (4, 1)] {
+        let world = Arc::new(World::new());
+        let plug = world.plug(port(0x434D), Pad::new(None));
+        let meter = open(&ScufFamily::new(world));
+        // Two level GETs and the first charge GET succeed. Only the second charge reply changes.
+        for _ in 0..3 {
+            plug.fault(Trouble::Pass);
+        }
+        plug.fault(Trouble::Wrong { at, byte: 0 });
+        let readings = meter.read(&soon()).unwrap();
+        assert_eq!(readings.len(), count);
+        if count == 2 {
+            assert_eq!(readings[1].value, 1.0);
+        }
     }
 }
 
@@ -240,7 +286,7 @@ fn return_only_our_own_routes_even_when_the_meter_closes_first() {
 }
 
 #[test]
-fn controller_rechecks_the_receiver_after_reading_a_setting_and_validates_its_width() {
+fn controller_rechecks_the_receiver_after_reading_a_setting_and_ignores_padding() {
     for (before, at) in [(6, 4), (4, 5)] {
         let (_, plug, meter) = fixture(0x434E);
         allow(&meter);
@@ -252,9 +298,16 @@ fn controller_rechecks_the_receiver_after_reading_a_setting_and_validates_its_wi
         for _ in 0..2 {
             plug.fault(Trouble::Wrong { at, byte: 0x50 });
         }
-        assert!(meter.set_option("vibration.left", &OptionValue::Number(90), &soon()).is_err());
-        assert!(writes(&plug).is_empty());
-        assert_eq!(meter.options().len(), 1);
+        let result = meter.set_option("vibration.left", &OptionValue::Number(90), &soon());
+        if at == 5 {
+            result.unwrap();
+            assert_eq!(writes(&plug).len(), 1);
+            assert_eq!(plug.firmware.lock().unwrap().properties[0x84], 90);
+        } else {
+            assert!(result.is_err());
+            assert!(writes(&plug).is_empty());
+            assert_eq!(meter.options().len(), 1);
+        }
     }
 }
 
@@ -655,7 +708,8 @@ fn fixture(product: u16) -> (Arc<ScufFamily>, Plug<Configurable>, Arc<dyn MeterD
     };
     let plug = world.plug(port(product), Configurable::new(paired));
     let family = Arc::new(ScufFamily::new(world));
-    let meter = open(&family);
+    let id = family.find().unwrap().remove(0).id;
+    let meter = family.open_prototype(&id, &Options::new(), &soon()).unwrap().unwrap();
     plug.clear();
     (family, plug, meter)
 }
@@ -682,11 +736,11 @@ fn controller_consent_is_live_not_a_saved_choice_and_cannot_follow_a_replug() {
     let saved = Options::from([("scuf.control".into(), yes.clone()), ("vibration.left".into(), OptionValue::Number(12))]);
     assert!(family.keys().find().unwrap().is_empty());
     assert!(meter.set_option("vibration.left", &OptionValue::Number(12), &soon()).is_err());
-    let old = family.open(&meter.identity().id, &saved, &soon()).unwrap().unwrap();
+    let old = family.open_prototype(&meter.identity().id, &saved, &soon()).unwrap().unwrap();
     assert_eq!(old.options().len(), 1);
     assert!(plug.reports().is_empty());
     meter.close();
-    let fresh = family.open(&meter.identity().id, &saved, &soon()).unwrap().unwrap();
+    let fresh = family.open_prototype(&meter.identity().id, &saved, &soon()).unwrap().unwrap();
     assert_eq!(fresh.options().len(), 1);
     assert!(fresh.set_option("scuf.control", &yes, &soon()).is_err());
     assert_eq!(plug.reports().len(), 2);

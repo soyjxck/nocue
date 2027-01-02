@@ -2,6 +2,19 @@
 
 This is a development build for a logged-in Linux desktop user. It uses the same GPUI views, Rust cooling engine, simulator and LCD renderer as Windows. Physical control is disabled on Linux. Keep your existing cooling configuration in place.
 
+## Download for Linux x86-64
+
+[Download noCUE 0.6.0 for Linux](https://github.com/soyjxck/nocue/releases/download/v0.6.0/noCUE-0.6.0-linux-x86_64.tar.gz) and [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.6.0/SHA256SUMS.txt) into the same directory. From that directory, verify and extract the archive.
+
+```sh
+grep '  noCUE-0.6.0-linux-x86_64.tar.gz$' SHA256SUMS.txt | sha256sum --check - &&
+tar -xzf noCUE-0.6.0-linux-x86_64.tar.gz &&
+cd noCUE-0.6.0-linux-x86_64 &&
+./nocue --demo
+```
+
+For an extracted download, run the commands below from inside the extracted folder and replace `./artifacts/linux/` with `./`.
+
 ## Launch
 
 Use a Wayland or X11 desktop, such as SteamOS Desktop Mode, with a working Vulkan driver, fontconfig and installed sans-serif and monospace fonts. From the checkout after packaging, run one of these commands. The first two demos and the empty service mode skip hardware discovery.
@@ -42,6 +55,8 @@ ln -s "$PWD/nocue.svg" "$data/icons/hicolor/scalable/apps/nocue.svg"
 ```
 
 ## Build and test
+
+If your source ZIP extractor did not preserve executable permissions, run `chmod +x installer/linux/nocue installer/linux/package.sh` in the source root first.
 
 Use a recent stable Rust toolchain (tested with Rust 1.100.1), Git, Python 3.11 or newer, a C/C++ toolchain, pkg-config, and development libraries for X11/XCB, Wayland, xkbcommon, xkbcommon-x11 and **fontconfig** (`libfontconfig-dev` on Ubuntu). A rootless Ubuntu 24.04 build environment works on SteamOS. Run the resulting binaries on the host.
 

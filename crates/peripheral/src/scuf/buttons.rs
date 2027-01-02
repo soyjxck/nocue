@@ -21,12 +21,13 @@ use nocue_core::{
 };
 
 use super::{
-    Meter, ScufFamily, lock, lock_within,
+    Meter, ScufFamily, lock_within,
     protocol::{BUTTONS, Link, unconfirmed},
 };
 use crate::{
     REAL,
     ear::{Ear, Listener},
+    lock,
 };
 
 pub(super) const RELEASE: Duration = Duration::from_millis(500);
@@ -374,7 +375,7 @@ impl Listener for Events {
             return;
         }
         if lock(&self.pending).offline {
-            state.sample = (Instant::now(), vec![]);
+            *lock(&meter.sample) = (Instant::now(), vec![]);
             let _ = meter.revoke(&mut state, &Limit::time_only(RELEASE));
         } else if state.assignments.until.is_some_and(|t| Instant::now() >= t) || lock(&self.pending).stopped {
             let _ = state.assignments.end(&meter.wire, &Limit::time_only(RELEASE));

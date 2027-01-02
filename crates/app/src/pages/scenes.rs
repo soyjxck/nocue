@@ -654,14 +654,18 @@ mod tests {
     fn adding_a_second_time_finds_a_free_slot_and_a_collision_keeps_both_rows() {
         let demo = crate::tests::scene(crate::demo::service::Case::Normal);
         demo.service.set_config(|c| c.scenes = crate::demo::data::scenes());
+        // Deliver the new settings before opening the editor. Use separate UI events
+        // so the first change reaches the service before trying to duplicate it.
+        demo.catch_up();
+        demo.window.global::<nocue_window::ShellData>().invoke_open(Page::Scenes);
+        let scenes = demo.window.global::<SceneData>();
+        scenes.invoke_open("night".into());
+        scenes.invoke_add_time();
+        demo.catch_up();
+        assert_eq!(demo.service.config().scenes[0].cues.len(), 2);
+        scenes.invoke_set_from(1, i32::from(EVENING));
         demo.act(|app| {
-            app.go_to(Page::Scenes);
-            app.scenes(|page, cx| {
-                page.open("night");
-                page.add_time(cx);
-                page.set_time(cx, Some(1), |from, _| *from = EVENING);
-                page.add_cue(cx, Cue::Daily { from: EVENING, until: MORNING });
-            });
+            app.scenes(|page, cx| page.add_cue(cx, Cue::Daily { from: EVENING, until: MORNING }));
         });
         assert_eq!(
             demo.service.config().scenes[0].cues,

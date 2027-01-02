@@ -439,7 +439,6 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
         Kind::Scuf => {
             scuf = Arc::new(nocue_peripheral::ScufFamily::new(hid));
             discover(&l, scuf.as_ref(), &opts, Role::Meter, &mut devices, None);
-            discover(&l, scuf.keys().as_ref(), &opts, Role::Keys, &mut devices, None);
             assert!(devices.iter().all(|d| matches!(d, Role::Meter(_))), "SCUF buttons without explicit consent");
             if let [Role::Meter(meter)] = devices.as_slice() {
                 let options = meter.options();

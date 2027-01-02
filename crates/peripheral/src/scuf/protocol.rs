@@ -3,9 +3,8 @@
 // setVibrationModuleValues, writeAnalogData, writeKeyAssignmentData, initLeds and writeColor.
 // File read sequence from src/devices/slipstream/slipstream.go, read, and the checked Bragi
 // size/read sequence used by noCUE's actuation driver. Nikola Jurkovic, GPL-3.0-or-later.
-//! The SCUF drivers only demonstrate writes. Require the corresponding Bragi GET or size
-//! and read to work twice in onboard mode. Never request software mode or the trigger backend.
-//! The three upload endpoints and property numbers are private to the verified SCUF collection.
+//! Only GETs for identity, battery and charge are used by the meter. The file and
+//! setting commands below are hypothetical onboard operations for fake devices only.
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -25,7 +24,7 @@ pub(super) struct Link {
 }
 
 pub(super) fn unconfirmed() -> DeviceError {
-    DeviceError::bad_reply("The controller did not confirm its settings. Check the connection and try again.")
+    DeviceError::bad_reply("The controller gave an unexpected reply. Check the connection and try again.")
 }
 
 pub(super) fn optional<T>(value: DeviceResult<T>, limit: &Limit) -> DeviceResult<Option<T>> {
@@ -38,13 +37,18 @@ pub(super) fn optional<T>(value: DeviceResult<T>, limit: &Limit) -> DeviceResult
 }
 
 // A file id, handle and exact payload size. No stored profile endpoints.
+#[cfg(test)]
 pub(super) struct File<const N: usize>(u8, u8);
+#[cfg(test)]
 pub(super) const CURVES: File<59> = File(0x2b, 1);
+#[cfg(test)]
 pub(super) const BUTTONS: File<32> = File(2, 1);
+#[cfg(test)]
 pub(super) const LIGHTS: File<27> = File(1, 0);
 
 // Some Bragi file-info responses have two metadata bytes before the size.
 // Always require the exact known record length, never allocate from the response.
+#[cfg(test)]
 fn exact_size<const N: usize>(reply: &[u8; 60]) -> bool {
     let expected = (N as u32).to_le_bytes();
     reply.starts_with(&expected) || reply[2..].starts_with(&expected)
@@ -80,8 +84,6 @@ impl Link {
         limit.check()
     }
 
-    // The meter lock covers a whole change including every readback. The independent
-    // button handle never writes. Never resend an uncertain SET.
     fn exchange(&self, command: &[u8], limit: &Limit) -> DeviceResult<[u8; 60]> {
         self.transfer(command, limit, &mut false)
     }
@@ -119,11 +121,7 @@ impl Link {
     pub(super) fn get<const N: usize>(&self, id: u8, limit: &Limit) -> DeviceResult<[u8; N]> {
         let read = || {
             let reply = self.exchange(&[2, id, 0], limit)?;
-            // Mode and charging are single bytes. Padding can contain a previous reply.
-            // Keep the width check on writable settings before a read-modify-write.
-            if N == 1 && !matches!(id, 3 | 0x10) && reply[1..].iter().any(|&b| b != 0) {
-                return Err(unconfirmed());
-            }
+            // Fixed-length reports can retain earlier data after the property's last byte.
             reply.first_chunk().copied().ok_or_else(unconfirmed)
         };
         let first = read()?;
@@ -137,7 +135,10 @@ impl Link {
         let Some(pid) = self.child else { return Ok(true) };
         Ok(optional(self.get(0x12, limit), limit)? == Some(pid.to_le_bytes()))
     }
+}
 
+#[cfg(test)]
+impl Link {
     pub(super) fn onboard(&self, limit: &Limit) -> DeviceResult<()> {
         if !self.paired(limit)? || self.get(3, limit)? != [1] {
             return Err(DeviceError::bad_reply("Wake the controller and close other controller software."));
