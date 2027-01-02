@@ -70,7 +70,7 @@ fn assert_safe_for_ever(rule: &OwnRule, kind: ChannelKind, limit: f64, room: usi
 fn any_profile_is_safe_for_ever(seed: u64) {
     let mut any = Any(seed);
     let mut controller = Controller::new();
-    let (mut curves, mut replaced) = (0, 0);
+    let (mut curves, mut replaced, mut rpm) = (0, 0, 0);
     for round in 0..1500 {
         let (config, channels) = (any.cooling(), channels(&mut any));
         let room = any.one(&[ROOM, ROOM, ROOM, 0, 1, 2, 3, 6, 20]);
@@ -91,6 +91,7 @@ fn any_profile_is_safe_for_ever(seed: u64) {
                 RuleKind::Curve if rule.sensor_id == ids::COOLANT => (plain(&rule.points), least),
                 RuleKind::Rpm | RuleKind::Curve => {
                     is_replaced = true;
+                    rpm += usize::from(rule.kind == RuleKind::Rpm);
                     let balanced = &Catalog.built_in()[1];
                     let usual = if channel.kind == ChannelKind::Pump { &balanced.pump } else { &balanced.fans };
                     let slowest = rule.points.iter().map(|point| f64::from(point.percent)).fold(100.0, f64::min);
@@ -117,7 +118,7 @@ fn any_profile_is_safe_for_ever(seed: u64) {
             "round {round}"
         );
     }
-    assert!(curves > 2000 && replaced > 100, "{curves} curves, {replaced} replaced");
+    assert!(curves > 2000 && replaced > 100 && rpm > 0, "{curves} curves, {replaced} replaced, {rpm} RPM targets");
 }
 
 macro_rules! seeds {
@@ -535,7 +536,7 @@ fn another_speed_for_the_pump_is_heard_at_once_and_one_for_the_fans_changes_noth
 #[test]
 fn any_channel_with_steps_gets_one_that_is_enough_and_never_goes_down_twice_in_a_minute() {
     let mut any = Any(20_261_230);
-    let (mut up, mut down) = (0, 0);
+    let (mut up, mut down, mut rpm) = (0, 0, 0);
     for _ in 0..300 {
         let mut steps: Vec<u8> = (0..1 + any.below(4)).map(|_| 50 + any.below(51) as u8).collect();
         steps.sort_unstable();
@@ -564,6 +565,7 @@ fn any_channel_with_steps_gets_one_that_is_enough_and_never_goes_down_twice_in_a
                     RuleKind::Fixed => f64::from(rule.fixed_percent),
                     RuleKind::Curve if rule.sensor_id == ids::COOLANT => drawn(&plain(&rule.points), temperature),
                     RuleKind::Rpm | RuleKind::Curve => {
+                        rpm += usize::from(rule.kind == RuleKind::Rpm);
                         let usual = if kind == ChannelKind::Pump { &balanced.pump } else { &balanced.fans };
                         let slowest = rule.points.iter().map(|point| f64::from(point.percent)).fold(100.0, f64::min);
                         drawn(&plain(&usual.points), temperature).max(if rule.kind == RuleKind::Rpm { least } else { slowest })
@@ -582,7 +584,7 @@ fn any_channel_with_steps_gets_one_that_is_enough_and_never_goes_down_twice_in_a
             }
         }
     }
-    assert!(up > 100 && down > 50, "{up} up, {down} down");
+    assert!(up > 100 && down > 50 && rpm > 0, "{up} up, {down} down, {rpm} passes with RPM targets");
 }
 
 /// Both are asked in every pass, one after the other.

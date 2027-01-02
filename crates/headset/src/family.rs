@@ -15,7 +15,7 @@ use nocue_core::{
     limit::Limit,
     option::Options,
 };
-use nocue_hid::{CORSAIR_MUTEX, SharedMutex};
+use nocue_hid::SharedMutex;
 use std::{
     collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
@@ -23,13 +23,25 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 const CORSAIR: u16 = 0x1b1c;
+
+// A sleeping receiver can spend an entire probe waiting for a reply.
+// Headset traffic must never take a cooler's turn, or another receiver's.
+fn private_mutex() -> Arc<SharedMutex> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = format!(r"Local\noCUE headset {} {}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    Arc::new(SharedMutex::new(&name))
+}
+
+type Restores = HashMap<(String, String), Vec<Instant>>;
 
 #[derive(Clone)]
 pub struct HeadsetFamily {
     hid: Arc<dyn HidSystem>,
-    mutex: Arc<SharedMutex>,
+    mutex: Option<Arc<SharedMutex>>,
+    restored: Arc<Mutex<Restores>>,
     connections: Arc<Mutex<HashMap<String, Weak<Headset>>>>,
 }
 
@@ -52,10 +64,32 @@ fn key(info: &HidInfo) -> String {
 
 impl HeadsetFamily {
     pub fn new(hid: Arc<dyn HidSystem>) -> Self {
-        Self::with_mutex(hid, Arc::new(SharedMutex::new(CORSAIR_MUTEX)))
+        Self { hid, mutex: None, connections: Arc::default(), restored: Arc::default() }
     }
     pub fn with_mutex(hid: Arc<dyn HidSystem>, mutex: Arc<SharedMutex>) -> Self {
-        Self { hid, mutex, connections: Arc::default() }
+        Self { mutex: Some(mutex), ..Self::new(hid) }
+    }
+
+    // Count attempts, including refusals and failed readbacks. A wake or a
+    // reconnect must not restart a loop writing the same nonvolatile setting.
+    pub(super) fn may_restore(&self, device: &str, option: &str) -> bool {
+        const WINDOW: Duration = Duration::from_secs(6 * 3600);
+        const MAX_SETTINGS: usize = 4096;
+        let mut restored = lock(&self.restored);
+        let key = (device.to_owned(), option.to_owned());
+        if restored.len() >= MAX_SETTINGS && !restored.contains_key(&key) {
+            restored.retain(|_, times| times.last().is_some_and(|time| time.elapsed() < WINDOW));
+            if restored.len() >= MAX_SETTINGS {
+                return false;
+            }
+        }
+        let times = restored.entry(key).or_default();
+        times.retain(|time| time.elapsed() < WINDOW);
+        if times.len() >= 4 {
+            return false;
+        }
+        times.push(Instant::now());
+        true
     }
     pub fn receivers(&self) -> ReceiverFamily {
         ReceiverFamily(self.clone())
@@ -132,7 +166,7 @@ impl HeadsetFamily {
         } else if model.bragi() {
             // Cable on SE 0A3D answers on 09. The other USB drivers address themselves.
             let target = u8::from(model.wireless() || model.usb == 0x0a3d);
-            let wire = Wire::new(hid, Wrapping::ReportId(target), self.mutex.clone())?;
+            let wire = Wire::new(hid, Wrapping::ReportId(target), self.mutex.clone().unwrap_or_else(private_mutex))?;
             Transport::Bragi(SharedDevice::new(wire, SoftwareMode::Normal))
         } else {
             Transport::Classic(hid)
@@ -174,7 +208,7 @@ impl HeadsetFamily {
             headset: Mutex::new(Some(dev.clone())),
             generation,
             zones: if role == Role::Lights { dev.model.zones() } else { vec![] },
-            options: Mutex::default(),
+            options: Arc::default(),
             events: if role == Role::Meter
                 && (matches!(dev.model.series, Series::Virtuoso | Series::Se | Series::Max | Series::Xt) || dev.model.usb == 0x0a55)
             {
@@ -184,7 +218,7 @@ impl HeadsetFamily {
             },
             mic_observed: AtomicBool::new(false),
         });
-        handle.configure(&dev, options, limit)?;
+        handle.configure(self, &dev, options, limit)?;
         Ok(Some(handle))
     }
     fn list(&self, role: Role) -> DeviceResult<Vec<Found>> {

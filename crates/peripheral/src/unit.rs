@@ -32,7 +32,7 @@ use nocue_core::{
     hid::{HidInfo, HidSystem},
     key::{KeyChange, KeyEvent},
     limit::Limit,
-    option::{DeviceOption, OptionValue},
+    option::{DeviceOption, OptionValue, Options},
     sensor::SensorKind,
 };
 
@@ -96,6 +96,8 @@ pub(crate) struct Unit {
     is_ours: AtomicBool,
     /// It has gone back to its own mode by itself.
     has_left: AtomicBool,
+    // A lost radio link need not mean the device actually slept.
+    owes_goodbye: AtomicBool,
     /// Held by whoever sends a picture.
     painting: Mutex<()>,
     state: Mutex<State>,
@@ -114,6 +116,10 @@ struct Control {
 
 struct State {
     settings: Settings,
+    // A lock colour only exists during key control. Other options can arrive on a later battery poll.
+    lock_color: Option<[u8; 3]>,
+    wireless: Option<(Options, Arc<crate::Restores>)>,
+    pending_flash: Option<(String, Register, OptionValue)>,
     /// The Game Mode notification is a hint. Only a fresh record can expose Rapid Trigger.
     check_rapid: bool,
     calibration: Option<calibration::Calibration>,
@@ -135,8 +141,8 @@ struct State {
     /// Settings that wait until it wakes up.
     due: BTreeSet<String>,
     pressed: Pressed,
-    /// Number of the key and place in `Face::keys`, for as long as it is down.
-    down: Vec<(u8, usize)>,
+    /// Number, place in Face::keys and who handled the press, even if the assignment changes.
+    down: Vec<(u8, usize, bool)>,
     events: VecDeque<KeyEvent>,
     is_sniping: bool,
     battery: Battery,
@@ -199,10 +205,7 @@ impl Unit {
             Settings::read(model, is_by_cable, shines && problem.is_none(), &dpi, &wire, limit)?
         } else if matches!(&link, Link::Radio { receiver, .. } if !matches!(receiver.dongle.list, List::K57)) {
             // Some firmware only answers battery queries. Do not lose those if optional queries time out.
-            match Settings::wireless_keyboard(model, &wire, &limit.at_most(OWN_TIME)) {
-                Err(e) if e.fault == Fault::Timeout => Settings::nothing(),
-                result => result?,
-            }
+            Settings::wireless_keyboard(model, &wire, &limit.at_most(OWN_TIME))?
         } else {
             Settings::nothing()
         };
@@ -228,6 +231,9 @@ impl Unit {
         let now = Instant::now();
         let state = State {
             settings,
+            lock_color: None,
+            wireless: None,
+            pending_flash: None,
             check_rapid: false,
             calibration: None,
             frame: Vec::new(),
@@ -267,6 +273,7 @@ impl Unit {
             control: Mutex::new(None),
             is_ours: AtomicBool::new(false),
             has_left: AtomicBool::new(false),
+            owes_goodbye: AtomicBool::new(false),
             painting: Mutex::new(()),
             state: Mutex::new(state),
             heard: Condvar::new(),
@@ -335,6 +342,15 @@ impl Unit {
 
     pub fn is_open(&self) -> bool {
         !self.is_closed.load(SeqCst)
+    }
+
+    /// A refusal during the first DPI probe must not pin the meter to a permanently
+    /// degraded unit. Only retire it when a fresh probe succeeds.
+    pub fn dpi_available(&self, limit: &Limit) -> DeviceResult<bool> {
+        let Some(mouse) = self.model.mouse().filter(|_| self.problem.is_some() && self.is_open() && self.is_awake()) else {
+            return Ok(false);
+        };
+        Ok(!find_dpi(mouse, self.wire(limit)?, limit)?.is_empty())
     }
 
     pub fn cable_info(&self) -> Option<&HidInfo> {
@@ -496,8 +512,11 @@ impl Unit {
         };
         let new = Control { ear, map };
         if let Err(e) = self.set_up(new.map.as_deref(), limit) {
-            // It may have changed its mode although its answer got lost.
-            let _ = self.say_goodbye(&Limit::time_only(OWN_TIME));
+            // It may have changed its mode although its answer got lost. A verified
+            // replacement, however, must never receive the old occupant's handback.
+            if !e.is_lost() {
+                let _ = self.say_goodbye(&Limit::time_only(OWN_TIME));
+            }
             stop(Some(new));
             return Err(e);
         }
@@ -510,6 +529,7 @@ impl Unit {
             state.is_stale = !state.frame.is_empty();
         }
         *control = Some(new);
+        self.owes_goodbye.store(false, SeqCst);
         self.is_ours.store(true, SeqCst);
         Ok(())
     }
@@ -544,11 +564,27 @@ impl Unit {
             wire.call(limit).software(allowed.mode)?;
             wire.call(limit).wireless_map(product, &[], map.unwrap_or_default())?;
             if matches!(product, 0x1bab | 0x2b04) {
-                let rgb = match wire.call(&limit.at_most(OWN_TIME)).wireless_lock_color(product, None) {
+                let query = limit.at_most(OWN_TIME);
+                let wanted = self.state().lock_color;
+                let color = || -> DeviceResult<[u8; 3]> {
+                    let current = wire.call(&query).wireless_lock_color(product, None)?;
+                    if let Some(wanted) = wanted.filter(|wanted| *wanted != current) {
+                        self.confirm_child(&query)?;
+                        wire.call(&query).wireless_lock_color(product, Some((current, wanted)))?;
+                    }
+                    Ok(current)
+                };
+                let rgb = match color() {
                     Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => None,
                     result => Some(result?),
                 };
-                self.state().settings.lock_color(rgb);
+                let mut state = self.state();
+                state.settings.lock_color(rgb);
+                if rgb.is_some()
+                    && let Some([r, g, b]) = wanted
+                {
+                    state.settings.remember(settings::WIRELESS_LOCK_COLOR, OptionValue::Color(Rgb::new(r, g, b)));
+                }
             }
             return Ok(());
         }
@@ -613,22 +649,47 @@ impl Unit {
     }
 
     fn give_back(&self, control: &mut Option<Control>, limit: &Limit) -> DeviceResult<()> {
-        if control.is_none() {
+        if control.is_none() && !self.owes_goodbye.load(SeqCst) {
             return Ok(());
         }
         self.end_calibration(limit);
-        if self.is_awake()
+        let present = match &self.link {
+            Link::Cable { .. } => true,
+            Link::Radio { receiver, child } => receiver.connected(child),
+        };
+        if !present && control.is_some() {
+            self.owes_goodbye.store(true, SeqCst);
+        }
+        if present
             && let Some(product) = self.radio_board()
+            && let Link::Radio { receiver, child } = &self.link
         {
-            self.confirm_child(limit)?;
-            // Give the buttons back even before changing mode. A missing echo must never prevent the mode handback.
-            let restore = limit.at_most(limit.remaining() / 3);
-            if let Some(map) = control.as_ref().and_then(|c| c.map.as_deref()).filter(|m| !m.is_empty()) {
-                let _ = self.wire.call(&restore).wireless_map(product, map, &[]);
+            // Reserve time for the mode change. Never write a map to an unconfirmed pairing.
+            let check = limit.at_most(limit.remaining() / 3);
+            for rest in (1..=2).rev() {
+                match receiver.confirm_pairing(child, &check.at_most(check.remaining() / rest)) {
+                    Ok(()) => {
+                        let restore = limit.at_most(limit.remaining() / 3);
+                        if let Some(map) = control.as_ref().and_then(|c| c.map.as_deref()).filter(|m| !m.is_empty()) {
+                            let _ = self.wire.call(&restore).wireless_map(product, map, &[]);
+                        }
+                        break;
+                    }
+                    Err(e) if matches!(e.fault, Fault::Timeout | Fault::BadReply) => {}
+                    Err(e) => {
+                        if e.is_lost() {
+                            self.fail();
+                        }
+                        return Err(e);
+                    }
+                }
             }
         }
-        // One that sleeps forgets it by itself.
-        let result = if self.is_awake() { self.say_goodbye(limit) } else { Ok(()) };
+        let result = if present {
+            self.wire(limit).and_then(|_| self.say_goodbye(limit)).inspect(|()| self.owes_goodbye.store(false, SeqCst))
+        } else {
+            Ok(())
+        };
         if self.is_open() && result.as_ref().is_err_and(|e| !e.is_lost()) {
             // Then its keys still need somebody. The next one who looks tries again.
             return result;
@@ -657,16 +718,25 @@ impl Unit {
         state.settings.rapid(None);
         state.settings.lock_color(None);
         (state.shown, state.flash, state.is_sniping, state.pressed) = (None, None, false, [0; 20]);
-        for (_, key) in std::mem::take(&mut state.down) {
-            if self.radio_board().is_some() || self.is_reported(state, key) {
+        for (_, key, reported) in std::mem::take(&mut state.down) {
+            if reported {
                 state.push(KeyEvent { key, change: KeyChange::Up });
             }
         }
         self.heard.notify_all();
     }
 
-    /// It has gone back to its own mode without us: it slept, or somebody else sent it there.
-    pub fn forget(&self) {
+    pub fn link_changed(&self) {
+        if self.radio_board().is_some() {
+            self.state().battery.asked = None;
+        }
+        if self.is_ours() {
+            self.owes_goodbye.store(true, SeqCst);
+        }
+        self.forget();
+    }
+
+    fn forget(&self) {
         *crate::lock(&self.is_known) = false;
         self.has_left.store(true, SeqCst);
         let mut state = self.state();
@@ -823,6 +893,12 @@ impl Unit {
                 let mut state = self.state();
                 state.check_rapid = state.settings.has_actuation();
             }
+            Heard::Changed { property: 0x02 | 0x0d | 0x0e | 0x44 | 0x4a | 0xc4 | 0xfb | 0xfc | 0xfe | 0xff, .. }
+                if self.radio_board().is_some() =>
+            {
+                // Treat an event as a hint. Only a successful register read can update the saved setting.
+                self.state().battery.asked = None;
+            }
             Heard::Changed { .. } => {}
             _ if !self.is_ours() => {}
             Heard::Turned(steps) => self.turned(steps),
@@ -868,17 +944,18 @@ impl Unit {
                     let find = |key| self.face.slots.iter().position(|slot| slot.key == key);
                     if let Some(key) = with_fn.and_then(find).or_else(|| find(Key::Alone(number))) {
                         // Only remember reported extra keys. A wake or a change of map can lose the physical release.
-                        if self.radio_board().is_some() && !self.is_reported(&state, key) {
+                        let reported = self.is_reported(&state, key);
+                        if self.radio_board().is_some() && !reported {
                             continue;
                         }
-                        state.down.push((number, key));
-                        self.report(&mut state, key, KeyChange::Down, &mut duties);
+                        state.down.push((number, key, reported));
+                        self.report(&mut state, key, reported, KeyChange::Down, &mut duties);
                     }
                 } else {
-                    let (up, still): (Vec<_>, Vec<_>) = std::mem::take(&mut state.down).into_iter().partition(|(down, _)| *down == number);
+                    let (up, still): (Vec<_>, Vec<_>) = std::mem::take(&mut state.down).into_iter().partition(|(down, ..)| *down == number);
                     state.down = still;
-                    for (_, key) in up {
-                        self.report(&mut state, key, KeyChange::Up, &mut duties);
+                    for (_, key, reported) in up {
+                        self.report(&mut state, key, reported, KeyChange::Up, &mut duties);
                     }
                 }
             }
@@ -891,8 +968,8 @@ impl Unit {
         }
     }
 
-    fn report(&self, state: &mut State, key: usize, change: KeyChange, duties: &mut Vec<(Duty, bool)>) {
-        if self.is_reported(state, key) || (self.radio_board().is_some() && change == KeyChange::Up) {
+    fn report(&self, state: &mut State, key: usize, reported: bool, change: KeyChange, duties: &mut Vec<(Duty, bool)>) {
+        if reported {
             state.push(KeyEvent { key, change });
             self.heard.notify_all();
         } else if let Some(Job::Own(duty)) = self.face.slots.get(key).and_then(|slot| slot.job) {
@@ -926,7 +1003,7 @@ impl Unit {
             let mut state = self.state();
             state.taken = taken;
             if self.radio_board().is_some() {
-                for held @ (_, key) in std::mem::take(&mut state.down) {
+                for held @ (_, key, _) in std::mem::take(&mut state.down) {
                     if self.is_reported(&state, key) {
                         state.down.push(held);
                     } else {
@@ -1100,6 +1177,22 @@ impl Unit {
 
     // ---- Options
 
+    pub fn remember_wireless(&self, wanted: &Options, restored: &Arc<crate::Restores>) {
+        if self.radio_board().is_none() || !matches!(&self.link, Link::Radio { child, .. } if child.key.is_some()) {
+            return;
+        }
+        let mut state = self.state();
+        if let Some(OptionValue::Color(rgb)) = wanted.get(settings::WIRELESS_LOCK_COLOR) {
+            state.lock_color = Some([rgb.r, rgb.g, rgb.b]);
+        }
+        let missing: Options = wanted
+            .iter()
+            .filter(|(id, _)| id.starts_with("wireless.") && *id != settings::WIRELESS_LOCK_COLOR && state.settings.find(id).is_none())
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect();
+        state.wireless = (!missing.is_empty()).then(|| (missing, restored.clone()));
+    }
+
     pub fn options(&self) -> Vec<DeviceOption> {
         let state = self.state();
         let mut options = state.settings.list();
@@ -1130,7 +1223,9 @@ impl Unit {
             }
             self.confirm_child(limit)?;
             self.wire(limit)?.call(limit).wireless_lock_color(product, Some(([old.r, old.g, old.b], [new.r, new.g, new.b])))?;
-            self.state().settings.remember(id, value.clone());
+            let mut state = self.state();
+            state.lock_color = Some([new.r, new.g, new.b]);
+            state.settings.remember(id, value.clone());
             return Ok(());
         }
         if id.starts_with("actuation.") || id.starts_with("rapid.") {
@@ -1151,6 +1246,11 @@ impl Unit {
             return Ok(());
         }
         if let Some(register) = item.register {
+            if matches!(register, Register::FlashKey(..)) {
+                let _control = lock_within(&self.control, limit)?;
+                self.cancel_pending(id);
+                return self.flash_key(id, register, value, limit);
+            }
             if let Register::Tilt(address) = register {
                 let _control = lock_within(&self.control, limit)?;
                 if !self.is_awake() {
@@ -1174,16 +1274,8 @@ impl Unit {
                     return Err(DeviceError::not_allowed("Wake the keyboard and try again."));
                 }
                 let _control = lock_within(&self.control, limit)?;
-                if matches!(register, Register::FlashKey(..)) {
-                    self.confirm_child(limit)?;
-                }
-                let wire = self.wire(limit)?;
-                settings::write(register, value, wire, limit)?;
-                if settings::read(register, wire, limit)?.as_ref() != Some(value) {
-                    return Err(DeviceError::bad_reply("The keyboard did not confirm that setting."));
-                }
-                self.state().settings.remember(id, value.clone());
-                return Ok(());
+                self.cancel_pending(id);
+                return self.change_wireless(id, register, value, limit);
             }
             // Power and hardware brightness require immediate confirmation, even on the radio.
             let confirm_now = matches!(register, Register::MouseBrightness | Register::Switch(0x0B | 0xD7));
@@ -1217,6 +1309,62 @@ impl Unit {
         self.paint(limit)
     }
 
+    fn cancel_pending(&self, id: &str) {
+        if let Some((pending, _)) = &mut self.state().wireless {
+            pending.remove(id);
+        }
+    }
+
+    // The caller holds control across the read, write and confirmation.
+    fn change_wireless(&self, id: &str, register: Register, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
+        let wire = self.wire(limit)?;
+        settings::write(register, value, wire, limit)?;
+        if settings::read(register, wire, limit)?.as_ref() != Some(value) {
+            return Err(DeviceError::bad_reply("The keyboard did not confirm that setting."));
+        }
+        self.state().settings.remember(id, value.clone());
+        Ok(())
+    }
+
+    // The two fields are edited separately. A collision can be a valid intermediate
+    // choice. Only complete it after the other key has actually changed on the keyboard.
+    fn flash_key(&self, id: &str, register: Register, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
+        let write = |register, value: &OptionValue| {
+            if self.radio_board().is_some() {
+                if !self.is_awake() {
+                    return Err(DeviceError::not_allowed("Wake the keyboard and try again."));
+                }
+                self.confirm_child(limit)?;
+            }
+            settings::write(register, value, self.wire(limit)?, limit)
+        };
+        {
+            let mut state = self.state();
+            if state.pending_flash.as_ref().is_some_and(|(key, ..)| key == id) {
+                state.pending_flash = None;
+            }
+        }
+        if let Err(e) = write(register, value) {
+            // An invalid value, failed read or unverified pairing is never deferred.
+            if e.fault == Fault::NotAllowed && self.is_awake() && self.state().settings.flash_collision(register, value) {
+                self.state().pending_flash = Some((id.into(), register, value.clone()));
+            }
+            return Err(e);
+        }
+        let pending = {
+            let mut state = self.state();
+            state.settings.remember(id, value.clone());
+            state.pending_flash.take()
+        };
+        if let Some((other, register, wanted)) = pending
+            && wanted != *value
+        {
+            write(register, &wanted)?;
+            self.state().settings.remember(&other, wanted);
+        }
+        Ok(())
+    }
+
     /// In its own mode a device may refuse. Then it is in software mode for just as long as that takes, with every key still its own.
     fn write(&self, register: Register, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         let control = lock_within(&self.control, limit)?;
@@ -1241,6 +1389,48 @@ impl Unit {
 
     // ---- Battery
 
+    fn refresh_keyboard(&self, limit: &Limit) -> DeviceResult<()> {
+        if self.radio_board().is_none() || matches!(&self.link, Link::Radio { receiver, .. } if matches!(receiver.dongle.list, List::K57)) {
+            return Ok(());
+        }
+        let _control = lock_within(&self.control, limit)?;
+        let fresh = Settings::wireless_keyboard(self.model, self.wire(limit)?, limit)?;
+        let changes = {
+            let mut state = self.state();
+            let confirmed = state.settings.refresh_keyboard(fresh);
+            let Some((pending, restored)) = &mut state.wireless else { return Ok(()) };
+            let mut changes = Vec::new();
+            for item in confirmed {
+                let option = item.option;
+                let Some(value) = pending.get(&option.id) else { continue };
+                if *value == option.value || !option.kind.fits(value) {
+                    pending.remove(&option.id);
+                } else if let Some(register) = item.register {
+                    changes.push((option.id, register, value.clone(), restored.clone()));
+                }
+            }
+            changes
+        };
+        for (id, register, value, restored) in changes {
+            // Only previously unseen settings are pending. Lost confirmations
+            // remain pending for another bounded poll, never a blind replay.
+            if !self.is_awake() {
+                break;
+            }
+            self.confirm_child(limit)?;
+            if restored.may_restore(&self.id, &id) {
+                let result = if matches!(register, Register::FlashKey(..)) {
+                    self.flash_key(&id, register, &value, limit)
+                } else {
+                    self.change_wireless(&id, register, &value, limit)
+                };
+                accept_no(result)?;
+            }
+            self.cancel_pending(&id);
+        }
+        Ok(())
+    }
+
     pub fn battery(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
         self.check(limit)?;
         let is_due = self.state().battery.asked.is_none_or(|asked| asked.elapsed() >= self.pace.battery);
@@ -1252,6 +1442,12 @@ impl Unit {
                     state.battery.level = value.and_then(|value| level(u16::from_le_bytes(value)));
                     state.battery.is_charging = code.and_then(|[code]| charging(code));
                     state.battery.asked = Some(Instant::now());
+                    drop(state);
+                    if let Err(e) = self.refresh_keyboard(&limit.at_most(OWN_TIME))
+                        && !matches!(e.fault, Fault::BadReply | Fault::Timeout | Fault::NotAllowed)
+                    {
+                        return Err(e);
+                    }
                 }
                 Err(e) => {
                     self.forgive_silence(Err(e))?;
@@ -1270,6 +1466,9 @@ impl Unit {
 
     /// Several times a second, on the thread that listens.
     pub fn look_around(&self) {
+        if !self.is_open() {
+            return;
+        }
         let now = Instant::now();
         let limit = Limit::time_only(OWN_TIME);
         self.check_calibration(now, &limit);
@@ -1288,7 +1487,7 @@ impl Unit {
         // Whoever holds it sees for himself what is right now.
         if may_try
             && let Ok(mut control) = self.control.try_lock()
-            && control.is_some()
+            && (control.is_some() || self.owes_goodbye.load(SeqCst))
             && self.settle_with(&mut control, &limit).is_err()
         {
             self.state().retry = now + Duration::from_secs(1);

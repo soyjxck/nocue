@@ -58,7 +58,7 @@ impl SceneSettings {
     pub(super) fn show(&mut self, session: &Session, scene: &Scene, window: &MainWindow) {
         let data = window.global::<SceneData>();
         let names = session.names();
-        let mut available = vec![choice("", "Add a device setting", "")];
+        let mut available = Vec::new();
         for device in session.state().into_iter().flat_map(|state| &state.devices) {
             for option in &device.options {
                 if scene.options.get(&device.id).is_some_and(|all| all.contains_key(&option.id))

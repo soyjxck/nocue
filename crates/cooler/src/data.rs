@@ -12,15 +12,34 @@ use nocue_core::{
     sensor::SensorKind,
 };
 use nocue_custody::Situation;
+use std::io::Write;
 
 const PORTS: usize = 7;
 
-pub(super) fn identify(call: &mut Call<'_>, situation: &Situation<'_>, lcd: bool, board: Board) -> DeviceResult<DeviceIdentity> {
-    let [major, minor, lo, hi] = call.firmware()?;
-    let firmware = format!("{major}.{minor}.{}", u16::from_le_bytes([lo, hi]));
-    if !board.has_coolant() {
-        return Ok(DeviceIdentity { id: situation.id.into(), name: board.name.into(), firmware: Some(firmware), is_tested: false });
+// Only cosmetic discovery can fail independently. Never swallow cancellation or loss of the handle.
+pub(super) fn optional<T>(result: DeviceResult<T>, part: &str) -> DeviceResult<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => {
+            let _ = writeln!(std::io::stderr(), "Commander Core {part} unavailable. {e}");
+            Ok(None)
+        }
+        Err(e) => Err(e),
     }
+}
+
+pub(super) fn identify(call: &mut Call<'_>, situation: &Situation<'_>, lcd: bool, board: Board) -> DeviceResult<DeviceIdentity> {
+    let firmware = optional(call.firmware(), "firmware version")?
+        .map(|[major, minor, lo, hi]| format!("{major}.{minor}.{}", u16::from_le_bytes([lo, hi])));
+    let name = if board.has_coolant() {
+        optional(aio_name(call, lcd), "model")?.unwrap_or_else(|| "Unknown AIO".into())
+    } else {
+        board.name.into()
+    };
+    Ok(DeviceIdentity { id: situation.id.into(), name, firmware, is_tested: situation.is_tested })
+}
+
+fn aio_name(call: &mut Call<'_>, lcd: bool) -> DeviceResult<String> {
     let pump = call.property(Property::PUMP)?[0];
     let [lo, hi] = call.property(Property::RADIATOR)?;
     let radiator = u16::from_le_bytes([lo, hi]);
@@ -46,7 +65,7 @@ pub(super) fn identify(call: &mut Call<'_>, situation: &Situation<'_>, lcd: bool
     } else {
         "Unknown AIO".into()
     };
-    Ok(DeviceIdentity { id: situation.id.into(), name, firmware: Some(firmware), is_tested: situation.is_tested })
+    Ok(name)
 }
 
 pub(super) fn records<const N: usize>(data: &[u8], min: usize, max: usize) -> DeviceResult<&[[u8; N]]> {
@@ -216,6 +235,7 @@ pub(super) fn sample(
     call: &mut Call<'_>,
     channels: &[CoolingChannel],
     pending_fans: &mut u8,
+    first_probe: &mut Option<usize>,
     board: Board,
 ) -> DeviceResult<CoolingReading> {
     let previous = std::mem::take(pending_fans);
@@ -240,10 +260,16 @@ pub(super) fn sample(
     let (coolant, probe) = if board.has_coolant() {
         (first, second)
     } else {
-        if let Some(value) = second {
-            others.push(Measured { id: "probe2".into(), name: "Probe 2".into(), kind: SensorKind::Temperature, value });
+        let values = [first, second];
+        for (i, value) in values.into_iter().enumerate() {
+            if let Some(value) = value {
+                // Bind the unnumbered alias once. Losing that probe must trigger sensor fallback.
+                first_probe.get_or_insert(i);
+                let n = i + 1;
+                others.push(Measured { id: format!("probe{n}"), name: format!("Probe {n}"), kind: SensorKind::Temperature, value });
+            }
         }
-        (None, first.or(second))
+        (None, first_probe.and_then(|i| values.get(i).copied().flatten()))
     };
     let channels: Vec<_> = channels
         .iter()

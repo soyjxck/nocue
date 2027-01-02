@@ -292,7 +292,7 @@ fn every_call_asks_again() {
 #[test]
 fn setup_that_failed_does_not_hide_the_cooler() {
     let rig = Rig::new();
-    rig.controller.edit("prop_13", |p| p[2] = 5);
+    rig.controller.edit("connected.read", |p| p[5] = 8);
     assert!(rig.open(&limit()).is_err());
     rig.controller.mode.store(2, Ordering::SeqCst);
     // Nobody controls it, so it counts among the others too.
@@ -372,6 +372,34 @@ fn one_cooler_is_handed_back_by_its_name() {
     assert_eq!(one(id, BUDGET), NOW);
     unplug(&rig, &second);
     assert_eq!(one(id, BUDGET), Handback::NoCooler);
+}
+
+#[test]
+fn first_generation_core_requires_consent_and_uses_its_full_report_for_control_and_rescue() {
+    let rig = Rig::pid(0x0c1c);
+    let mut controller = Controller::new(0x0c1c, "ABC123");
+    let info = &mut Arc::get_mut(&mut controller).unwrap().info;
+    info.input_len = 1025;
+    info.output_len = 1025;
+    *rig.hid.controllers.lock().unwrap() = vec![controller.clone()];
+    rig.connector.permit(Some(&Default::default()));
+    assert_eq!(rig.open(&limit()).err().unwrap().fault, Fault::NotAllowed);
+    assert!(rig.hid.opened().is_empty());
+    rig.connector.permit(Some(&[("commander-core:ABC123".into(), true)].into()));
+    let dev = rig.connect();
+    assert_eq!(dev.read(&limit()).unwrap().coolant, Some(49.3));
+    assert!(rig.hid.first().sent().iter().all(|p| p.len() == 1025));
+    dev.close();
+    assert_eq!(rig.connector.hand_back(Which::All, &limit()), NOW);
+    assert_eq!(controller.mode(), 1);
+
+    let observer = rig.connector_for(rig.hid.clone());
+    let icue = rig.other_program(&controller);
+    let which = silent();
+    assert_eq!(observer.hand_back(which, &limit()), Handback::Listening);
+    icue.ask();
+    assert_eq!(observer.hand_back(which, &limit()), Handback::Controlled);
+    assert_eq!(controller.mode(), 2);
 }
 
 /// Nobody has ever tried noCUE with this model. Not a single byte goes to it until its owner has agreed.

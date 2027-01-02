@@ -200,9 +200,16 @@ pub(crate) fn packet(model: Model, list: &[DeviceOption], item: &DeviceOption) -
     Ok(command)
 }
 
+// Each of these mice has exactly one kept option without a readback.
+// Show its last saved value until an explicit change, never send it on open.
+pub(crate) fn assumed(id: &str) -> bool {
+    matches!(id, "response" | "optimize")
+}
+
 // Both fields of a stage travel together. Restore each passing packet at most once.
 pub(crate) fn restore(model: Model, list: &mut [DeviceOption], options: &Options) -> DeviceResult<Vec<Vec<u8>>> {
-    for item in list.iter_mut().filter(|o| !o.is_kept) {
+    // The Windows lock itself lasts only for this connection. Its shortcut choices persist.
+    for item in list.iter_mut().filter(|o| o.id != "lock" && (!o.is_kept || assumed(&o.id))) {
         if let Some(value) = options.get(&item.id).filter(|v| item.kind.fits(v)) {
             item.value = value.clone();
         }

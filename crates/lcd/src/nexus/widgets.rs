@@ -52,6 +52,11 @@ pub(super) fn tile(kind: &str, sample: &SensorSnapshot, clock: WallClock, fahren
     let reading = |id: &str, max| get(id).filter(|v| (0.0..=max).contains(v));
     let power = |id| reading(id, 9999.);
     let rpm = |id: &str| reading(id, 65535.);
+    // CORE XT and DUO expose the first fan as channel zero. Tile numbers are the printed port numbers.
+    let fan = |port: u8| {
+        let index = port.checked_sub(u8::from(sample.values.contains_key("cooler.fan0.rpm")))?;
+        rpm(&ids::fan_rpm(index))
+    };
     let value = |label: &str, value, reading| Tile { name: label.into(), value, percent: None, reading };
     let number = |label, n: Option<f64>| value(label, n.map(|v| format!("{v:.0}")), n);
     let degrees = |label: &str, n: Option<f64>| value(label, n.map(|v| temperature(v, fahrenheit, kind == "coolant.delta")), n);
@@ -129,7 +134,7 @@ pub(super) fn tile(kind: &str, sample: &SensorSnapshot, clock: WallClock, fahren
         "gpu.hotspot" => degrees("HOTSPOT", celsius(ids::GPU_HOTSPOT)),
         "gpu.fan" => number("GPU RPM", rpm(ids::GPU_FAN_RPM)),
         "fan.min" | "fan.max" => {
-            let fans = (1..=12).filter_map(|n| rpm(&ids::fan_rpm(n)));
+            let fans = (1..=12).filter_map(fan);
             if kind == "fan.min" { number("MIN RPM", fans.reduce(f64::min)) } else { number("MAX RPM", fans.reduce(f64::max)) }
         }
         // Do not hide a failed sensor by substituting zero or reporting a partial total.
@@ -138,7 +143,7 @@ pub(super) fn tile(kind: &str, sample: &SensorSnapshot, clock: WallClock, fahren
         "coolant.delta" => degrees("DELTA", celsius(ids::COOLANT).zip(celsius(ids::COOLER_PROBE)).map(|(a, b)| a - b)),
         _ => {
             if let Some(n) = kind.strip_prefix("fan").and_then(|s| s.parse().ok()) {
-                number(&format!("F{n} RPM"), rpm(&ids::fan_rpm(n)))
+                number(&format!("F{n} RPM"), fan(n))
             } else if let Some(n) = kind.strip_prefix("memory").and_then(|s| s.parse().ok()) {
                 degrees(&format!("RAM {n}"), celsius(&ids::memory_temperature(n)))
             } else {
@@ -159,6 +164,27 @@ mod tests {
         assert_eq!(processor("CPU", None, Some(0)), ("CPU LOAD".into(), Some("0%".into())));
         assert_eq!(processor("GPU", None, None), ("GPU".into(), None));
         assert_eq!(processor("CPU", Some("51°C".into()), Some(98)), ("CPU 98%".into(), Some("51°C".into())));
+    }
+
+    #[test]
+    fn fan_tiles_and_extremes_follow_the_printed_ports() {
+        for first in [0, 1] {
+            let mut sample = SensorSnapshot::default();
+            for offset in 0..6 {
+                sample.values.insert(ids::fan_rpm(first + offset), 900. + 100. * f64::from(offset));
+            }
+            let read = |kind: &str, sample: &SensorSnapshot| tile(kind, sample, WallClock::default(), false).reading;
+            assert_eq!(read("fan1", &sample), Some(900.));
+            assert_eq!(read("fan6", &sample), Some(1400.));
+            assert_eq!(read("fan.min", &sample), Some(900.));
+            sample.values.insert(ids::fan_rpm(first), 1750.);
+            assert_eq!(read("fan.max", &sample), Some(1750.));
+            sample.values.remove(&ids::fan_rpm(first + 2));
+            assert_eq!(read("fan3", &sample), None);
+            assert_eq!(read("fan4", &sample), Some(1200.));
+            // An explicit sensor id always names the original channel.
+            assert_eq!(read("rpm@cooler.fan1.rpm", &sample), Some(if first == 0 { 1000. } else { 1750. }));
+        }
     }
 
     #[test]

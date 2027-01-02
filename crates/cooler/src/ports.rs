@@ -121,7 +121,7 @@ pub(super) fn zones(
                 return Err(DeviceError::bad_reply("The controller reported too many LEDs."));
             }
             if count == 0 {
-                let mut choices = vec![choice("auto", "Automatic"), choice("none", "Nothing")];
+                let mut choices = vec![choice("auto", "Leave as configured"), choice("none", "Nothing")];
                 choices.extend(DEVICES.iter().take(6).map(|&(key, name, ..)| choice(key, name)));
                 let usual = OptionValue::Choice("auto".into());
                 let chosen = option(
@@ -174,9 +174,7 @@ pub(super) fn zones(
                 // Clearing the override writes zero to 1D. The frame still contains the detected LEDs.
                 overrides.push((index, vec![u8::from(leds > 0)], Some(leds as u16)));
             }
-            if count > 50 {
-                return Err(DeviceError::bad_reply("An ARGB port reported more than 50 LEDs."));
-            }
+            count = count.min(50);
         }
         let shape = if !external || count == 10 { LedShape::Strip } else { LedShape::Ring };
         zone(&mut zones, format!("rgb{number}"), format!("RGB port {number}"), count, shape);

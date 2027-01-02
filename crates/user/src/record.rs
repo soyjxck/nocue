@@ -5,7 +5,7 @@
 //! both as this user has them: `;` and `,` in most of Europe, `,` and `.` in the English-speaking countries. The time is written in the one way
 //! that means the same everywhere.
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Write},
     ops::RangeInclusive,
     path::{Path, PathBuf},
@@ -26,6 +26,23 @@ use nocue_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{lock, native, user::Desktop};
+
+// Linux Instant excludes suspend. Anchor BOOTTIME once so expiry and gaps
+// include sleep without following changes to the user's wall clock.
+#[cfg(target_os = "linux")]
+fn now() -> Instant {
+    use rustix::time::{ClockId, clock_gettime};
+    static BASE: std::sync::OnceLock<(Instant, Duration)> = std::sync::OnceLock::new();
+    let time = clock_gettime(ClockId::Boottime);
+    let boot = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
+    let (start, initial) = BASE.get_or_init(|| (Instant::now(), boot));
+    start.checked_add(boot.saturating_sub(*initial)).unwrap_or_else(Instant::now)
+}
+
+#[cfg(windows)]
+fn now() -> Instant {
+    Instant::now()
+}
 
 /// What the user wants to have recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +111,7 @@ enum Note {
         fahrenheit: bool,
     },
     /// There will be nothing for a while.
-    Pause(WallClock),
+    Pause(WallClock, Instant),
 }
 
 pub(crate) struct Recorder {
@@ -103,6 +120,8 @@ pub(crate) struct Recorder {
     folder: Option<PathBuf>,
     fahrenheit: AtomicBool,
     writer: Mutex<Option<Writer>>,
+    /// A later user decision or shutdown always wins over automatic recovery.
+    resuming: Mutex<bool>,
     state: Mutex<Arc<Mutex<RecordingState>>>,
 }
 
@@ -121,13 +140,50 @@ impl Writer {
 
 impl Recorder {
     /// Goes on with what was being recorded when the app ended.
-    pub fn start(desktop: Arc<dyn Desktop>, folder: Option<PathBuf>) -> Self {
-        let kept = folder.as_deref().and_then(read);
-        let recorder = Self { desktop, folder, fahrenheit: AtomicBool::new(false), writer: Mutex::default(), state: Mutex::default() };
-        if let Some(recording) = kept {
-            recorder.begin(recording);
+    pub fn start(desktop: Arc<dyn Desktop>, folder: Option<PathBuf>) -> Arc<Self> {
+        let recorder = Arc::new(Self {
+            desktop,
+            folder,
+            fahrenheit: AtomicBool::new(false),
+            writer: Mutex::default(),
+            state: Mutex::default(),
+            resuming: Mutex::new(true),
+        });
+        if !recorder.resume() {
+            let weak = Arc::downgrade(&recorder);
+            let _ = thread::Builder::new().name("noCUE recording recovery".into()).spawn(move || {
+                loop {
+                    thread::sleep(TRY_AGAIN_AFTER);
+                    if weak.upgrade().is_none_or(|recorder| recorder.resume()) {
+                        break;
+                    }
+                }
+            });
         }
         recorder
+    }
+
+    fn resume(&self) -> bool {
+        let Some(folder) = self.folder.as_deref() else { return true };
+        if !*lock(&self.resuming) {
+            return true;
+        }
+        let result = nocue_hands::read_settings(|| read(folder));
+        let mut resuming = lock(&self.resuming);
+        if !*resuming {
+            return true;
+        }
+        match result {
+            Ok(Some(recording)) => self.begin(recording),
+            Ok(None) => *lock(&self.state) = Arc::default(),
+            Err(_) => {
+                let state = lock(&self.state).clone();
+                lock(&state).problem = Some("Recording settings could not be read. noCUE will try again in 30 seconds.".into());
+                return false;
+            }
+        }
+        *resuming = false;
+        true
     }
 
     pub fn state(&self) -> RecordingState {
@@ -142,7 +198,9 @@ impl Recorder {
             fs::create_dir_all(&recording.folder).map_err(|error| problem(&error))?;
         }
         let folder = self.folder.as_deref().ok_or(NOT_KEPT)?;
+        let mut resuming = lock(&self.resuming);
         keep(folder, recording.as_ref()).map_err(|_| NOT_KEPT)?;
+        *resuming = false;
         self.end();
         match recording {
             Some(recording) => self.begin(recording),
@@ -183,14 +241,14 @@ impl Recorder {
         self.tell(|| Note::Report {
             state: state.clone(),
             clock: self.desktop.clock(),
-            at: Instant::now(),
+            at: now(),
             fahrenheit: self.fahrenheit.load(Ordering::Relaxed),
         });
     }
 
     /// The connection to the service is lost.
     pub fn pause(&self) {
-        self.tell(|| Note::Pause(self.desktop.clock()));
+        self.tell(|| Note::Pause(self.desktop.clock(), now()));
     }
 
     fn tell(&self, note: impl FnOnce() -> Note) {
@@ -200,6 +258,8 @@ impl Recorder {
     }
 
     pub fn close(&self) {
+        let mut resuming = lock(&self.resuming);
+        *resuming = false;
         self.end();
     }
 }
@@ -241,11 +301,21 @@ fn problem(error: &io::Error) -> String {
     .into()
 }
 
-/// What was being recorded before. Nothing if nobody can read it any more.
-fn read(folder: &Path) -> Option<Recording> {
+/// Only an absent file means that recording was off.
+fn read(folder: &Path) -> io::Result<Option<Recording>> {
+    let file = match File::open(folder.join(KEPT_IN)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let mut json = Vec::new();
-    File::open(folder.join(KEPT_IN)).ok()?.take(MAX_KEPT).read_to_end(&mut json).ok()?;
-    serde_json::from_slice(&json).ok().filter(|recording| check(recording).is_ok())
+    file.take(MAX_KEPT + 1).read_to_end(&mut json)?;
+    if json.len() as u64 > MAX_KEPT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let recording = serde_json::from_slice(&json)?;
+    check(&recording).map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(Some(recording))
 }
 
 fn keep(folder: &Path, recording: Option<&Recording>) -> io::Result<()> {
@@ -253,14 +323,11 @@ fn keep(folder: &Path, recording: Option<&Recording>) -> io::Result<()> {
     let Some(recording) = recording else {
         return fs::remove_file(path).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) });
     };
-    fs::create_dir_all(folder)?;
-    // The old one stays until the new one is whole.
-    let new = folder.join(format!("{KEPT_IN}.new"));
-    let mut file = File::create(&new)?;
-    file.write_all(&serde_json::to_vec_pretty(recording)?)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(new, path)
+    let bytes = serde_json::to_vec_pretty(recording)?;
+    if bytes.len() as u64 > MAX_KEPT {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    nocue_hands::replace_private(&path, &bytes)
 }
 
 /// How numbers and columns are written.
@@ -370,7 +437,7 @@ impl Table {
     fn write(mut self, notes: Receiver<Note>) {
         loop {
             let unsaved_since = self.sheet.as_ref().and_then(|sheet| sheet.unsaved_since);
-            let note = match unsaved_since.map(|since| (since + SAVE_AFTER).saturating_duration_since(Instant::now())) {
+            let note = match unsaved_since.map(|since| (since + SAVE_AFTER).saturating_duration_since(now())) {
                 None => notes.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 // Also when there is always another note.
                 Some(Duration::ZERO) => Err(RecvTimeoutError::Timeout),
@@ -378,16 +445,16 @@ impl Table {
             };
             match note {
                 Ok(note) => self.take(note),
-                Err(RecvTimeoutError::Timeout) => self.save(Instant::now()),
+                Err(RecvTimeoutError::Timeout) => self.save(now()),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        self.save(Instant::now());
+        self.save(now());
     }
 
     fn take(&mut self, note: Note) {
         let (at, done) = match note {
-            Note::Pause(clock) => (Instant::now(), self.gap(&clock)),
+            Note::Pause(clock, at) => (at, self.gap(&clock)),
             Note::Report { state, clock, at, fahrenheit } => {
                 let since = self.written_at.map(|written_at| at.saturating_duration_since(written_at));
                 let every = Duration::from_secs(self.recording.every.into());
@@ -460,7 +527,7 @@ impl Sheet {
         let name = format!("noCUE {year:04}-{month:02}-{day:02} {hour:02}-{minute:02}-{second:02}");
         let names = std::iter::once(format!("{name}.csv")).chain((2..100).map(|number| format!("{name} ({number}).csv")));
         for path in names.map(|name| recording.folder.join(name)) {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match nocue_hands::create_private(&path) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
                 Ok(file) => {
@@ -484,7 +551,7 @@ impl Sheet {
         self.file.write_all(line.as_bytes())?;
         self.lines += 1;
         self.bytes += line.len() as u64;
-        self.unsaved_since.get_or_insert_with(Instant::now);
+        self.unsaved_since.get_or_insert_with(now);
         Ok(())
     }
 

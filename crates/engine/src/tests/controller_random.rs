@@ -26,7 +26,23 @@ pub fn channels(any: &mut Any) -> Vec<CoolingChannel> {
     })
 }
 
-fn readings(any: &mut Any) -> Values {
+fn add_tachometers(any: &mut Any, channels: &[CoolingChannel], values: &mut Values) {
+    for channel in channels {
+        let speed = match any.below(10) {
+            0 => continue,
+            1 => 0.0,
+            2 => any.one(&[-1.0, 0.5, 20_001.0, 65_535.0, f64::NAN, f64::INFINITY]),
+            _ => any.between(300.0, 6500.0),
+        };
+        values.insert(ids::fan_rpm(channel.index), speed);
+    }
+}
+
+fn has_speed(channel: &CoolingChannel, values: &Values) -> bool {
+    channel.kind == ChannelKind::Fan && values.get(&ids::fan_rpm(channel.index)).is_some_and(|rpm| (1.0..=20_000.0).contains(rpm))
+}
+
+fn readings(any: &mut Any, channels: &[CoolingChannel]) -> Values {
     let mut values = Values::new();
     for id in [ids::COOLANT, ids::COOLER_PROBE, ids::CPU_TEMPERATURE, ids::CPU_LOAD, ids::GPU_TEMPERATURE, ids::GPU_POWER] {
         if any.chance(if id == ids::COOLANT { 0.12 } else { 0.3 }) {
@@ -42,27 +58,32 @@ fn readings(any: &mut Any) -> Values {
         };
         values.insert(id.into(), value);
     }
+    add_tachometers(any, channels, &mut values);
     values
 }
 
 /// What is known about the sensors that can stand in for others, worked out here again: what was said within the last two passes.
 #[derive(Default)]
-struct Known(BTreeMap<&'static str, (f64, u32)>);
+struct Known {
+    recent: BTreeMap<&'static str, (f64, u32)>,
+    had_coolant: bool,
+}
 
 impl Known {
     fn see(&mut self, values: &Values) {
+        self.had_coolant |= is_reading(values, ids::COOLANT);
         for id in [ids::COOLANT, ids::CPU_TEMPERATURE, ids::CPU_LOAD, ids::GPU_TEMPERATURE] {
             if is_reading(values, id) {
-                self.0.insert(id, (values[id], 0));
-            } else if let Some((_, age)) = self.0.get_mut(id) {
+                self.recent.insert(id, (values[id], 0));
+            } else if let Some((_, age)) = self.recent.get_mut(id) {
                 *age += 1;
             }
         }
-        self.0.retain(|_, (_, age)| *age <= 2);
+        self.recent.retain(|_, (_, age)| *age <= 2);
     }
 
     fn get(&self, id: &str) -> Option<f64> {
-        self.0.get(id).map(|(value, _)| *value)
+        self.recent.get(id).map(|(value, _)| *value)
     }
 
     /// The sensor that has to take the place of this one.
@@ -101,6 +122,7 @@ fn safety_rules_hold(seed: u64, has_coolant: bool) {
     let (mut normal, mut critical, mut failsafe, mut held) = (0, 0, 0, 0);
     // How often another sensor stepped in for that of a rule, and how often it was the load of the processor.
     let (mut known, mut replaced, mut by_load) = (Known::default(), 0, 0);
+    let (mut regulated, mut lost_speed) = (0, 0);
     let mut absent = Vec::new();
     // For how many passes the own sensor of a rule has been missing, by its id.
     let mut gone = BTreeMap::<String, u32>::new();
@@ -126,7 +148,7 @@ fn safety_rules_hold(seed: u64, has_coolant: bool) {
         if at == Duration::MAX && any.chance(0.2) {
             at = Duration::ZERO;
         }
-        let mut values = readings(&mut any);
+        let mut values = readings(&mut any, &channels_now);
         // Without coolant of its own there is often none at all, and other sensors are missing for a while too.
         if !has_coolant && pass % 100 == 0 {
             let often = [(ids::COOLANT, 0.8), (ids::CPU_TEMPERATURE, 0.6), (ids::CPU_LOAD, 0.3), (ids::GPU_TEMPERATURE, 0.3)];
@@ -145,6 +167,10 @@ fn safety_rules_hold(seed: u64, has_coolant: bool) {
 
         let limit = if config.critical_coolant.is_finite() { config.critical_coolant.clamp(45.0, 55.0) } else { 52.0 };
         misses = if coolant.is_some() || !has_coolant { 0 } else { misses + 1 };
+        // The host remembers trips on the other coolers separately.
+        if !has_coolant {
+            trip = None;
+        }
         if coolant.is_some_and(|t| t >= limit) {
             trip = Some(trip.map_or(limit, |lowest| lowest.min(limit)));
         } else if let (Some(t), Some(lowest)) = (coolant, trip)
@@ -175,15 +201,33 @@ fn safety_rules_hold(seed: u64, has_coolant: bool) {
         let clean = rules::cooling(config.clone());
         let profile = Catalog.resolve(&clean);
         let singles = || channels_now.iter().filter(|channel| is_single(&channels_now, channel.index));
+        if misses == 0 && trip.is_none() {
+            for channel in channels_now.iter().filter(|channel| profile.rule(DEVICE, channel).kind == RuleKind::Rpm) {
+                let duty = decision.duties[&channel.index];
+                if has_speed(channel, &values) {
+                    assert!(duty >= 20, "pass {pass}: {channel:?} {decision:?}");
+                    regulated += usize::from(duty < 100);
+                } else {
+                    assert_eq!(duty, 100, "pass {pass}: {channel:?} {decision:?}");
+                    assert!(decision.reason.contains("RPM"), "pass {pass}: {channel:?} {decision:?}");
+                    assert_eq!(decision.status == CoolingStatus::Failsafe, full, "pass {pass}: {decision:?}");
+                    lost_speed += 1;
+                }
+            }
+        }
         if decision.status != CoolingStatus::Normal {
             assert!(decision.follows.is_empty(), "pass {pass}: {decision:?}");
-            // Without coolant that is only right when nothing else can stand in for the sensor of some rule either.
+            // A missing speed has no substitute. A missing temperature may have one.
             let is_lost = |channel: &CoolingChannel| {
                 let rule = profile.rule(DEVICE, channel);
-                rule.kind == RuleKind::Curve && !is_reading(&values, &rule.sensor_id) && known.stand_in(&rule.sensor_id).is_none()
+                match rule.kind {
+                    RuleKind::Rpm => !has_speed(channel, &values),
+                    RuleKind::Curve => !is_reading(&values, &rule.sensor_id) && known.stand_in(&rule.sensor_id).is_none(),
+                    RuleKind::Fixed => false,
+                }
             };
             assert!(
-                decision.status == CoolingStatus::Critical || has_coolant || channels_now.iter().any(is_lost),
+                decision.status == CoolingStatus::Critical || misses > 0 || channels_now.iter().any(is_lost),
                 "pass {pass}: {decision:?}"
             );
         } else if misses == 0 {
@@ -191,7 +235,7 @@ fn safety_rules_hold(seed: u64, has_coolant: bool) {
                 let (rule, follows) = (profile.rule(DEVICE, channel), decision.follows.get(&channel.index));
                 let stand_in = known.stand_in(&rule.sensor_id);
                 match follows {
-                    None if rule.kind == RuleKind::Fixed => {}
+                    None if matches!(rule.kind, RuleKind::Fixed | RuleKind::Rpm) => {}
                     None => assert!(stand_in.is_none() && decision.duties[&channel.index] == 100, "pass {pass}: {channel:?} {decision:?}"),
                     Some(sensor) => {
                         assert_eq!(rule.kind, RuleKind::Curve, "pass {pass}: {channel:?} {decision:?}");
@@ -202,7 +246,11 @@ fn safety_rules_hold(seed: u64, has_coolant: bool) {
                         } else {
                             assert!(!is_reading(&values, &rule.sensor_id), "pass {pass}: {channel:?} should follow {}", rule.sensor_id);
                             assert_eq!(Some(sensor.as_str()), stand_in, "pass {pass}: {channel:?}");
-                            assert!(!decision.reason.is_empty(), "pass {pass}: {channel:?} follows {sensor} without a word");
+                            let air = !has_coolant
+                                && !known.had_coolant
+                                && rule.sensor_id == ids::COOLANT
+                                && known.get(ids::CPU_TEMPERATURE).is_some();
+                            assert!(air || !decision.reason.is_empty(), "pass {pass}: {channel:?} follows {sensor} without a word");
                             replaced += 1;
                             by_load += usize::from(sensor == ids::CPU_LOAD);
                         }
@@ -220,15 +268,19 @@ fn safety_rules_hold(seed: u64, has_coolant: bool) {
     }
     // Proof that the test visited every state often enough to mean something.
     let visits = format!("{normal} normal, {critical} critical, {failsafe} failsafe, {held} held, {replaced} replaced, {by_load} by load");
-    println!("{visits}");
-    let enough = if has_coolant { failsafe > 30 && held > 1000 } else { failsafe > 30 && held == 0 && by_load > 200 };
-    assert!(normal > 2000 && critical > 1000 && replaced > 1000 && enough, "{visits}");
+    println!("{visits}, {regulated} regulated, {lost_speed} lost speed");
+    assert!(regulated > 0 && lost_speed > 0, "{regulated} regulated, {lost_speed} lost speed");
+    // Borrowed coolant is absent about 80% of the time, and no longer latches a trip.
+    let enough = if has_coolant { critical > 1000 && held > 1000 } else { critical > 200 && held == 0 && by_load > 200 };
+    assert!(normal > 2000 && failsafe > 30 && replaced > 1000 && enough, "{visits}");
 }
 
 fn no_fan_drops_faster_than_the_limit(seed: u64) {
     let mut any = Any(seed);
+    let channels = cooler();
     for _ in 0..150 {
         let mut rig = if any.chance(0.5) { Rig::new(any.cooling()) } else { Rig::case_fans(any.cooling()) };
+        let profile = Catalog.resolve(&rules::cooling(rig.config.clone()));
         let start = Readings { coolant: Some(any.between(20.0, 50.0)), cpu: Some(any.between(30.0, 90.0)), ..Default::default() };
         let mut before = rig.pass(start).duties;
         for _ in 0..100 {
@@ -240,8 +292,18 @@ fn no_fan_drops_faster_than_the_limit(seed: u64) {
                 probe: maybe(15.0, 50.0),
                 load: maybe(0.0, 100.0),
             };
-            let after = rig.pass(readings).duties;
+            let mut sample = readings.snapshot(Duration::ZERO);
+            add_tachometers(&mut any, &channels, &mut sample.values);
+            let decision = rig.pass_with(sample.clone());
+            let after = decision.duties;
             assert!(after.iter().all(|(channel, duty)| duty + 1 >= before[channel]), "{before:?} to {after:?} with {readings:?}");
+            if decision.status == CoolingStatus::Normal {
+                for channel in &channels {
+                    if profile.rule(DEVICE, channel).kind == RuleKind::Rpm && has_speed(channel, &sample.values) {
+                        assert!(after[&channel.index] <= before[&channel.index] + 10, "{before:?} to {after:?} with {sample:?}");
+                    }
+                }
+            }
             before = after;
         }
     }

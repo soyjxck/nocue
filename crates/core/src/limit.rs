@@ -64,6 +64,11 @@ pub struct Limit {
 }
 
 impl Limit {
+    /// Whether cancellation by the caller is possible.
+    pub fn has_stop(&self) -> bool {
+        self.stop.is_some()
+    }
+
     pub fn new(time: Duration, stop: &Stop) -> Self {
         Self { deadline: Instant::now() + time, stop: Some(stop.clone()), cleanup: false }
     }

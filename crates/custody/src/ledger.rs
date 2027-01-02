@@ -11,6 +11,20 @@ use std::{
 
 use nocue_core::hid::HidInfo;
 
+/// A slash denotes a part, '@' a port and '#' an old enumeration suffix.
+/// Replacing separators could borrow the permissions of another real serial.
+/// Numbers filled with the same character are common placeholders.
+pub(crate) fn serial(info: &HidInfo) -> Option<&str> {
+    info.serial.as_deref().filter(|s| {
+        let mut chars = s.chars();
+        let first = chars.next();
+        !s.trim().is_empty()
+            && !s.contains(['/', '\\', '@', '#'])
+            && !s.chars().any(char::is_control)
+            && (chars.clone().next().is_none() || chars.any(|c| Some(c) != first))
+    })
+}
+
 /// How long an observation counts while others keep everybody waiting. They have to be silent for as long as `patience` in that time.
 fn holds_for(patience: Duration) -> Duration {
     patience + patience / 3 + Duration::from_secs(1)
@@ -26,11 +40,20 @@ pub(crate) struct Cooler {
     pub info: HidInfo,
     /// What the rest of noCUE calls it, and what the user's settings go by.
     pub id: String,
+    pub shared: bool,
 }
 
 struct Known {
     info: HidInfo,
     id: String,
+    /// Once more than one cooler has this number, a port is always needed.
+    shared: bool,
+    /// Previous process IDs that this cooler must also answer for.
+    claims: BTreeSet<String>,
+    /// The owner confirmed removal, or a provisional port record was merged.
+    retired: bool,
+    /// Reserved while opening, before the driver takes its seat.
+    opening: bool,
     /// Since when no look has found it.
     gone: Option<Instant>,
     /// How many open handles of this process control it.
@@ -57,7 +80,7 @@ impl Known {
     }
 
     fn cooler(&self, key: usize) -> Cooler {
-        Cooler { key, info: self.info.clone(), id: self.id.clone() }
+        Cooler { key, info: self.info.clone(), id: self.id.clone(), shared: self.shared }
     }
 
     fn touch(&mut self) {
@@ -77,6 +100,8 @@ struct Book {
     known: Vec<Known>,
     /// A previous process may have taken these before a reset hid them from the first scan.
     unseen: BTreeSet<String>,
+    /// Evidence of non-unique serials in saved settings or pending handbacks.
+    duplicates: BTreeSet<String>,
     incomplete: bool,
 }
 
@@ -94,19 +119,82 @@ impl Ledger {
         }
     }
 
-    /// Takes down what a look has found. `name` makes an id of the serial number, or of whatever there is without one. Two that would have the
-    /// same are numbered in the order in which they came.
-    pub fn update(&self, found: Vec<HidInfo>, name: impl Fn(&HidInfo) -> String) -> (Vec<Cooler>, bool) {
-        let Book { known, incomplete, unseen } = &mut *self.open();
+    pub fn remember<'a>(&self, ids: impl Iterator<Item = &'a String>, family: &str) {
+        let mut book = self.open();
+        for id in ids {
+            let Some((prefix, suffix)) = id.split_once(':') else { continue };
+            if prefix != family {
+                continue;
+            }
+            // A port-only ID has one '@'. A shared serial followed by a port has two.
+            let shared = suffix
+                .split_once('@')
+                .filter(|(_, port)| port.contains('@'))
+                .or_else(|| suffix.rsplit_once('#').filter(|(_, n)| n.parse::<usize>().is_ok_and(|n| n >= 2)));
+            if let Some((number, _)) = shared
+                && book.duplicates.len() < MAX_IDENTITIES
+            {
+                book.duplicates.insert(number.into());
+            }
+        }
+    }
+
+    /// A unique serial follows a move. Shared serials stay with their ports.
+    /// A failed read at a known port does not erase the earlier serial.
+    pub fn update(&self, found: Vec<HidInfo>, family: &str, location: impl Fn(&HidInfo) -> String) -> (Vec<Cooler>, bool) {
+        let Book { known, incomplete, unseen, duplicates } = &mut *self.open();
         *incomplete = false;
+        let mut seen = BTreeSet::new();
+        let mut shared = duplicates.clone();
+        shared.extend(known.iter().filter(|k| k.shared).filter_map(|k| serial(&k.info)).map(str::to_owned));
+        for number in found.iter().filter_map(serial) {
+            if !seen.insert(number) {
+                shared.insert(number.to_owned());
+            }
+        }
         // The same place, unless it says itself that it is another one.
-        let is_same = |a: &HidInfo, b: &HidInfo| a.path == b.path && (a.serial == b.serial || a.serial.is_none() || b.serial.is_none());
-        let mut keys: Vec<_> = found.iter().map(|info| known.iter().position(|k| is_same(&k.info, info))).collect();
+        let same_port = |a: &HidInfo, b: &HidInfo| a.product_id == b.product_id && a.path.eq_ignore_ascii_case(&b.path);
+        let mut keys = vec![None; found.len()];
         for (at, info) in found.iter().enumerate() {
-            if keys[at].is_none() && info.serial.is_some() {
-                // One with the same serial number has moved to another port.
-                let is_same = |known: &HidInfo| known.product_id == info.product_id && known.serial == info.serial;
-                keys[at] = known.iter().enumerate().position(|(i, k)| is_same(&k.info) && !keys.contains(&Some(i)));
+            // Prefer a matching serial over a nameless record from an earlier scan.
+            let same = |k: &Known| {
+                same_port(&k.info, info) && (serial(&k.info) == serial(info) || serial(&k.info).is_none() || serial(info).is_none())
+            };
+            keys[at] = known
+                .iter()
+                .enumerate()
+                .filter(|(i, k)| same(k) && !keys.contains(&Some(*i)))
+                .min_by_key(|(_, k)| (k.gone.is_some(), serial(&k.info) != serial(info)))
+                .map(|(i, _)| i);
+        }
+        // A known sibling can have a missing serial on this scan.
+        for (key, info) in keys.iter().zip(&found) {
+            if serial(info).is_none()
+                && let Some(number) = key.and_then(|i| serial(&known[i].info))
+                && !seen.insert(number)
+            {
+                shared.insert(number.to_owned());
+            }
+        }
+        for (at, info) in found.iter().enumerate() {
+            let Some(number) = serial(info).filter(|s| !shared.contains(*s)) else { continue };
+            // A unique serial can move to a port that reported no serial on
+            // the first scan. Do not split one controller into two records.
+            let provisional = keys[at];
+            if provisional.is_some_and(|i| {
+                let k = &known[i];
+                serial(&k.info).is_some() || k.opening || k.seats > 0 || k.is_owed
+            }) {
+                continue;
+            }
+            let same = |k: &Known| k.info.product_id == info.product_id && serial(&k.info) == Some(number);
+            if let Some(previous) = known.iter().enumerate().position(|(i, k)| same(k) && !keys.contains(&Some(i))) {
+                if let Some(port) = provisional {
+                    known[port].retired = true;
+                    let alias = known[port].id.clone();
+                    known[previous].claims.insert(alias);
+                }
+                keys[at] = Some(previous);
             }
         }
         for (i, k) in known.iter_mut().enumerate() {
@@ -119,39 +207,70 @@ impl Ledger {
                 continue;
             }
             let key = key.unwrap_or(known.len());
-            let is_named = known.get(key).is_some_and(|k| k.info.serial.is_some() || info.serial.is_none());
-            // One that could not be examined this time still has the serial number from before.
-            let serial = info.serial.clone().or_else(|| known.get(key).and_then(|k| k.info.serial.clone()));
-            let whole = HidInfo { serial, ..info.clone() };
-            if !is_named {
-                let first = name(&whole);
-                let is_free = |id: &str| known.iter().enumerate().all(|(i, k)| i == key || k.id != id);
-                let id =
-                    (1..).map(|n| if n == 1 { first.clone() } else { format!("{first}#{n}") }).find(|id| is_free(id)).unwrap_or_default();
-                match known.get_mut(key) {
-                    Some(k) => k.id = id,
-                    None => known.push(Known {
-                        info: info.clone(),
-                        id,
-                        gone: None,
-                        seats: 0,
-                        is_owed: false,
-                        touched: 0,
-                        confirmed: None,
-                        settled: None,
-                        spoke: None,
-                        deserted: None,
-                        has_failed: false,
-                    }),
-                }
+            let mut whole = info.clone();
+            if serial(&info).is_none()
+                && let Some(number) = known.get(key).and_then(|k| serial(&k.info))
+            {
+                whole.serial = Some(number.to_owned());
+            }
+            let port = format!("{family}:{}", location(&info));
+            let is_shared = serial(&whole).is_some_and(|s| shared.contains(s));
+            let id = match serial(&whole) {
+                Some(s) if is_shared => format!("{family}:{s}@{}", info.place()),
+                Some(s) => format!("{family}:{s}"),
+                None => port.clone(),
+            };
+            // The host starts and stops control loops by ID. Keep the original
+            // until its owner has left and the handback has been confirmed.
+            let id = match known.get(key) {
+                Some(k) if k.seats > 0 || k.opening || k.is_owed => k.id.clone(),
+                _ => id,
+            };
+            if known.iter().enumerate().any(|(i, k)| i != key && k.id == id) {
+                *incomplete = true;
+                continue;
+            }
+            if key == known.len() {
+                known.push(Known {
+                    info: info.clone(),
+                    id: id.clone(),
+                    shared: is_shared,
+                    claims: BTreeSet::new(),
+                    retired: false,
+                    opening: false,
+                    gone: None,
+                    seats: 0,
+                    is_owed: false,
+                    touched: 0,
+                    confirmed: None,
+                    settled: None,
+                    spoke: None,
+                    deserted: None,
+                    has_failed: false,
+                });
             }
             if let Some(k) = known.get_mut(key) {
-                if unseen.remove(&k.id) {
+                // The host may have recorded the old port ID in this process,
+                // before the first successful serial read.
+                if k.id == port && k.id != id {
+                    k.claims.insert(k.id.clone());
+                }
+                k.id = id;
+                k.shared = is_shared;
+                k.retired = false;
+                let mut recovered = false;
+                for claim in [&k.id, &port] {
+                    if unseen.remove(claim) {
+                        k.claims.insert(claim.clone());
+                        recovered = true;
+                    }
+                }
+                if recovered {
                     k.is_owed = true;
                     k.touch();
                 }
                 k.info = whole;
-                coolers.push(Cooler { key, info, id: k.id.clone() });
+                coolers.push(Cooler { key, info, id: k.id.clone(), shared: k.shared });
             }
         }
         (coolers, *incomplete)
@@ -162,8 +281,57 @@ impl Ledger {
     }
 
     pub fn recover(&self, pending: &BTreeSet<String>, family: &str) {
+        self.remember(pending.iter(), family);
         let belongs = |id: &&String| id.split_once(':').is_some_and(|(prefix, _)| prefix == family);
         self.open().unseen.extend(pending.iter().filter(belongs).cloned());
+    }
+
+    pub fn has_claim(&self, key: usize, id: &str) -> bool {
+        self.open().known.get(key).is_some_and(|k| k.claims.contains(id))
+    }
+
+    pub fn confirmed_handbacks(&self) -> Vec<String> {
+        let book = self.open();
+        let mut ids = BTreeSet::new();
+        for k in &book.known {
+            if !k.retired && !k.opening && k.seats == 0 && k.is_safe() {
+                ids.insert(k.id.clone());
+                ids.extend(k.claims.iter().cloned());
+            }
+        }
+        ids.into_iter().collect()
+    }
+
+    /// Never recycle the key, even for a device the owner has removed. If it
+    /// returns, a scan makes it eligible for ordinary rescue again.
+    pub fn forget_absent(&self, id: &str) -> bool {
+        let mut book = self.open();
+        let matches = |k: &Known| k.id == id || k.claims.contains(id);
+        // Another unidentified cooler can be the missing serial. A port ID
+        // can instead be ruled out by its location alone.
+        let uncertain = |k: &Known| match id.rsplit_once('@') {
+            Some((_, path)) => k.info.place().ends_with(&format!("@{path}")),
+            None => {
+                serial(&k.info).is_none() || k.info.input_len == 0 || k.id.strip_prefix(id).is_some_and(|suffix| suffix.starts_with('@'))
+            }
+        };
+        if book.incomplete
+            || book
+                .known
+                .iter()
+                .any(|k| (matches(k) && (k.opening || k.seats > 0 || k.gone.is_none())) || (k.gone.is_none() && uncertain(k)))
+        {
+            return false;
+        }
+        let mut retired = book.unseen.remove(id);
+        for k in book.known.iter_mut().filter(|k| !k.retired && matches(k)) {
+            k.retired = true;
+            k.is_owed = false;
+            k.claims.clear();
+            k.touch();
+            retired = true;
+        }
+        retired
     }
 
     pub fn unseen(&self, id: Option<&str>) -> bool {
@@ -174,7 +342,7 @@ impl Ledger {
     /// Those that may be in software mode, by where they were last seen.
     pub fn unsafe_ones(&self) -> Vec<Cooler> {
         let book = self.open();
-        book.known.iter().enumerate().filter(|(_, k)| !k.is_safe()).map(|(key, k)| k.cooler(key)).collect()
+        book.known.iter().enumerate().filter(|(_, k)| !k.retired && !k.is_safe()).map(|(key, k)| k.cooler(key)).collect()
     }
 
     /// Whether one is gone that may be in software mode. One that this process controls counts only if `ours`: otherwise the one who does
@@ -182,7 +350,7 @@ impl Ledger {
     pub fn is_one_lost(&self, ours: bool, matters: impl Fn(&Cooler) -> bool) -> bool {
         let lost: Vec<_> = {
             let book = self.open();
-            let lost = |k: &Known| k.gone.is_some() && !k.is_safe() && (ours || k.seats == 0);
+            let lost = |k: &Known| !k.retired && k.gone.is_some() && !k.is_safe() && (ours || k.seats == 0);
             book.known.iter().enumerate().filter(|(_, k)| lost(k)).map(|(key, k)| k.cooler(key)).collect()
         };
         lost.iter().any(matters)
@@ -197,9 +365,9 @@ impl Ledger {
         self.open().known.iter().any(|k| k.id == id && k.gone.is_none())
     }
 
-    /// How many it has ever seen.
+    /// How many are still the family's responsibility.
     pub fn count(&self) -> usize {
-        self.open().known.len()
+        self.open().known.iter().filter(|k| !k.retired).count()
     }
 
     /// Whether the last thing that is known about it is that it was in onboard mode.
@@ -281,6 +449,37 @@ impl Ledger {
 
     pub fn seat(self: &Arc<Self>, key: usize) -> Seat {
         Seat(Arc::new(Place { ledger: self.clone(), key, taken: AtomicBool::new(false) }))
+    }
+
+    /// Prevent two callers from passing the same check before either takes a seat.
+    /// No ledger lock is held during device I/O or a failed setup's rollback.
+    pub fn begin(&self, cooler: &Cooler) -> Option<Opening<'_>> {
+        let mut book = self.open();
+        let k = book.known.get(cooler.key)?;
+        if k.gone.is_some()
+            || k.id != cooler.id
+            || k.shared != cooler.shared
+            || !k.info.path.eq_ignore_ascii_case(&cooler.info.path)
+            || book
+                .known
+                .iter()
+                .any(|other| (other.opening || other.seats > 0) && (other.id == k.id || other.info.path.eq_ignore_ascii_case(&k.info.path)))
+        {
+            return None;
+        }
+        book.known[cooler.key].opening = true;
+        Some(Opening { ledger: self, key: cooler.key })
+    }
+}
+
+pub(crate) struct Opening<'a> {
+    ledger: &'a Ledger,
+    key: usize,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.ledger.change(self.key, |k| k.opening = false);
     }
 }
 

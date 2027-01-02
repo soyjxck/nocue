@@ -17,11 +17,10 @@ use nocue_core::{
 };
 use nocue_hid::SharedMutex;
 
-use crate::models::{product, supported};
+use crate::models::supported;
 
-// Custody must see stable distinct ids even for two identical pumps that
-// have no serial number. Only the USB location hash leaves this module.
-fn location(info: &HidInfo) -> String {
+// Preserve existing port IDs without representing one as a real serial in the ledger.
+pub(super) fn location(info: &HidInfo) -> String {
     let hash = info.path.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x100000001b3));
     format!("{:04X}-{hash:016X}", info.product_id)
 }
@@ -35,6 +34,8 @@ pub(super) struct Port {
 }
 
 pub(super) const PAUSE: Duration = Duration::from_millis(500);
+// A neighbouring Corsair reader can own the mutex through a 150 ms timeout.
+pub(super) const COOLING_WAIT: Duration = Duration::from_millis(300);
 const MAX_PATHS: usize = 128;
 
 // Share reservations and sequence history across family restarts. A stream of
@@ -121,13 +122,7 @@ pub(super) struct Bus {
 
 impl HidSystem for Bus {
     fn enumerate(&self, vendor: u16) -> DeviceResult<Vec<HidInfo>> {
-        let mut infos = self.hid.enumerate(vendor)?;
-        for info in &mut infos {
-            if product(info).is_some() && info.serial.as_deref().is_none_or(|s| s.trim().is_empty()) {
-                info.serial = Some(location(info));
-            }
-        }
-        Ok(infos)
+        self.hid.enumerate(vendor)
     }
 
     fn open(&self, info: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {
@@ -137,16 +132,11 @@ impl HidSystem for Bus {
         // Other Corsair devices share this mutex, including noCUE's own
         // lighting. Allow a short exchange to finish before declaring it busy.
         // HidSystem::open takes no caller deadline, so bound the wait here.
-        let wait = Duration::from_millis(100);
         let _guard = self
             .mutex
-            .acquire(wait, &Limit::time_only(wait), &AtomicBool::new(false))?
+            .acquire(COOLING_WAIT, &Limit::time_only(COOLING_WAIT), &AtomicBool::new(false))?
             .ok_or_else(|| DeviceError::timeout("Hydro cooler busy. Close other control software."))?;
-        let mut original = info.clone();
-        if original.serial.as_ref() == Some(&location(info)) {
-            original.serial = None;
-        }
-        let inner = self.hid.open(&original)?;
+        let inner = self.hid.open(info)?;
         if !inner.info().path.eq_ignore_ascii_case(&info.path)
             || inner.info().product_id != info.product_id
             || supported(inner.info()).is_err()

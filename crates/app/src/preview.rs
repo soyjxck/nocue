@@ -55,6 +55,7 @@ struct Wanted {
     id: String,
     framing: Framing,
     stop: Stop,
+    connection: u64,
 }
 
 impl Drop for Wanted {
@@ -114,7 +115,9 @@ impl Preview {
     /// Gets the picture that the settings ask for at this moment, laid out the way it will be on the screen.
     fn follow_media(&mut self, core: &Core, config: &ScreenConfig) {
         let picture = config.picture(core.now());
-        if picture == self.wanted.as_ref().map(|w| (w.id.as_str(), w.framing)) {
+        let connection = core.session.connection();
+        if picture.map(|(id, framing)| (id, framing, connection)) == self.wanted.as_ref().map(|w| (w.id.as_str(), w.framing, w.connection))
+        {
             return;
         }
         let is_same = picture.is_some_and(|(id, _)| self.wanted.as_ref().is_some_and(|w| w.id == id));
@@ -128,7 +131,8 @@ impl Preview {
             return;
         };
         let stop = Stop::new();
-        self.wanted = Some(Wanted { id: id.into(), framing, stop: stop.clone() });
+        self.wanted = Some(Wanted { id: id.into(), framing, stop: stop.clone(), connection });
+        let cancelled = stop.clone();
         let known = self.file.as_ref().filter(|(of, _)| of == id).map(|(_, file)| file.clone());
         let (service, loader, id) = (core.parts.service.clone(), core.parts.media.clone(), id.to_string());
         let request = Request::GetMedia { id: id.clone() };
@@ -143,20 +147,20 @@ impl Preview {
             move |app, result| {
                 let Some(open) = &mut app.open else { return };
                 let preview = &mut open.preview;
-                // Something else may have been chosen while this one was loading.
-                if preview.wanted.as_ref().is_none_or(|w| w.id != id) {
+                // The user can choose the same picture and framing again before a stopped decoder returns.
+                if cancelled.is_requested() {
                     return;
                 }
-                let is_newest = preview.wanted.as_ref().is_some_and(|w| w.framing == framing);
                 let media = result.and_then(|(media, file)| {
                     preview.file = Some((id, file));
                     media
                 });
                 match media {
-                    Ok(media) => preview.media = Some(media),
-                    Err(problem) if is_newest => preview.problem = problem,
-                    // It was called off, because the picture has moved on.
-                    Err(_) => {}
+                    Ok(media) => {
+                        preview.problem.clear();
+                        preview.media = Some(media);
+                    }
+                    Err(problem) => preview.problem = problem,
                 }
             },
         );
@@ -190,6 +194,7 @@ struct Still {
     /// What the picture shows: the settings and its size. The readings only count where they can be seen.
     of: Option<(ScreenConfig, u32)>,
     asked: Option<(ScreenConfig, u32)>,
+    connection: u64,
     /// The time of the readings it was drawn with, whether there were any, and when it looks different without new ones.
     drawn_with: (Duration, bool),
     due: Duration,
@@ -205,6 +210,11 @@ impl Still {
 
     fn update(&mut self, core: &Core, screen: &str, size: u32) {
         let Some(config) = core.session.screen_now(screen) else { return };
+        // A failed request waits for the next connection, even if the picture didn't change.
+        if self.connection != core.session.connection() {
+            self.connection = core.session.connection();
+            self.asked = None;
+        }
         let wanted = (config.clone(), size);
         if config.picture(core.now()).is_some() {
             if self.of.as_ref() != Some(&wanted) && self.asked.as_ref() != Some(&wanted) {
@@ -249,6 +259,7 @@ impl Still {
         let (clock, time, fahrenheit) = ((core.clock.wall)(), core.now(), core.session.fahrenheit());
         let (config, size) = wanted.clone();
         let key = (screen.to_string(), size);
+        let connection = self.connection;
         core.mail.run(
             move || {
                 let file = service.call(Request::GetMedia { id }, None)?.1.unwrap_or_default();
@@ -260,7 +271,7 @@ impl Still {
             move |app, pixels| {
                 let Some(still) = app.open.as_mut().and_then(|open| open.stills.0.get_mut(&key)) else { return };
                 // Something else may have been chosen meanwhile.
-                if let (Ok(pixels), true) = (pixels, still.asked.as_ref() == Some(&wanted)) {
+                if let (Ok(pixels), true) = (pixels, still.connection == connection && still.asked.as_ref() == Some(&wanted)) {
                     still.take(wanted, pixels);
                 }
             },
@@ -390,6 +401,63 @@ fn fit(source: &[u8], size: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_picture_requests_retry_only_on_a_new_connection() {
+        use crate::{demo::service::Case, tests::scene};
+        let demo = scene(Case::Normal);
+        let config = ScreenConfig { face: ScreenFace::Image, media_id: Some(format!("{:032x}", 1)), ..Default::default() };
+        let mut still = Still::default();
+        demo.ui.with(|app| {
+            let open = app.open.as_mut().unwrap();
+            open.preview.follow_media(&app.core, &config);
+            still.ask(&app.core, "lcd", (config.clone(), 32));
+        });
+        demo.ui.settle();
+        assert!(demo.ui.with(|app| !app.open.as_ref().unwrap().preview.problem().is_empty()));
+        demo.service.add_samples();
+        demo.ui.with(|app| {
+            app.open.as_mut().unwrap().preview.follow_media(&app.core, &config);
+            assert!(app.core.mail.is_empty());
+        });
+        demo.service.connect(false);
+        demo.service.connect(true);
+        demo.ui.settle();
+        demo.ui.with(|app| {
+            let now = app.core.now();
+            app.core.session.change_screen(None, crate::logic::session::Pace::Click, now, |s| *s = config.clone());
+            app.open.as_mut().unwrap().preview.follow_media(&app.core, &config);
+            still.update(&app.core, "lcd", 32);
+            assert_eq!(still.connection, app.core.session.connection());
+        });
+        demo.ui.settle();
+        demo.ui.with(|app| {
+            let preview = &app.open.as_ref().unwrap().preview;
+            assert!(preview.problem().is_empty() && preview.media.is_some());
+        });
+    }
+
+    #[test]
+    fn selecting_the_same_picture_again_ignores_the_cancelled_result() {
+        use crate::{demo::service::Case, tests::scene};
+        let demo = scene(Case::Normal);
+        let picture = ScreenConfig { face: ScreenFace::Image, media_id: Some(format!("{:032x}", 1)), ..Default::default() };
+        demo.ui.with(|app| app.open.as_mut().unwrap().preview.follow_media(&app.core, &picture));
+        demo.service.add_samples();
+        demo.ui.with(|app| {
+            let old_answer = app.core.mail.collect().unwrap();
+            let preview = &mut app.open.as_mut().unwrap().preview;
+            preview.rest();
+            preview.follow_media(&app.core, &picture);
+            old_answer(app);
+            assert!(app.open.as_ref().unwrap().preview.is_loading());
+        });
+        demo.ui.settle();
+        demo.ui.with(|app| {
+            let preview = &app.open.as_ref().unwrap().preview;
+            assert!(preview.problem().is_empty() && preview.media.is_some());
+        });
+    }
 
     #[test]
     fn shrinking_keeps_the_average() {

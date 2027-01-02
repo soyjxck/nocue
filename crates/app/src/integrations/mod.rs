@@ -62,13 +62,25 @@ struct Connection {
     streams: openrgb::Streams,
 }
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
 impl Connection {
+    // The socket wakes every 200 ms to notice shutdown. All fragments of a
+    // request share one deadline, including time spent waiting for its body.
+    fn read_chunk(&self, stream: &mut impl io::Read, bytes: &mut [u8], since: Instant) -> io::Result<usize> {
+        while !self.stopped() && since.elapsed() < REQUEST_TIMEOUT {
+            match stream.read(bytes) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => continue,
+                result if !self.stopped() && since.elapsed() < REQUEST_TIMEOUT => return result,
+                _ => break,
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
     fn fill(&self, stream: &mut impl io::Read, mut bytes: &mut [u8], since: Instant) -> io::Result<()> {
         while !bytes.is_empty() {
-            if self.stopped() || since.elapsed() > Duration::from_secs(2) {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            let n = stream.read(bytes)?;
+            let n = self.read_chunk(stream, bytes, since)?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
@@ -122,9 +134,9 @@ impl Integrations {
         if !self.available || on == self.on(kind) {
             return Ok(());
         }
-        let (slot, port) = match kind {
-            Kind::Web => (&mut self.web, 6744),
-            Kind::Rgb => (&mut self.rgb, 6743),
+        let (slot, port, limit, name) = match kind {
+            Kind::Web => (&mut self.web, 6744, web::MAX_CLIENTS, "dashboard-client"),
+            Kind::Rgb => (&mut self.rgb, 6743, openrgb::MAX_CLIENTS, "openrgb-client"),
         };
         if !on {
             *slot = None;
@@ -142,20 +154,16 @@ impl Integrations {
                 while !cx.stopped() {
                     match listener.accept() {
                         Ok((stream, addr)) if addr.ip().is_loopback() && !cx.stopped() => {
-                            if matches!(kind, Kind::Web) {
-                                let _ = cx.serve(kind, stream);
-                                continue;
-                            }
-                            // SDK sessions can last for the lifetime of a game. Bound both the
-                            // number of workers and the number of in-memory controller lists.
+                            // A browser can open a connection before it has a request.
+                            // Let other clients proceed, with a separate cap per listener.
                             clients.retain(|client| !client.is_finished());
-                            if clients.len() >= openrgb::MAX_CLIENTS {
+                            if clients.len() >= limit {
                                 drop(stream);
                                 thread::sleep(Duration::from_millis(50));
                                 continue;
                             }
                             let client = cx.clone();
-                            if let Ok(worker) = thread::Builder::new().name("openrgb-client".into()).spawn(move || {
+                            if let Ok(worker) = thread::Builder::new().name(name.into()).spawn(move || {
                                 let _ = client.serve(kind, stream);
                             }) {
                                 clients.push(worker);
@@ -179,16 +187,24 @@ mod tests {
         color::Rgb,
         ipc::{Adjustment, Request},
     };
-    use std::io::{Cursor, Read, Write};
+    use std::{
+        collections::VecDeque,
+        io::{Cursor, Read, Write},
+    };
 
     #[derive(Default)]
     struct Wire {
         input: Cursor<Vec<u8>>,
         output: Vec<u8>,
+        stalls: VecDeque<(u64, io::ErrorKind)>,
+        waiting_body: Option<Vec<u8>>,
         replace_after_reply: Option<(Arc<Mutex<Snapshot>>, Arc<SystemState>)>,
     }
     impl Read for Wire {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some((_, kind)) = self.stalls.pop_front_if(|(at, _)| *at == self.input.position()) {
+                return Err(kind.into());
+            }
             let len = buf.len().min(5);
             self.input.read(&mut buf[..len])
         }
@@ -204,6 +220,11 @@ mod tests {
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
+            if self.output == b"HTTP/1.1 100 Continue\r\n\r\n"
+                && let Some(body) = self.waiting_body.take()
+            {
+                self.input.get_mut().extend(body);
+            }
             Ok(())
         }
     }
@@ -220,6 +241,60 @@ mod tests {
             service,
         )
     }
+    #[test]
+    fn powershell_waits_for_continue_and_short_socket_timeouts_do_not_lose_the_request() {
+        use io::ErrorKind::{TimedOut, WouldBlock};
+        let (cx, service) = fixture();
+        let body = br#"{"brightness":65}"#;
+        let head = format!(
+            "POST /api/control HTTP/1.1\r\nHost: 127.0.0.1:6744\r\nOrigin: http://127.0.0.1:6744\r\n\
+            Content-Length: {}\r\nContent-Type: application/json\r\nX-noCUE: control\r\nExpect: 100-continue\r\n\r\n",
+            body.len()
+        );
+        let mut rejected = Wire { input: Cursor::new(head.replace("Origin: http", "Origin: https").into_bytes()), ..Default::default() };
+        web::handle(&cx, &mut rejected).unwrap();
+        assert!(rejected.output.starts_with(b"HTTP/1.1 403 Forbidden"));
+        assert!(service.take_asked().is_empty());
+
+        let end = head.len() as u64;
+        let mut wire = Wire {
+            input: Cursor::new(head.as_bytes().to_vec()),
+            stalls: [(0, TimedOut), (0, WouldBlock), (5, WouldBlock), (end, TimedOut), (end + 5, WouldBlock)].into(),
+            waiting_body: Some(body.to_vec()),
+            ..Default::default()
+        };
+        web::handle(&cx, &mut wire).unwrap();
+        assert!(wire.stalls.is_empty());
+        assert!(wire.output.starts_with(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK"));
+        assert_eq!(service.take_asked(), [Request::Adjust(Adjustment::Brightness(65))]);
+
+        let mut eager = Cursor::new([head.as_bytes(), body.as_slice()].concat());
+        web::handle(&cx, &mut eager).unwrap();
+        assert!(eager.get_ref()[head.len() + body.len()..].starts_with(b"HTTP/1.1 200 OK"));
+        assert_eq!(service.take_asked(), [Request::Adjust(Adjustment::Brightness(65))]);
+    }
+
+    #[test]
+    fn openrgb_retries_header_and_body_reads_but_respects_deadlines_and_shutdown() {
+        use io::ErrorKind::{ConnectionReset, TimedOut, WouldBlock};
+        let (cx, _) = fixture();
+        let mut wire = Wire {
+            input: Cursor::new(b"ORGB\0\0\0\0\x28\0\0\0\x04\0\0\0\x04\0\0\0".to_vec()),
+            stalls: [(5, TimedOut), (10, WouldBlock), (16, WouldBlock), (16, TimedOut)].into(),
+            ..Default::default()
+        };
+        openrgb::handle(&cx, &mut wire).unwrap();
+        assert!(wire.stalls.is_empty());
+        assert_eq!(wire.output.get(16..), Some(5u32.to_le_bytes().as_slice()));
+        let mut unread = Cursor::new([1]);
+        assert_eq!(cx.fill(&mut unread, &mut [0], Instant::now() - REQUEST_TIMEOUT).unwrap_err().kind(), TimedOut);
+        wire.stalls.push_back((20, ConnectionReset));
+        assert_eq!(cx.fill(&mut wire, &mut [0], Instant::now()).unwrap_err().kind(), ConnectionReset);
+        cx.stop.store(true, Ordering::Release);
+        assert_eq!(cx.fill(&mut unread, &mut [0], Instant::now()).unwrap_err().kind(), TimedOut);
+        assert_eq!(unread.position(), 0);
+    }
+
     #[test]
     fn dashboard_accepts_fragmented_requests_and_rejects_a_cross_origin_write() {
         let (cx, service) = fixture();
@@ -246,6 +321,7 @@ mod tests {
             "/studio/studio.js",
             "/studio/style.css",
             "/studio/core.js",
+            "/studio/clock.js",
             "/api/studio",
             "/metrics",
         ] {

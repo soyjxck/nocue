@@ -111,7 +111,7 @@ pub(super) fn checked(
         if parts.keys
             && let Some(jobs) = &backup.keys
         {
-            let keys = shared.keys.as_ref().ok_or(KEYS_UNREADABLE)?;
+            let keys = shared.keys.get().ok_or(KEYS_UNREADABLE)?;
             let old = keys.jobs();
             let seen = match reviewed {
                 Some((_, seen)) => seen.ok_or(KEYS_UNREADABLE)?,
@@ -137,7 +137,7 @@ pub(super) fn checked(
         Err(reason) => reason,
     };
     // A later edit must survive even if the service refused this restore.
-    if let (Some(keys), Some(old), Some(imported)) = (&shared.keys, old_keys, &backup.keys)
+    if let (Some(keys), Some(old), Some(imported)) = (shared.keys.get(), old_keys, &backup.keys)
         && let Err(reason) = keys.replace_if_unchanged(imported, (*old).clone())
     {
         failure = format!("{failure} Check your key assignments. {reason}");

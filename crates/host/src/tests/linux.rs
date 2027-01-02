@@ -17,6 +17,21 @@ impl<T: ?Sized> Family<T> for Driver {
         unreachable!()
     }
 }
+struct ReadOnly;
+impl Family<dyn MeterDevice> for ReadOnly {
+    fn is_read_only(&self) -> bool {
+        true
+    }
+    fn name(&self) -> &str {
+        "Monitor"
+    }
+    fn find(&self) -> DeviceResult<Vec<Found>> {
+        unreachable!()
+    }
+    fn open(&self, _: &str, _: &Options, _: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
+        unreachable!()
+    }
+}
 impl FirmwareControl for Driver {
     fn status(&self) -> FirmwareState {
         unreachable!()
@@ -48,13 +63,17 @@ fn a_cooler_is_refused_before_anything_starts() {
 #[test]
 fn only_what_reads_is_let_in() {
     let r = Rig::new();
-    assert_eq!(only_reads(&Parts { meters: vec![Arc::new(Driver)], ..parts(&r) }), Ok(()));
     for parts in [
+        Parts { meters: vec![Arc::new(Driver)], ..parts(&r) },
+        Parts { meters: vec![Arc::new(ReadOnly), Arc::new(Driver)], ..parts(&r) },
         Parts { lights: vec![Arc::new(Driver)], ..parts(&r) },
         Parts { screens: vec![Arc::new(Driver)], ..parts(&r) },
         Parts { keys: vec![Arc::new(Driver)], ..parts(&r) },
         Parts { firmware: Some(Arc::new(Driver)), ..parts(&r) },
     ] {
-        assert_eq!(only_reads(&parts), Err(READ_ONLY.into()));
+        assert_eq!(only_reads(&parts, &r.hub), Err(READ_ONLY.into()));
+        assert!(!r.hub.read_only.load(SeqCst));
     }
+    assert_eq!(only_reads(&Parts { meters: vec![Arc::new(ReadOnly)], ..parts(&r) }, &r.hub), Ok(()));
+    assert!(r.hub.read_only.load(SeqCst));
 }

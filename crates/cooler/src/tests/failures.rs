@@ -36,11 +36,12 @@ fn discards_preexisting_same_echo_and_ignores_unsolicited_or_other_commands() {
 }
 
 #[test]
-fn early_timeout_has_one_retry() {
+fn a_lost_reply_has_one_retry_even_when_read_waits_until_its_deadline() {
     let rig = Rig::new();
     let dev = rig.connect();
     let wire = rig.hid.first();
     wire.clear();
+    wire.wait_for_timeout.store(true, Ordering::Release);
     wire.intercept(|h, _, r| {
         if h.sent().len() == 1 {
             r.clear();
@@ -106,12 +107,28 @@ fn discovery_failure(name: &str, index: usize, value: u8) {
 }
 cases!(discovery_failure;
     bad_port_count("connected.read",5,8), missing_pump("connected.read",6,0),
+);
+
+fn optional_discovery(name: &str, index: usize, value: u8) {
+    let rig = Rig::new();
+    rig.controller.edit(name, |p| p[index] = value);
+    let dev = rig.connect();
+    assert_eq!(dev.channels().len(), 7);
+    assert_eq!(dev.read(&limit()).unwrap().coolant, Some(49.3));
+    assert_eq!(dev.clone().lights().is_none(), name == "leds.read");
+    assert_eq!(dev.identity().firmware.is_none(), name == "prop_13");
+    assert_eq!(dev.identity().name == "Unknown AIO", matches!(name, "prop_57" | "prop_58"));
+    assert_eq!(dev.set_duties(&duties(85, 70), &limit()).unwrap(), duties(85, 70));
+    dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+}
+cases!(optional_discovery;
     bad_led_count("leds.read",5,0), too_many_leds("leds.read",9,255),
     firmware_unavailable("prop_13",2,5), pump_unavailable("prop_57",2,5),
+    radiator_unavailable("prop_58",2,5),
 );
 
 #[test]
-fn final_close_is_still_required_for_discovery_and_writes() {
+fn a_failed_final_close_invalidates_only_the_affected_file() {
     let rig = Rig::new();
     let closes = AtomicUsize::new(0);
     *rig.hid.filter.lock().unwrap() = Some(Arc::new(move |_, q, r| {
@@ -119,11 +136,11 @@ fn final_close_is_still_required_for_discovery_and_writes() {
             r[3] = 3;
         }
     }));
-    assert!(rig.open(&limit()).is_err());
-    assert_eq!(rig.controller.mode(), 1);
     let dev = rig.connect();
+    assert!(dev.clone().lights().is_none());
+    assert_eq!(dev.read(&limit()).unwrap().coolant, Some(49.3));
     let closes = AtomicUsize::new(0);
-    rig.hid.opened()[1].intercept(move |_, q, r| {
+    rig.hid.first().intercept(move |_, q, r| {
         if q[2] == 5 && q[5] == 0x18 && closes.fetch_add(1, Ordering::Relaxed) == 1 {
             r[3] = 3;
         }

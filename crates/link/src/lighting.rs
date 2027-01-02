@@ -11,10 +11,15 @@ use crate::{
 use nocue_bragi::{Call, File, Port};
 use nocue_core::{
     color::Rgb,
-    device::{DeviceError, DeviceResult, LedShape, LedZone},
+    device::{DeviceError, DeviceResult, Fault, LedShape, LedZone},
     option::{Choice, DeviceOption, OptionKind, OptionValue, Options},
 };
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use nocue_custody::Situation;
+use std::{
+    collections::HashMap,
+    io::Write,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 // Option id, name, LEDs per piece, largest supported set, command.
 const ADAPTERS: &[(&str, &str, u16, u8, u8)] = &[
@@ -209,8 +214,66 @@ fn configure(item: &mut Item, saved: &Options, options: &mut Vec<DeviceOption>) 
     Some(change)
 }
 
+pub(super) fn optional<T>(result: DeviceResult<T>) -> DeviceResult<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if matches!(e.fault, Fault::BadReply | Fault::Timeout) => {
+            let _ = writeln!(std::io::stderr(), "LINK lighting information unavailable. {e}");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+type Layout = Vec<(usize, Port)>;
+
+/// The last unconfirmed request on each hub. Custody serializes opens of a given hub.
+#[derive(Default)]
+pub(super) struct Refused(Mutex<HashMap<String, Layout>>);
+
+impl Refused {
+    fn configure(&self, hub: &str, changes: &[Change], count: usize, call: &mut Call<'_>) -> DeviceResult<bool> {
+        let wanted: Layout = changes.iter().filter(|c| !c.check_only).map(|c| (c.index, c.port.clone())).collect();
+        let writable = !wanted.is_empty();
+        let refused = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(hub) == Some(&wanted);
+        let mut expected = Vec::new();
+        let mut matches = true;
+        let changed = call.configure_ports(count, true, |ports| {
+            for change in changes {
+                let port = ports.get_mut(change.index).ok_or_else(|| DeviceError::bad_reply("Missing LINK adapter port."))?;
+                if change.check_only || refused {
+                    matches &= *port == change.port;
+                } else {
+                    port.clone_from(&change.port);
+                }
+            }
+            expected = ports.to_vec();
+            Ok(())
+        });
+        // An interrupted or refused write may already have reached persistent memory.
+        // Until verified, future opens with this layout can only read it back.
+        if !expected.is_empty() && writable && !refused && !matches!(changed, Ok(false)) {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(hub.to_owned(), wanted);
+        }
+        if changed? {
+            call.configure_ports(count, true, |ports| {
+                if ports != expected {
+                    return Err(DeviceError::bad_reply("The LINK hub did not confirm the lighting layout."));
+                }
+                Ok(())
+            })?;
+        }
+        // A matching read-only case hint says nothing about an earlier rejected table.
+        if matches && writable {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(hub);
+        }
+        Ok(matches)
+    }
+}
+
 impl Lighting {
-    pub fn new(chain: &mut Chain, call: &mut Call<'_>, saved: &Options) -> DeviceResult<Self> {
+    pub fn new(chain: &mut Chain, call: &mut Call<'_>, situation: &Situation<'_>, known: bool, refused: &Refused) -> DeviceResult<Self> {
+        let saved = situation.options;
         let mut options = chain.port_options(saved);
         let changes: Vec<_> = chain
             .items
@@ -220,35 +283,16 @@ impl Lighting {
             .collect();
         // An unconfigured adapter might already drive a large strip. Its count is absent from the
         // inventory. Until identified, do not shift neighbours' pixels or undercount the power draw.
-        let mut unknown =
-            chain.items.iter().any(|item| item.model.role == Role::Adapter && !changes.iter().any(|c| c.index == usize::from(item.index)));
-        if !changes.is_empty() {
+        let mut unknown = !known
+            || chain
+                .items
+                .iter()
+                .any(|item| item.model.role == Role::Adapter && !changes.iter().any(|c| c.index == usize::from(item.index)));
+        if known && !changes.is_empty() {
             // Adapter settings follow the device, but the hub stores them by slot.
             chain.verify(&call.discover(File::DEVICES)?)?;
             let count = usize::from(chain.max_index()) + 1;
-            let mut expected = Vec::new();
-            let changed = call.configure_ports(count, true, |ports| {
-                for change in &changes {
-                    let port = ports.get_mut(change.index).ok_or_else(|| DeviceError::bad_reply("Missing LINK adapter port."))?;
-                    if change.check_only {
-                        unknown |= *port != change.port;
-                    } else {
-                        port.clone_from(&change.port);
-                    }
-                }
-                expected = ports.to_vec();
-                Ok(())
-            })?;
-            if changed {
-                // This callback never modifies the reread tables. Do not retry a kept write
-                // or use its offsets if the hub did not confirm the entire layout.
-                call.configure_ports(count, true, |ports| {
-                    if ports != expected {
-                        return Err(DeviceError::bad_reply("The LINK hub did not confirm the lighting layout."));
-                    }
-                    Ok(())
-                })?;
-            }
+            unknown |= !optional(refused.configure(situation.id, &changes, count, call))?.unwrap_or(false);
         }
         let mut layout = Vec::new();
         let mut fan_options = Vec::new();

@@ -35,6 +35,7 @@ bytemuck = { version = "1", features = ["derive"] }
 png = "0.18.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["process", "time"] }
 gpui_platform_linux = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["wayland", "x11"] }
 # Draws the demo into files. The window has it through its platform.
 gpui_renderer_wgpu = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false, features = ["test-support"], optional = true }

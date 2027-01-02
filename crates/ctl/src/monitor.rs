@@ -15,6 +15,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Linux Instant excludes suspend. Anchor BOOTTIME once so expiry and gaps
+// include sleep without following changes to the user's wall clock.
+#[cfg(target_os = "linux")]
+fn now() -> Instant {
+    use rustix::time::{ClockId, clock_gettime};
+    static BASE: std::sync::OnceLock<(Instant, Duration)> = std::sync::OnceLock::new();
+    let time = clock_gettime(ClockId::Boottime);
+    let boot = Duration::new(time.tv_sec as u64, time.tv_nsec as u32);
+    let (start, initial) = BASE.get_or_init(|| (Instant::now(), boot));
+    start.checked_add(boot.saturating_sub(*initial)).unwrap_or_else(Instant::now)
+}
+
+#[cfg(windows)]
+fn now() -> Instant {
+    Instant::now()
+}
+
 const WAIT: Duration = Duration::from_secs(4);
 const AGE: Duration = Duration::from_secs(5);
 const HISTORY: Duration = Duration::from_secs(300);
@@ -90,6 +107,8 @@ impl Buffer {
 }
 
 pub struct Snapshot {
+    /// The service can save preferences but does not control physical devices.
+    pub read_only: bool,
     /// A fresh state after a reconnect can have exactly the same settings as the old one.
     pub connection: u64,
     pub state: Arc<SystemState>,
@@ -134,7 +153,7 @@ impl Live {
         let target = self.cache.clone();
         client.listen(Box::new(move |event| {
             if let Ok(mut b) = target.0.lock() {
-                b.accept(event, Instant::now());
+                b.accept(event, now());
                 target.1.notify_all();
             }
         }));
@@ -154,23 +173,33 @@ impl Backend for Live {
         self.connect();
         let (lock, ready) = &*self.cache;
         let (guard, _) = ready
-            .wait_timeout_while(lock.lock().map_err(|_| BUSY)?, WAIT, |b| !b.mismatch && b.current(Instant::now()).is_none())
+            .wait_timeout_while(lock.lock().map_err(|_| BUSY)?, WAIT, |b| !b.mismatch && b.current(now()).is_none())
             .map_err(|_| BUSY)?;
         if guard.mismatch {
             return Err("The noCUE service and command line need matching versions.".into());
         }
-        guard.current(Instant::now()).ok_or(BUSY)?;
+        guard.current(now()).ok_or(BUSY)?;
         let connection = guard.connection;
         drop(guard);
-        let (Response::Config(config), _) = self.client.as_ref().ok_or(BUSY)?.call(Request::Config, None)? else {
+        let client = self.client.as_ref().ok_or(BUSY)?;
+        let (Response::Info(info), _) = client.call(Request::Info, None)? else {
+            return Err(BUSY.into());
+        };
+        let (Response::Config(config), _) = client.call(Request::Config, None)? else {
             return Err(BUSY.into());
         };
         let b = lock.lock().map_err(|_| BUSY)?;
-        let now = Instant::now();
-        Ok(Snapshot { connection, state: b.same_connection(connection, now)?.clone(), config, history: b.summary(now) })
+        let now = now();
+        Ok(Snapshot {
+            read_only: info.read_only,
+            connection,
+            state: b.same_connection(connection, now)?.clone(),
+            config,
+            history: b.summary(now),
+        })
     }
     fn apply(&mut self, request: Request, connection: u64) -> Result<(), String> {
-        self.cache.0.lock().map_err(|_| BUSY)?.same_connection(connection, Instant::now())?;
+        self.cache.0.lock().map_err(|_| BUSY)?.same_connection(connection, now())?;
         match self.client.as_ref().ok_or(BUSY)?.call(request, None)? {
             (Response::Config(_) | Response::Done, _) => Ok(()),
             _ => Err("The service did not confirm this change.".into()),
@@ -280,10 +309,10 @@ impl Backend for Demo {
             state.scenes.push(id.clone());
         }
         let state = Arc::new(state);
-        let now = Instant::now();
+        let now = now();
         let mut buffer = Buffer::default();
         buffer.accept(ServiceEvent::State(state.clone()), now);
-        Ok(Snapshot { connection: 0, state, config: self.0.clone(), history: buffer.summary(now) })
+        Ok(Snapshot { read_only: false, connection: 0, state, config: self.0.clone(), history: buffer.summary(now) })
     }
     fn apply(&mut self, request: Request, _: u64) -> Result<(), String> {
         match request {
@@ -302,7 +331,7 @@ mod tests {
     #[test]
     fn reconnect_rejects_an_in_flight_read_even_when_the_new_state_is_identical() {
         let mut b = Buffer::default();
-        let t = Instant::now();
+        let t = now();
         let s = Demo::default().snapshot().unwrap().state;
         b.accept(ServiceEvent::Connected, t);
         b.accept(ServiceEvent::State(s.clone()), t);
@@ -320,7 +349,7 @@ mod tests {
     #[test]
     fn samples_expire_and_are_discarded_on_reconnect() {
         let mut b = Buffer::default();
-        let t = Instant::now();
+        let t = now();
         let s = Demo::default().snapshot().unwrap().state;
         for n in 0..450 {
             b.accept(ServiceEvent::State(s.clone()), t + Duration::from_secs(n));

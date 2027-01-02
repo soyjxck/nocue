@@ -5,7 +5,7 @@
 //! No USB driver installation, device resets, flash writes or pairing.
 use super::{Operation, check, failure, transfer};
 use nocue_core::{
-    device::{DeviceError, DeviceResult},
+    device::{DeviceError, DeviceResult, Fault},
     limit::Limit,
     usb::{UsbConnection, UsbInfo, UsbSystem},
 };
@@ -13,7 +13,7 @@ use std::{
     fs::{File, OpenOptions},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     sync::{
-        Mutex, TryLockError,
+        Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -44,7 +44,11 @@ fn product(instance: &str) -> Option<u16> {
         return None;
     }
     let product = u16::from_str_radix(code, 16).ok()?;
-    matches!(product, AXI | AX1500I | AX1600I | 0x0c02 | 0x0c03 | 0x0c07..=0x0c0a | 0x0c12 | 0x0c13 | 0x0c15).then_some(product)
+    (matches!(product, AXI | AX1500I | AX1600I) || asetek(product)).then_some(product)
+}
+
+fn asetek(pid: u16) -> bool {
+    matches!(pid, 0x0c02 | 0x0c03 | 0x0c07..=0x0c0a | 0x0c12 | 0x0c13 | 0x0c15)
 }
 
 fn strings(input: &[u16]) -> Vec<String> {
@@ -344,16 +348,44 @@ fn permitted_serial(request: &[u8]) -> bool {
     }
 }
 
-impl UsbConnection for Port {
-    fn exchange(&self, request: &[u8], reply: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
-        let _turn = loop {
+impl Port {
+    fn take_turn(&self, limit: &Limit) -> DeviceResult<MutexGuard<'_, ()>> {
+        loop {
             check(&self.closed, limit)?;
             match self.turn.try_lock() {
-                Ok(lock) => break lock,
+                Ok(lock) => return Ok(lock),
                 Err(TryLockError::WouldBlock) => std::thread::sleep(limit.remaining().min(Duration::from_millis(1))),
                 Err(TryLockError::Poisoned(_)) => return Err(DeviceError::lost("The USB connection was interrupted.")),
             }
+        }
+    }
+}
+
+fn drain(limit: &Limit, mut read: impl FnMut(&Limit) -> DeviceResult<usize>) -> DeviceResult<()> {
+    for _ in 0..16 {
+        limit.check()?;
+        match read(&limit.at_most(Duration::from_millis(5))) {
+            Ok(_) => {}
+            // Only the short read timing out means quiet. The caller's deadline and stop still apply.
+            Err(error) if error.fault == Fault::Timeout => return limit.check(),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(DeviceError::timeout("USB input queue stayed busy."))
+}
+
+impl UsbConnection for Port {
+    fn discard_input(&self, limit: &Limit) -> DeviceResult<()> {
+        let _turn = self.take_turn(limit)?;
+        let Some(usb) = self.interface.as_ref().filter(|usb| asetek(usb.pid)) else {
+            return Err(DeviceError::not_allowed("Only Asetek cooler replies can be discarded."));
         };
+        let mut reply = [0; 64];
+        drain(limit, |short| transfer(&self.file, Operation::Usb(usb, Command::Read(&mut reply)), short, &self.closed))
+    }
+
+    fn exchange(&self, request: &[u8], reply: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
+        let _turn = self.take_turn(limit)?;
         if request.is_empty() || request.len() > 32 || reply.is_empty() || reply.len() > 256 {
             return Err(DeviceError::not_allowed("Invalid USB request size."));
         }
@@ -384,6 +416,40 @@ impl UsbConnection for Port {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_asetek_queues_are_drained_and_only_until_quiet() {
+        assert!(asetek(0x0c02) && asetek(0x0c0a) && asetek(0x0c12));
+        assert!(!asetek(AXI) && !asetek(AX1500I) && !asetek(AX1600I) && !asetek(0x0c14));
+        let limit = Limit::time_only(Duration::from_secs(2));
+        let mut replies = [Ok(32), Ok(7), Err(DeviceError::timeout("quiet"))].into_iter();
+        drain(&limit, |short| {
+            assert!(short.remaining() <= Duration::from_millis(5));
+            replies.next().unwrap()
+        })
+        .unwrap();
+        assert!(replies.next().is_none());
+        assert!(drain(&limit, |_| Err(DeviceError::lost("removed"))).unwrap_err().is_lost());
+        let mut reads = 0;
+        assert_eq!(
+            drain(&limit, |_| {
+                reads += 1;
+                Ok(32)
+            })
+            .unwrap_err()
+            .fault,
+            Fault::Timeout
+        );
+        assert_eq!(reads, 16);
+        let stop = nocue_core::limit::Stop::new();
+        let stopped = Limit::new(Duration::from_secs(1), &stop);
+        let error = drain(&stopped, |_| {
+            stop.request();
+            Err(DeviceError::timeout("quiet"))
+        })
+        .unwrap_err();
+        assert_eq!(error.fault, Fault::Stopped);
+        assert_eq!(drain(&Limit::time_only(Duration::ZERO), |_| panic!("expired")).unwrap_err().fault, Fault::Timeout);
+    }
     #[test]
     fn serial_bridge_limits_reads_by_register_and_length() {
         let trigger = [0x54, 0x59, 0x56, 0];

@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::time::Duration;
 pub(crate) trait Clients: Send + Sync {
     fn running(&self) -> Result<bool, String>;
     /// Look at every process again, whatever is known about it.
     fn forget(&self) {}
-    fn stop_services(&self) -> bool;
-    /// Those that may be ended, and whether that is all of them. Takes a while.
-    fn find_clients(&self) -> (Vec<Box<dyn Client>>, bool);
-}
-
-/// An iCUE that was found and checked, and stays the same one even if its number is given away.
-pub(crate) trait Client {
-    /// Returns at once.
-    fn end(&self) -> bool;
-    fn is_gone(&self, time: Duration) -> bool;
 }
 
 /// For a PC that has no iCUE at all.
@@ -24,21 +13,13 @@ impl Clients for Nobody {
     fn running(&self) -> Result<bool, String> {
         Ok(false)
     }
-    fn stop_services(&self) -> bool {
-        true
-    }
-    fn find_clients(&self) -> (Vec<Box<dyn Client>>, bool) {
-        (vec![], true)
-    }
 }
 
 #[cfg(windows)]
 mod windows {
-    use super::{Client, Clients};
+    use super::Clients;
     use std::{
         collections::HashMap,
-        fs,
-        os::windows::fs::MetadataExt,
         path::{Component, Components, Path},
         sync::{
             Mutex,
@@ -47,16 +28,7 @@ mod windows {
         time::Duration,
     };
 
-    use crate::{lock, ms, platform, scm, time::Clock};
-
-    impl Client for platform::Process {
-        fn end(&self) -> bool {
-            self.terminate()
-        }
-        fn is_gone(&self, time: Duration) -> bool {
-            self.exited(time)
-        }
-    }
+    use crate::{lock, ms, platform, time::Clock};
 
     /// Which processes are iCUE. Listing them costs next to nothing, but asking each for its name would be most of what noCUE does.
     #[derive(Default)]
@@ -105,38 +77,8 @@ mod windows {
         platform::program_files().iter().any(|root| below(image, root).is_some())
     }
 
-    pub(crate) fn under_corsair(image: &Path, root: &Path) -> bool {
-        if !image.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
-            return false;
-        }
-        let Some(mut parts) = below(image, root) else {
-            return false;
-        };
-        if !parts.next().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case("Corsair")) {
-            return false;
-        }
-        let mut any = false;
-        for part in parts {
-            let Component::Normal(s) = part else {
-                return false;
-            };
-            let bytes = s.as_encoded_bytes();
-            if bytes.contains(&b':') || bytes.ends_with(b".") || bytes.ends_with(b" ") {
-                return false;
-            }
-            any = true;
-        }
-        any
-    }
-
-    fn trusted(image: &Path) -> bool {
-        const REPARSE: u32 = 0x400;
-        platform::program_files().iter().any(|root| under_corsair(image, root))
-            && image.ancestors().all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & REPARSE == 0))
-    }
-
     fn named(pid: u32) -> Option<bool> {
-        platform::Process::open(pid, false).and_then(|p| p.image()).map(|p| is_client(&p))
+        platform::Process::open(pid).and_then(|p| p.image()).map(|p| is_client(&p))
     }
 
     /// One look at all processes, for a program that does not stay.
@@ -168,26 +110,6 @@ mod windows {
 
         fn forget(&self) {
             self.refresh.store(true, SeqCst);
-        }
-
-        fn stop_services(&self) -> bool {
-            scm::stop_corsair(trusted).is_ok()
-        }
-
-        fn find_clients(&self) -> (Vec<Box<dyn Client>>, bool) {
-            let Ok(ids) = platform::processes() else {
-                return (vec![], false);
-            };
-            let mut found: Vec<Box<dyn Client>> = vec![];
-            let mut is_all = true;
-            for pid in ids.into_iter().filter(|pid| named(*pid) == Some(true)) {
-                // The path is checked on the very handle that is used to end it.
-                match platform::Process::open(pid, true) {
-                    Some(process) if process.image().is_some_and(|p| is_client(&p) && trusted(&p)) => found.push(Box::new(process)),
-                    _ => is_all = false,
-                }
-            }
-            (found, is_all)
         }
     }
 }

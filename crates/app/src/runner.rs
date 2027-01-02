@@ -87,7 +87,9 @@ impl EventLoop {
     pub fn new() -> Result<Self, String> {
         // Keep the Windows message loop and tray available without a D3D session or a vsync thread.
         #[cfg(windows)]
-        let platform = gpui_platform_windows::WindowsPlatform::new(false).map_err(|e| e.to_string())?;
+        let platform = gpui_platform_windows::WindowsPlatform::new(false).map_err(|e| e.to_string()).inspect_err(|problem| {
+            startup_error("Could not start the Windows interface.", problem);
+        })?;
         #[cfg(windows)]
         let application =
             Application::with_platform(Rc::new(platform)).with_quit_mode(QuitMode::Explicit).with_windowing(WindowingRequest::Headless);
@@ -117,14 +119,22 @@ impl EventLoop {
 
 async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_only: bool, first_page: Option<Page>) -> Result<(), String> {
     let mut native = Native::default();
+    #[cfg(windows)]
+    ui.add_tray_icon().inspect_err(|problem| startup_error("Could not add the noCUE tray icon.", problem))?;
     if !tray_only {
-        native.open_window(cx, &ui).await?;
-        if let Some(page) = first_page {
-            ui.act(move |app| app.go_to(page));
+        match native.open_window(cx, &ui).await {
+            Ok(()) => {
+                if let Some(page) = first_page {
+                    ui.act(move |app| app.go_to(page));
+                }
+            }
+            // Windows can keep monitoring and try again from the tray. Linux has no tray.
+            #[cfg(windows)]
+            Err(problem) => window_error(&problem),
+            #[cfg(target_os = "linux")]
+            Err(problem) => return Err(problem),
         }
     }
-    #[cfg(windows)]
-    ui.add_tray_icon()?;
     while let Ok(event) = events.recv().await {
         match event {
             Event::Mail => {
@@ -152,7 +162,7 @@ async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_o
                     if native.show(cx, &ui).await.is_ok() {
                         ui.act(thermal_actions::present);
                     } else {
-                        ui.act(thermal_actions::cancel);
+                        ui.act(thermal_actions::unavailable);
                     }
                 }
             }
@@ -166,6 +176,42 @@ async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_o
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn startup_error(stage: &str, problem: &str) {
+    desktop::show_error("noCUE", &error_message(stage, problem));
+}
+
+#[cfg(windows)]
+fn error_message(stage: &str, problem: &str) -> String {
+    // A platform error can include local paths. Only the user needs those details.
+    crate::troubles::note(stage.into());
+    format!("{stage}\n\n{problem}")
+}
+
+fn window_error(problem: &str) {
+    #[cfg(target_os = "linux")]
+    eprintln!("Could not open the noCUE window. {problem}");
+    #[cfg(windows)]
+    {
+        let message = error_message("Could not open the noCUE window. Try again from the tray icon.", problem);
+        // A modal dialog on the window thread would also stop the tray and temperature checks.
+        static REPORTING: AtomicBool = AtomicBool::new(false);
+        if REPORTING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if std::thread::Builder::new()
+            .name("noCUE window error".into())
+            .spawn(move || {
+                desktop::show_error("noCUE", &message);
+                REPORTING.store(false, Ordering::Relaxed);
+            })
+            .is_err()
+        {
+            REPORTING.store(false, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -205,7 +251,7 @@ impl Native {
     }
 
     async fn show(&mut self, cx: &mut AsyncApp, ui: &Rc<Ui>) -> Result<(), String> {
-        self.open_window(cx, ui).await?;
+        self.open_window(cx, ui).await.inspect_err(|problem| window_error(problem))?;
         if let Some(handle) = self.open {
             handle
                 .update(cx, |_, window, _| {
@@ -215,7 +261,8 @@ impl Native {
                         WindowId(handle.hwnd.get()).reveal_if_hidden();
                     }
                 })
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())
+                .inspect_err(|problem| window_error(problem))?;
         }
         Ok(())
     }
@@ -254,7 +301,7 @@ impl Native {
             window.on_window_should_close(cx, move |_, _| {
                 if let Some(ui) = weak.upgrade() {
                     #[cfg(target_os = "linux")]
-                    ui.end();
+                    ui.request_quit();
                     #[cfg(windows)]
                     ui.close_window();
                     // The deferred removal lets any in-flight update finish before GPUI frees the window.
@@ -279,6 +326,7 @@ impl Native {
                 Ok(())
             }
             Err(error) => {
+                ui.act(thermal_actions::unavailable);
                 ui.close_window();
                 self.release_graphics(cx).await;
                 Err(error.to_string())
@@ -308,6 +356,10 @@ impl Native {
 
 fn sync_window(main: &MainWindow, window: &Window) {
     let visible = window.visibility().is_visible();
+    #[cfg(target_os = "linux")]
+    if visible && window.is_window_active() && (!main.is_visible() || !main.is_active()) {
+        runtime::mark_activity();
+    }
     main.set_visible(visible);
     main.set_minimized(!visible);
     main.set_active(window.is_window_active());
@@ -332,4 +384,15 @@ mod tests {
         assert_eq!(options.app_id.as_deref(), Some("nocue"));
         assert_eq!(options.window_bounds.map(|bounds| bounds.get_bounds().size), Some(size(px(1000.), px(700.))));
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn window_failure_details_stay_out_of_shareable_diagnostics() {
+    let stage = "Could not open the noCUE window. Try again from the tray icon.";
+    let detail = "private-display-path-for-test";
+    let message = error_message(stage, detail);
+    assert!(message.contains(stage) && message.contains(detail));
+    let diagnostics = crate::troubles::report();
+    assert!(diagnostics.contains(stage) && !diagnostics.contains(detail));
 }

@@ -602,3 +602,27 @@ fn a_failed_scan_revokes_the_offer_and_a_changed_event_path_invalidates_readback
     // The new collection is stable on this separate verification attempt.
     assert_eq!(family.resume(&target).unwrap(), target.version);
 }
+
+#[test]
+fn retry_an_unreadable_reservation_without_forgetting_a_real_pause() {
+    for paused in [false, true] {
+        let world = World::new();
+        let toy = Toy::plug(&world, by_product(KATAR).unwrap());
+        let store = Arc::<Store>::default();
+        let record = paused.then(|| FirmwareTarget { pid: KATAR, id: ID.into(), version: "2.0.19".into() });
+        *store.record.lock().unwrap() = record.clone();
+        store.damaged.store(true, SeqCst);
+        let family = setup(&world, &store);
+        denied(&family);
+        store.damaged.store(false, SeqCst);
+        family.retry_firmware_now();
+        eventually("reservation reloaded", || {
+            let visible = !family.found_lights().is_empty();
+            if paused { family.status().paused == record } else { visible && family.status().problem.is_none() }
+        });
+        if paused {
+            denied(&family);
+        }
+        assert!(toy.main.reports().is_empty());
+    }
+}

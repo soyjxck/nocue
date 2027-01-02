@@ -40,7 +40,11 @@ impl History {
             }
         }
         for (id, line) in &mut self.lines {
-            line.extend(std::iter::repeat_n(None, step));
+            let reading = values.get(id).map(|v| *v as f32);
+            // A report just over a second later can cross two clock boundaries.
+            // Bridge only between actual readings, never before a sensor first appears.
+            let fill = if step == 2 && line.back().is_some_and(Option::is_some) { reading } else { None };
+            line.extend(std::iter::repeat_n(fill, step));
             // One that is new has been silent until now.
             while line.len() < self.seconds {
                 line.push_front(None);
@@ -49,7 +53,7 @@ impl History {
                 line.pop_front();
             }
             if let Some(newest) = line.back_mut() {
-                *newest = values.get(id).map(|v| *v as f32);
+                *newest = reading;
             }
         }
     }
@@ -80,6 +84,18 @@ mod tests {
         let line = history.line(ids::COOLANT);
         assert_eq!((line.len(), line.iter().flatten().count()), (SECONDS, 1));
         assert!(history.line("other").is_empty());
+    }
+
+    #[test]
+    fn small_delays_do_not_break_a_continuous_line() {
+        let mut history = History::default();
+        for tick in 0..600 {
+            history.add(Duration::from_millis(tick * 1010), &coolant(31.0));
+        }
+        assert_eq!(history.line(ids::COOLANT), vec![Some(31.0); SECONDS]);
+        history.add(Duration::from_millis(607_000), &[("new".into(), 42.0)].into());
+        assert_eq!(history.line("new").iter().flatten().count(), 1);
+        assert_eq!(history.line(ids::COOLANT).last(), Some(&None));
     }
 
     #[test]

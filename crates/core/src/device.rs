@@ -120,6 +120,12 @@ pub trait Family<T: ?Sized>: Send + Sync {
         Vec::new()
     }
 
+    /// Opt in only for families that never write to a device, including during open, configuration and close.
+    /// A meter can also control a fan, so monitoring alone must not assume it is safe.
+    fn is_read_only(&self) -> bool {
+        false
+    }
+
     /// A dedicated status strip has its own on/off setting, independent of pump screens.
     fn is_status_display(&self) -> bool {
         false
@@ -289,6 +295,10 @@ pub enum Handback {
 
 /// The way out for the watchdog, crash handlers, the uninstaller, and for everybody else too.
 pub trait CoolerRescue: Send + Sync {
+    /// Apply the host's rescue priority to every extra thread created for handback.
+    /// Called on startup before any workers start.
+    fn set_rescue_priority(&self, _priority: fn()) {}
+
     /// Looks at every cooler once, through handles of its own, and puts those in onboard mode that are not. Never panics, and waits for
     /// nothing that an open cooler may hold. It keeps to the limit unless Windows itself gets stuck, so call it on a thread that may be lost.
     fn hand_back(&self, which: Which, limit: &Limit) -> Handback;
@@ -307,9 +317,26 @@ pub trait CoolerRescue: Send + Sync {
     /// but it counts as `Failed`: the last noCUE may have controlled it, and nobody may believe that all is well.
     fn permit(&self, control: Option<&BTreeMap<String, bool>>);
 
-    /// A previous process may have held these coolers when it died. Only a confirmed handback retires that obligation.
+    /// Previously saved device IDs can identify a shared serial even when only one
+    /// of its devices is currently present. These IDs grant no permissions.
+    fn remember_identities(&self, _ids: &std::collections::BTreeSet<String>) {}
+
+    /// A previous process may have held these coolers when it died. A confirmed handback retires that obligation.
     /// This never permits opening one for control. Called once, before any workers start.
     fn recover(&self, _pending: &std::collections::BTreeSet<String>) {}
+
+    /// IDs whose most recent handback is confirmed, including any recovered aliases.
+    /// This lets shutdown retire their records even when another cooler failed.
+    fn confirmed_handbacks(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Only after the owner explicitly confirms this cooler was physically removed.
+    /// Return true if this family retired its record after a fresh, successful scan
+    /// confirmed absence. May block in device enumeration.
+    fn forget_absent(&self, _id: &str) -> bool {
+        false
+    }
 
     /// Another program may have controlled any of them since they were last asked, without anybody hearing it. Whatever is known about one
     /// that is gone does not count any more. Returns at once. What a cooler says or is told after this moment counts again.

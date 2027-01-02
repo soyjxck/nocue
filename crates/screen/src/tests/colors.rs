@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use nocue_core::{color::Rgb, config::ScreenConfig, screen::Typeface, sensor::ids};
+use nocue_core::{
+    color::Rgb,
+    config::ScreenConfig,
+    screen::Typeface,
+    sensor::{SensorInfo, SensorKind, ids},
+};
 
 use super::{
     files::{Random, hsv},
@@ -106,6 +111,39 @@ fn a_reading_is_readable_on_any_picture() {
             }
         }
     }
+}
+
+#[test]
+fn classic_faces_distinguish_volts_from_amps() {
+    let mut painter = Painter::new();
+    let palette = Palette::new(&ScreenConfig::default());
+    for face in ["gauge", "dual", "image"] {
+        let draw = |unit| {
+            let dial = Dial { label: "Rail".into(), value: Some("12.1".into()), unit, ..Dial::default() };
+            let face = match face {
+                "gauge" => Face::Gauge(dial),
+                "dual" => Face::Dual(dial, Dial::default()),
+                _ => Face::Image { backdrop: Rgb::BLACK, is_missing: false, picture: None, reading: Some(dial), overlay: vec![] },
+            };
+            let mut canvas = Canvas::new();
+            painter.draw(&mut canvas, &Scene { palette, face, phase: None }, None);
+            canvas.pixels
+        };
+        let [bare, volts, amps] = ["", "V", "A"].map(draw);
+        assert!(volts != bare && amps != bare && volts != amps, "{face}");
+    }
+}
+
+#[test]
+fn the_mains_voltage_arc_covers_the_input_range_without_changing_rail_scales() {
+    let id = "psu:1/voltage.in";
+    let info =
+        [SensorInfo::new(id, "Input voltage", SensorKind::Voltage), SensorInfo::new("psu:1/12v.voltage", "Rail", SensorKind::Voltage)];
+    let mains = Scale::of(id, &info);
+    let fill = [70., 110., 230., 253., 300.].map(|v| mains.read(Some(v), false).fill);
+    assert!(fill.windows(2).all(|p| p[0] < p[1]), "{fill:?}");
+    assert_eq!(fill[4], STEPS);
+    assert_eq!(Scale::of("psu:1/12v.voltage", &info).read(Some(14.), false).fill, STEPS);
 }
 
 #[test]

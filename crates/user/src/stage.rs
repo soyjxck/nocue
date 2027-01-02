@@ -57,6 +57,8 @@ pub(crate) struct Stage {
     held: Vec<String>,
     /// Everything that is up because of those two, in the order of the list.
     cued: Vec<Cued>,
+    // On the first look, the service may know when an untimed cue began.
+    unknown: Vec<String>,
 
     is_connected: bool,
     /// What the service knows of `cued`. `None` when nobody can say.
@@ -104,10 +106,16 @@ impl Stage {
             self.config.scene.clone_from(&config.scene);
         }
         let mut orders = Vec::new();
-        let bare =
-            |scene: &Scene| Scene { id: scene.id.clone(), cues: scene.cues.clone(), require_all: scene.require_all, ..Default::default() };
-        let is_same =
-            |(kept, scene): (&Scene, &Scene)| kept.id == scene.id && kept.cues == scene.cues && kept.require_all == scene.require_all;
+        let bare = |scene: &Scene| Scene {
+            id: scene.id.clone(),
+            cues: scene.cues.clone(),
+            require_all: scene.require_all,
+            profile_id: scene.profile_id.clone(),
+            ..Default::default()
+        };
+        let is_same = |(kept, scene): (&Scene, &Scene)| {
+            kept.id == scene.id && kept.cues == scene.cues && kept.require_all == scene.require_all && kept.profile_id == scene.profile_id
+        };
         if self.config.scenes.len() != config.scenes.len() || !self.config.scenes.iter().zip(&config.scenes).all(is_same) {
             let before = cues::wanted(&self.config.scenes);
             self.config.scenes = config.scenes.iter().map(bare).collect();
@@ -124,8 +132,29 @@ impl Stage {
         orders
     }
 
-    /// What the watch sees.
-    pub fn met(&mut self, met: Vec<Cue>, now: Now) -> Vec<Order> {
+    pub fn active(&self) -> &[String] {
+        &self.on
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.is_connected
+    }
+
+    /// At startup a running process may predate a saved choice. A later
+    /// transition, such as returning to the foreground, begins at this look.
+    pub fn met(&mut self, met: Vec<Cue>, starts: &[(Cue, u64)], now: Now) -> Vec<Order> {
+        if !self.has_looked {
+            for scene in &self.config.scenes {
+                if !self.signals.desktop_match(scene, &met, now.wall) || self.cued.iter().any(|c| c.id == scene.id) {
+                    continue;
+                }
+                let since = initial_time(scene, &met, starts);
+                if since.is_none() {
+                    self.unknown.push(scene.id.clone());
+                }
+                self.cued.push(Cued { id: scene.id.clone(), since: since.unwrap_or(now.wall.now) });
+            }
+        }
         self.met = met;
         self.has_looked = true;
         self.settle(now)
@@ -226,9 +255,10 @@ impl Stage {
     fn settle(&mut self, now: Now) -> Vec<Order> {
         let mut orders = Vec::new();
         let is_up = |scene: &&Scene| self.held.contains(&scene.id) || self.signals.desktop_match(scene, &self.met, now.wall);
-        let since = |id: &str| self.cued.iter().find(|cued| cued.id == id).map_or(now.wall.now, |cued| cued.since);
+        let since = |id: &str| self.cued.iter().find(|cued| cued.id == id).map_or(now.wall.now, |cued| cued.since.min(now.wall.now));
         let up = self.config.scenes.iter().filter(is_up).map(|scene| Cued { id: scene.id.clone(), since: since(&scene.id) });
         self.cued = up.collect();
+        self.unknown.retain(|id| self.cued.iter().any(|entry| &entry.id == id));
         self.tell(now, &mut orders);
         let ours = self.work_out(now);
         if ours != self.ours {
@@ -251,10 +281,17 @@ impl Stage {
         if !self.is_connected || is_known || self.ask_again.is_some_and(|at| now.at < at) {
             return;
         }
-        self.asked = Some(ids.clone());
+        self.asked = Some(ids);
         self.ask_again = None;
         self.open += 1;
-        orders.push(Order::Ask(Request::Cued(ids)));
+        let mut entries = self.cued.clone();
+        for entry in &mut entries {
+            if self.unknown.contains(&entry.id) {
+                entry.since = u64::MAX;
+            }
+        }
+        self.unknown.clear();
+        orders.push(Order::Ask(Request::CuedSince(entries)));
     }
 
     fn show(&mut self, orders: &mut Vec<Order>) {
@@ -263,6 +300,25 @@ impl Stage {
             self.on.clone_from(on);
             orders.push(Order::Keys(self.on.clone()));
         }
+    }
+}
+
+fn initial_time(scene: &Scene, met: &[Cue], starts: &[(Cue, u64)]) -> Option<u64> {
+    let mut times = scene
+        .cues
+        .iter()
+        .filter(|cue| met.contains(cue))
+        .filter_map(|cue| starts.iter().find(|(seen, _)| seen == cue).map(|(_, start)| *start));
+    if scene.require_all {
+        // The last condition starts an all-of scene. Only claim a time
+        // when every condition could be dated.
+        let mut latest = None;
+        for _ in &scene.cues {
+            latest = latest.max(Some(times.next()?));
+        }
+        latest
+    } else {
+        times.min()
     }
 }
 

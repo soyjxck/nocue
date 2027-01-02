@@ -99,11 +99,11 @@ fn twins_without_a_name() {
     let lights = family.lights("mouse:1BF0@7&bb&0&0000");
     assert!(lights.show(&[Rgb::WHITE; 2], &soon()).unwrap_err().message.contains("cannot hear"));
     drop(lights);
-    // As soon as one of them is gone, the other one is alone, under a simpler name.
+    // The remaining mouse can use its event port again without losing the settings under its ID.
     toys[0].0.unplug();
     toys[0].1.unplug();
-    assert_eq!(ids(&family), ["mouse:1BF0"]);
-    family.lights("mouse:1BF0").show(&[Rgb::WHITE; 2], &soon()).unwrap();
+    assert_eq!(ids(&family), ["mouse:1BF0@7&bb&0&0000"]);
+    family.lights("mouse:1BF0@7&bb&0&0000").show(&[Rgb::WHITE; 2], &soon()).unwrap();
 }
 
 /// Other collections of the same device, and other devices of the same maker.
@@ -320,7 +320,32 @@ fn a_full_restore_history_cannot_reset_the_wear_limit() {
     }
     assert!(!family.may_restore("extra", "option"));
     assert!(!family.may_restore("first", "option"));
-    assert_eq!(family.restored.lock().unwrap().len(), crate::MAX_SETTINGS);
-    family.restored.lock().unwrap().get_mut(&("1".into(), "option".into())).unwrap().clear();
+    assert_eq!(family.restored.entries.lock().unwrap().len(), crate::MAX_SETTINGS);
+    family.restored.entries.lock().unwrap().get_mut(&("1".into(), "option".into())).unwrap().clear();
     assert!(family.may_restore("extra", "option"));
+}
+
+#[test]
+fn a_second_nameless_mat_does_not_rename_or_reopen_the_first() {
+    let world = World::new();
+    let model = crate::by_product(0x1b9b).unwrap();
+    let plug = |place: &str| {
+        let ports =
+            infos(0x1b9b, "").map(|info| HidInfo { path: format!("hid#mi{}#{place}#test", info.interface.unwrap()), serial: None, ..info });
+        Toy::plug_sized(&world, model, ports, |_| {})
+    };
+    let first = plug("bb");
+    let family = family(&world, CALM);
+    let id = ids(&family).remove(0);
+    assert_eq!(id, "mat:1B9B");
+    let lights = family.lights(&id);
+    let second = plug("aa");
+    assert_eq!(ids(&family), ["mat:1B9B", "mat:1B9B@aa"]);
+    let same = family.lights(&id);
+    assert_eq!(first.main.open_count(), 1);
+    second.unplug();
+    assert_eq!(ids(&family), [id]);
+    for client in [lights, same] {
+        client.show(&vec![Rgb::WHITE; client.led_count()], &soon()).unwrap();
+    }
 }

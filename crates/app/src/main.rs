@@ -42,7 +42,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::{Arc, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[cfg(windows)]
@@ -107,8 +107,12 @@ fn main() -> ExitCode {
 }
 
 fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
-    #[cfg(windows)]
     let name = if is_demo { "noCUE.App.Demo" } else { "noCUE.App" };
+    #[cfg(target_os = "linux")]
+    let _claim = {
+        desktop::check_display(std::env::var_os("WAYLAND_DISPLAY").as_deref(), std::env::var_os("DISPLAY").as_deref())?;
+        desktop::claim(name)?
+    };
     #[cfg(windows)]
     let Some(_claim) = desktop::claim(name) else {
         if !tray_only {
@@ -123,7 +127,11 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
     logic::units::use_separators(desktop::separators());
     #[cfg(windows)]
     desktop::allow_dark_menus();
+    #[cfg(windows)]
     let event_loop = runner::EventLoop::new()?;
+    #[cfg(target_os = "linux")]
+    let event_loop = std::panic::catch_unwind(runner::EventLoop::new)
+        .map_err(|_| "Couldn't start the noCUE window. Check the desktop connection and Vulkan driver.")??;
     let mail = mail::Mail::new(runner::mail_ready);
     let (parts, desk) = outside(is_demo, is_full);
     let service = parts.service.clone();
@@ -211,9 +219,21 @@ fn on_click(target: &str) {
 }
 
 /// Since the program started.
+#[cfg(windows)]
 fn now() -> Duration {
+    use std::time::Instant;
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
+}
+
+/// Include suspend time so a morning reading cannot follow last night's by just one second.
+#[cfg(target_os = "linux")]
+fn now() -> Duration {
+    use rustix::time::{ClockId, clock_gettime};
+    static START: OnceLock<Duration> = OnceLock::new();
+    let stamp = clock_gettime(ClockId::Boottime);
+    let since_boot = Duration::new(stamp.tv_sec as u64, stamp.tv_nsec as u32);
+    since_boot.saturating_sub(*START.get_or_init(|| since_boot))
 }
 
 /// The real thing.

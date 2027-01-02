@@ -258,7 +258,7 @@ fn late_and_restarted_nvml_reopens_after_15_seconds_and_30_silent_samples() {
     for s in 16..=45 {
         gpu.read_at(&mut values, start + Duration::from_secs(s));
         assert!(values.is_empty());
-        assert_eq!(gpu.sensors().is_empty(), s == 45);
+        assert_eq!(gpu.sensors().len(), 3);
     }
     assert_eq!(counts.frees.load(Ordering::SeqCst), 1);
     gpu.read_at(&mut values, start + Duration::from_secs(59));
@@ -290,7 +290,7 @@ fn late_and_restarted_pawnio_follows_the_same_retry_policy() {
         cpu.read_at(&mut values, start + Duration::from_secs(s));
         assert!(values.is_empty());
     }
-    assert!(cpu.sensors().is_empty());
+    assert_eq!(cpu.sensors().len(), 1);
     assert_eq!(fake.state().file_drops, 2);
     fake.state().target = Some(0x00640000);
     cpu.read_at(&mut values, start + Duration::from_secs(60));
@@ -298,7 +298,7 @@ fn late_and_restarted_pawnio_follows_the_same_retry_policy() {
     assert_eq!(fake.state().opens, 3);
 }
 
-struct FakeCards {
+pub(super) struct FakeCards {
     count: usize,
     broken: Option<usize>,
     polls: Vec<usize>,
@@ -335,7 +335,7 @@ impl Graphics for FakeCards {
     fn shutdown(&mut self) {}
 }
 
-fn cards(count: usize) -> FakeCards {
+pub(super) fn cards(count: usize) -> FakeCards {
     FakeCards { count, broken: None, polls: Vec::new() }
 }
 
@@ -363,28 +363,7 @@ fn graphics_cards_have_separate_readings_and_fail_independently() {
 }
 
 #[test]
-fn mixed_vendors_share_one_sequence_and_absent_drivers_are_probed_once() {
-    let mut sources = Vec::new();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let attempts = calls.clone();
-    let first = gpu::register(&mut sources, 1, move || {
-        attempts.fetch_add(1, Ordering::SeqCst);
-        None::<FakeCards>
-    });
-    let second = gpu::register(&mut sources, first, || Some(cards(2)));
-    let third = gpu::register(&mut sources, second, || Some(cards(1)));
-    assert_eq!((first, second, third), (1, 3, 4));
-    for _ in 0..32 {
-        let mut values = Values::new();
-        for source in &mut sources {
-            source.read_into(&mut values);
-        }
-        assert_eq!(values.len(), 20);
-        assert!(values.contains_key("gpu.temperature"));
-        assert!(values.contains_key("gpu.2.load"));
-        assert_eq!(values["gpu.3.power"], 160.5);
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+fn excessive_or_empty_graphics_counts_are_rejected() {
     assert!(Gpu::open(cards(usize::MAX)).is_none());
     assert!(Gpu::open(cards(0)).is_none());
 }

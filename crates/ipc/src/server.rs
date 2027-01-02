@@ -33,6 +33,8 @@ pub(crate) struct Limits {
     pub total: usize,
     /// Requests per second on one connection. More than that have to wait.
     pub requests: u32,
+    /// Live colours travel one zone at a time, on the same connection as ordinary requests.
+    pub updates: u32,
     pub greeting: Duration,
     /// For a message that has begun to arrive, without its picture.
     pub message: Duration,
@@ -49,8 +51,9 @@ pub(crate) struct Limits {
 impl Limits {
     pub const SERVICE: Self = Self {
         per_process: 3,
-        total: 8,
+        total: 32,
         requests: 64,
+        updates: 64 * 32,
         greeting: Duration::from_secs(3),
         message: Duration::from_secs(5),
         file: Duration::from_secs(20),
@@ -60,11 +63,17 @@ impl Limits {
     };
 }
 
+/// Configuration announcements and replies must agree on what the client saw last.
+struct Outgoing {
+    pipe: Writer,
+    sent: Option<Arc<NoCueConfig>>,
+}
+
 /// The app on one connection, for as long as that lasts.
 struct App {
     shared: Arc<Shared>,
     link: Arc<Link>,
-    writer: Arc<Mutex<Writer>>,
+    writer: Arc<Mutex<Outgoing>>,
     session: u32,
 }
 
@@ -76,7 +85,7 @@ impl Hands for App {
     fn tell(&self, news: &KeyNews) -> bool {
         let Ok(text) = serde_json::to_vec(news) else { return false };
         let is_told = self.is_there()
-            && wire::write_message(&mut lock(&self.writer), Kind::Key, &text, None, Instant::now() + self.shared.limits.key).is_ok();
+            && wire::write_message(&mut lock(&self.writer).pipe, Kind::Key, &text, None, Instant::now() + self.shared.limits.key).is_ok();
         if !is_told {
             // Half a message, perhaps, or a key that is down and never comes up. The app starts again from the beginning.
             self.link.close();
@@ -109,6 +118,38 @@ struct Shared {
 struct Clients {
     count: u64,
     present: HashMap<u64, Client>,
+    pictures: usize,
+}
+
+/// More idle clients must not multiply the memory available for 32 MB pictures.
+/// Keep a place from before the first allocation through the last byte of the reply.
+struct Picture<'a>(&'a Shared);
+
+impl<'a> Picture<'a> {
+    fn take(shared: &'a Shared) -> io::Result<Self> {
+        const MAX_PICTURES: usize = 8;
+        let (mut clients, _) = shared
+            .left
+            .wait_timeout_while(lock(&shared.clients), shared.limits.file, |clients| {
+                clients.pictures >= MAX_PICTURES && !shared.closing.is_set()
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.closing.is_set() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        if clients.pictures >= MAX_PICTURES {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        clients.pictures += 1;
+        Ok(Self(shared))
+    }
+}
+
+impl Drop for Picture<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.clients).pictures -= 1;
+        self.0.left.notify_all();
+    }
 }
 
 struct Client {
@@ -159,6 +200,7 @@ impl Drop for Server {
             let _ = listener.join();
         }
         let clients = lock(&self.shared.clients);
+        self.shared.left.notify_all();
         for client in clients.present.values() {
             client.link.close();
         }
@@ -260,7 +302,7 @@ fn serve(seat: &Seat, ends: Ends, session: Option<u32>) {
     if wire::write_greeting(&mut writer, VERSION, until).is_err() || version != VERSION {
         return;
     }
-    let writer = Arc::new(Mutex::new(writer));
+    let writer = Arc::new(Mutex::new(Outgoing { pipe: writer, sent: None }));
     let pusher = spawn("noCUE pipe news", {
         let (shared, link, writer) = (shared.clone(), link.clone(), writer.clone());
         move || {
@@ -277,19 +319,20 @@ fn serve(seat: &Seat, ends: Ends, session: Option<u32>) {
 }
 
 /// Sends the settings when they changed, and the state all the time. This is also how a client that died or hangs is noticed.
-fn push(shared: &Shared, link: &Link, writer: &Mutex<Writer>) -> io::Result<()> {
-    let mut sent: Option<Arc<NoCueConfig>> = None;
+fn push(shared: &Shared, link: &Link, writer: &Mutex<Outgoing>) -> io::Result<()> {
     loop {
         {
             // Asked for only when it is our turn to write. Otherwise a change and its answer could overtake the settings from before
             // it, and the client would hear about the old ones last.
             let mut writer = lock(writer);
-            if let Ok((config, state)) = catch_unwind(AssertUnwindSafe(|| (shared.handler.config(), shared.handler.state()))) {
-                if !sent.as_ref().is_some_and(|sent| Arc::ptr_eq(sent, &config)) {
-                    send(shared, &mut writer, Kind::Config, serde_json::to_vec(&*config))?;
-                    sent = Some(config);
+            if let Ok((config, state)) = catch_unwind(AssertUnwindSafe(|| (shared.handler.ready_config(), shared.handler.state()))) {
+                if let Some(config) = config
+                    && !writer.sent.as_ref().is_some_and(|sent| Arc::ptr_eq(sent, &config))
+                {
+                    send(shared, &mut writer.pipe, Kind::Config, serde_json::to_vec(&*config))?;
+                    writer.sent = Some(config);
                 }
-                send(shared, &mut writer, Kind::State, serde_json::to_vec(&*state))?;
+                send(shared, &mut writer.pipe, Kind::State, serde_json::to_vec(&*state))?;
             }
         }
         if link.wait_closed(shared.limits.pause) {
@@ -308,31 +351,71 @@ fn send(shared: &Shared, writer: &mut Writer, kind: Kind, text: serde_json::Resu
     }
 }
 
+struct Budget {
+    start: Instant,
+    used: u32,
+    limit: u32,
+}
+
+impl Budget {
+    fn new(limit: u32) -> Self {
+        Self { start: Instant::now(), used: 0, limit }
+    }
+
+    // Wait only when the next request of this kind actually arrives. Exhausting one
+    // budget must not delay a request that can still use the other one.
+    fn admit(&mut self, link: &Link) -> bool {
+        let second = Duration::from_secs(1);
+        if self.used >= self.limit && link.wait_closed(second.saturating_sub(self.start.elapsed())) {
+            return false;
+        }
+        if self.start.elapsed() >= second {
+            self.start = Instant::now();
+            self.used = 0;
+        }
+        self.used += 1;
+        true
+    }
+}
+
 /// One request after the other: the next one is read only when the last answer has been taken. So a connection never holds more than
 /// one picture, and a client that asks faster than it reads waits for itself. An error is the end of the connection.
 fn answer(
     shared: &Arc<Shared>,
     link: &Arc<Link>,
     reader: &mut Reader,
-    writer: &Arc<Mutex<Writer>>,
+    writer: &Arc<Mutex<Outgoing>>,
     session: Option<u32>,
 ) -> io::Result<()> {
     let limits = &shared.limits;
-    let (mut second, mut count) = (Instant::now(), 0);
+    let (mut requests, mut updates) = (Budget::new(limits.requests), Budget::new(limits.updates));
     loop {
-        let (response, file) = match receive(shared, reader)? {
-            Ok((request @ (Request::Hands(_) | Request::Cued(_)), _)) => {
+        let incoming = receive(shared, reader)?;
+        let budget = if incoming.streaming { &mut updates } else { &mut requests };
+        if !budget.admit(link) {
+            return Ok(());
+        }
+        let _picture = match &incoming.request {
+            Ok(Request::AddMedia { .. } | Request::GetMedia { .. }) => Some(Picture::take(shared)?),
+            _ => None,
+        };
+        let (response, file) = match incoming.request {
+            Ok(request @ (Request::Hands(_) | Request::Cued(_) | Request::CuedSince(_))) => {
                 if let Some(session) = session {
                     let app = Arc::new(App { shared: shared.clone(), link: link.clone(), writer: writer.clone(), session });
                     let _ = catch_unwind(AssertUnwindSafe(|| match request {
                         Request::Hands(jobs) => shared.handler.lend(app, jobs),
                         Request::Cued(scenes) => shared.handler.cued(app, scenes),
+                        Request::CuedSince(scenes) => shared.handler.cued_since(app, scenes),
                         _ => {}
                     }));
                 }
                 (Response::Done, None)
             }
-            Ok((request, file)) => handle(shared, session, request, file),
+            Ok(request) => {
+                let file = (incoming.file > 0).then(|| wire::read_part(reader, incoming.file, Instant::now() + limits.file)).transpose()?;
+                handle(shared, session, request, file)
+            }
             Err(refusal) => (Response::Error(refusal.into()), None),
         };
         let (text, file) = match serde_json::to_vec(&response) {
@@ -343,46 +426,44 @@ fn answer(
             }
         };
         let time = if file.is_some() { limits.file } else { limits.push };
-        wire::write_message(&mut lock(writer), Kind::Reply, &text, file.as_deref(), Instant::now() + time)?;
-
-        count += 1;
-        if second.elapsed() >= Duration::from_secs(1) {
-            (second, count) = (Instant::now(), 0);
-        } else if count >= limits.requests && link.wait_closed(Duration::from_secs(1).saturating_sub(second.elapsed())) {
-            return Ok(());
+        let mut writer = lock(writer);
+        wire::write_message(&mut writer.pipe, Kind::Reply, &text, file.as_deref(), Instant::now() + time)?;
+        if matches!(response, Response::Config(_)) {
+            // A newer push may have overtaken this reply while the handler ran. The next
+            // push must publish the current settings even if their Arc hasn't changed.
+            writer.sent = None;
         }
     }
 }
 
-/// A request with its picture, or what to tell a client that sent something else.
-type Received = Result<(Request, Option<Vec<u8>>), &'static str>;
+/// A validated request header. Reserve space for a picture before reading it.
+struct Incoming {
+    request: Result<Request, &'static str>,
+    file: usize,
+    streaming: bool,
+}
 
 /// There is no limit on the wait for a request to begin: `push` ends the connection when the client is gone.
-fn receive(shared: &Shared, reader: &mut Reader) -> io::Result<Received> {
+fn receive(shared: &Shared, reader: &mut Reader) -> io::Result<Incoming> {
     let limits = &shared.limits;
     let head = wire::read_head(reader, None, limits.message)?;
     if head.kind != Kind::Request {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let text = wire::read_part(reader, head.text, Instant::now() + limits.message)?;
-    let request = wire::parse_request(&text);
-    drop(text);
-    match (request, head.file) {
-        (Some(request @ Request::RestoreIfUnchanged(_)), 1..=MAX_MESSAGE_BYTES) => {
-            let expected = wire::read_part(reader, head.file, Instant::now() + limits.file)?;
-            Ok(Ok((request, Some(expected))))
-        }
-        (Some(request @ Request::AddMedia { .. }), 1..) => {
-            let file = wire::read_part(reader, head.file, Instant::now() + limits.file)?;
-            Ok(Ok((request, Some(file))))
+    let request = match (wire::parse_request(&text), head.file) {
+        (Some(request @ Request::RestoreIfUnchanged(_)), 1..=MAX_MESSAGE_BYTES) | (Some(request @ Request::AddMedia { .. }), 1..) => {
+            Ok(request)
         }
         // Nobody asked for these bytes, so nobody reads them.
-        (_, 1..) => Err(io::ErrorKind::InvalidData.into()),
-        (Some(Request::AddMedia { .. }), 0) => Ok(Err(NO_PICTURE)),
-        (Some(Request::RestoreIfUnchanged(_)), 0) => Ok(Err(NOT_UNDERSTOOD)),
-        (Some(request), 0) => Ok(Ok((request, None))),
-        (None, 0) => Ok(Err(NOT_UNDERSTOOD)),
-    }
+        (_, 1..) => return Err(io::ErrorKind::InvalidData.into()),
+        (Some(Request::AddMedia { .. }), 0) => Err(NO_PICTURE),
+        (Some(Request::RestoreIfUnchanged(_)) | None, 0) => Err(NOT_UNDERSTOOD),
+        (Some(request), 0) => Ok(request),
+    };
+    // A 4,096-pixel zone fits comfortably. Large padded messages still use the ordinary limit.
+    let streaming = head.text <= 64 * 1024 && matches!(request, Ok(Request::StreamZone { .. }));
+    Ok(Incoming { request, file: head.file, streaming })
 }
 
 fn handle(shared: &Shared, session: Option<u32>, request: Request, file: Option<Vec<u8>>) -> Reply {

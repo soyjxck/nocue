@@ -76,6 +76,17 @@ impl Keyboard {
         }
     }
 
+    /// A repeat has no new owner. Only the original Down needs an Up.
+    pub fn repeat_volume(&self, held: &Held, press: Press) {
+        if let Some(&key) = held.first()
+            && !self.desktop.elevated_foreground()
+            && self.desktop.input(&[Stroke { key, down: true }]) == 1
+        {
+            return;
+        }
+        self.desktop.volume(press);
+    }
+
     fn let_go(&mut self, key: Code) {
         if let Some(i) = self.owners.iter().position(|&(k, _)| k == key) {
             if self.owners[i].1 > 1 {

@@ -95,6 +95,10 @@ impl AsetekFamily {
             closed: AtomicBool::new(false),
             consent,
         };
+        // A cancelled request may leave an entire reply queued across exclusive opens.
+        // Drain before the first request. A 690LC status has no echo to distinguish it.
+        wire.check(limit)?;
+        wire.port.discard_input(limit)?;
         let version = match wire.protocol {
             Pro(_) => {
                 let msg = wire.exchange(&[0xaa], 7, limit)?;

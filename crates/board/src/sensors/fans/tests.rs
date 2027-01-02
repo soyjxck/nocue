@@ -179,26 +179,48 @@ fn provider_discovery_retries_and_never_merges_ambiguous_or_reordered_headers() 
     let hp = Provider::Hp.header(&hp()).unwrap();
     let mut rear = hp.clone();
     rear.info.id = "board.hp.rear.rpm".into();
-    let mut active = None;
-    let result = poll(&mut active, |p| {
+    let mut discovery = Discovery::default();
+    let (result, _) = discovery.poll(|p| {
         assert_eq!(p, Provider::Hp);
         Some(vec![rear.clone(), hp.clone(), hp.clone()])
     });
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].info, rear.info);
     let monitor = Provider::Libre.header(&monitor()).unwrap();
-    let result = poll(&mut active, |p| match p {
+    let (result, _) = discovery.poll(|p| match p {
         Provider::Hp => Some(vec![hp.clone(); MAX_ROWS + 1]),
         Provider::Dell | Provider::Lenovo => None,
         Provider::Libre => Some(vec![monitor.clone()]),
         Provider::Open => panic!("already found a provider"),
     });
     assert_eq!(result[0].info, monitor.info);
-    assert_eq!(active, Some(Provider::Libre));
-    assert!(poll(&mut active, |_| None).is_empty());
-    assert_eq!(active, None);
-    let result = poll(&mut active, |_| Some(vec![rear.clone(), hp.clone()]));
+    assert_eq!(discovery.active, Some(Provider::Libre));
+    assert!(discovery.poll(|_| None).0.is_empty());
+    assert_eq!(discovery.active, None);
+    let (result, _) = discovery.poll(|_| Some(vec![rear.clone(), hp.clone()]));
     assert_eq!([&result[0].info, &result[1].info], [&hp.info, &rear.info]);
+}
+
+#[test]
+fn empty_scans_back_off_but_new_monitor_installations_are_still_found() {
+    let mut discovery = Discovery::default();
+    for (round, minutes) in [1, 2, 4, 8, 16, 30, 30].into_iter().enumerate() {
+        let mut queried = Vec::new();
+        let (_, wait) = discovery.poll(|provider| {
+            queried.push(provider);
+            None
+        });
+        assert_eq!(wait, Duration::from_secs(minutes * 60));
+        assert_eq!(queried.contains(&Provider::Lenovo), round < 3);
+        assert_eq!(queried.contains(&Provider::Hp), round < 3);
+        for software in [Provider::Dell, Provider::Libre, Provider::Open] {
+            assert!(queried.contains(&software));
+        }
+    }
+    let (headers, wait) = discovery.poll(|provider| Some(vec![provider.header(&monitor())?]));
+    assert_eq!((headers.len(), wait), (1, INTERVAL));
+    assert_eq!(discovery.active, Some(Provider::Libre));
+    assert_eq!(discovery.poll(|_| None).1, Duration::from_secs(60));
 }
 
 #[test]

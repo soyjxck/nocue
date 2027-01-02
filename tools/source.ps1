@@ -29,7 +29,7 @@ function Get-SourceNames([string]$folder) {
 
 Assert-RegularPath (Get-Item -LiteralPath $root -Force)
 $required = @(
-    '.gitattributes', '.gitignore', '.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml',
+    '.gitattributes', '.gitignore', '.github/project-header.svg', '.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rustfmt.toml',
     'LICENSE', 'README.md', 'THIRD-PARTY.md', 'installer/noCUE.iss', 'installer/licenses/taffy.txt',
     'tools/source.ps1', 'tools/package.ps1', 'tools/licenses.ps1', 'tools/usb-report.py',
     'tools/sign-update.ps1', 'tools/verify-update.ps1', 'crates/app/assets/update-key.bin',
@@ -40,10 +40,13 @@ $required = @(
     'integrations/psu/editor.test.cjs', 'integrations/psu/simulation.test.cjs',
     'integrations/platinum/editor.test.js', 'integrations/platinum/test_slot.py',
     'crates/app/app.manifest', 'crates/app/assets/noCUE.ico', 'crates/app/src/view/mod.rs',
-    'installer/licenses/seahash.txt',
+    'installer/licenses/seahash.txt', 'installer/linux/nocue', 'installer/linux/nocue.desktop',
+    'installer/linux/package.sh', 'installer/linux/licenses.py', 'installer/linux/smoke.py',
+    'installer/linux/test_launcher.py', 'installer/linux/test_package.py',
     'crates/app/src/integrations/index.html', 'crates/app/src/integrations/dashboard.js',
     'crates/app/src/integrations/studio/index.html', 'crates/app/src/integrations/studio/style.css',
-    'crates/app/src/integrations/studio/core.js', 'crates/app/src/integrations/studio/studio.js', 'crates/app/src/integrations/studio/test.cjs',
+    'crates/app/src/integrations/studio/core.js', 'crates/app/src/integrations/studio/clock.js',
+    'crates/app/src/integrations/studio/studio.js', 'crates/app/src/integrations/studio/test.cjs',
     'installer/integrations.iss', 'crates/psu/README.md', 'crates/ctl/README.md', 'crates/app/src/integrations/dashboard.test.cjs',
     'integrations/audio/test.cjs', 'integrations/audio/listening.test.cjs', 'integrations/displays/edge.test.cjs', 'integrations/displays/editor.test.cjs',
     'integrations/displays/elite.test.cjs',
@@ -100,6 +103,19 @@ $public = @(
 )
 foreach ($name in $required) {
     if ($name -cnotin $public) { throw "Missing required source: $name" }
+}
+
+if ($CheckOnly) { & "$PSScriptRoot\package.ps1" -CheckGuides }
+
+# Git is only a cross-check. Never add unreviewed inputs to the archive.
+if ($CheckOnly -and (Test-Path -LiteralPath (Join-Path $root '.git')) -and (Get-Command git -ErrorAction Ignore)) {
+    $tracked = & git -C $root ls-files
+    if ($LASTEXITCODE) { throw 'Could not check tracked sources.' }
+    foreach ($name in $tracked) {
+        if ($name -cnotin $public -and (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) {
+            Write-Warning "Tracked file outside the source archive: $name"
+        }
+    }
 }
 
 Push-Location -LiteralPath $root

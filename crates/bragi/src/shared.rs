@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{SoftwareMode, Wire};
 use nocue_core::{
-    device::{DeviceError, DeviceMode, DeviceResult},
+    device::{DeviceError, DeviceResult, Fault},
     limit::Limit,
 };
 use std::{
@@ -36,49 +36,66 @@ impl SharedDevice {
             }
         }
     }
+    fn hand_back(&self, limit: &Limit) -> DeviceResult<()> {
+        // A lost mode write and a lost confirmation both leave ownership uncertain.
+        // Keep the user count locked throughout, with at most three writes in the caller's budget.
+        for left in [3, 2] {
+            self.wire.check(limit)?;
+            let attempt = limit.at_most(limit.remaining() / left);
+            match self.wire.call(&attempt).hand_back_once() {
+                Err(e) if matches!(e.fault, Fault::Timeout | Fault::BadReply) => {}
+                result => return result,
+            }
+        }
+        self.wire.call(limit).hand_back_once()
+    }
+
     pub fn acquire(self: &Arc<Self>, limit: &Limit) -> DeviceResult<Job> {
         let mut users = self.lock(limit)?;
         if *users == 0
             && let Err(e) = self.wire.call(limit).software(self.mode)
         {
             // The mode may already have changed. A stop must not prevent the handback.
-            let _ = self.wire.call(&Limit::time_only(Duration::from_millis(500))).set_mode(DeviceMode::Onboard);
+            if !e.is_lost() {
+                let _ = self.hand_back(&limit.cleanup(Duration::from_millis(500)));
+            }
             return Err(e);
         }
         *users = users.checked_add(1).ok_or_else(|| DeviceError::not_allowed("Too many users of this device."))?;
-        Ok(Job { device: self.clone(), active: true })
+        Ok(Job { device: self.clone(), cleanup: Some(limit.clone()) })
     }
 }
 
 /// Keep one for as long as the task needs software mode. Prefer an explicit release so a failure is visible.
 pub struct Job {
     device: Arc<SharedDevice>,
-    active: bool,
+    // A live job retains the stop signal in case it is dropped without an explicit release.
+    cleanup: Option<Limit>,
 }
 impl Job {
     pub fn wire(&self) -> &Wire {
         self.device.wire()
     }
     pub fn release(mut self, limit: &Limit) -> DeviceResult<()> {
-        self.end(limit)
+        self.cleanup = Some(limit.clone());
+        self.end(limit, limit)
     }
-    fn end(&mut self, limit: &Limit) -> DeviceResult<()> {
-        if !self.active {
-            return Ok(());
-        }
-        let mut users = self.device.lock(limit)?;
-        self.active = false;
+    fn end(&mut self, lock_limit: &Limit, limit: &Limit) -> DeviceResult<()> {
+        let mut users = self.device.lock(lock_limit)?;
+        self.cleanup = None;
         *users = users.saturating_sub(1);
         if *users == 0 {
-            self.device.wire.call(limit).set_mode(DeviceMode::Onboard)?;
+            self.device.hand_back(limit)?;
         }
         Ok(())
     }
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        if self.active {
-            let _ = self.end(&Limit::time_only(Duration::from_millis(500)));
+        if let Some(limit) = self.cleanup.take() {
+            // Retire the user even if control was transferred. The original stop still gates all I/O.
+            let local = Limit::time_only(Duration::from_millis(500));
+            let _ = self.end(&local, &limit.cleanup(local.remaining()));
         }
     }
 }

@@ -21,7 +21,7 @@ Changing or clearing the curve ends tracking. So do a change in mode or request 
 
 For USB HXi and RMi supplies, **Devices → Power supply monitoring → Read individual rails** is on by default. Turn it off to skip rail selection and the 17 requests per poll for +12 V, +5 V and +3.3 V details. Temperatures, fan readings, input readings, total output and available estimates continue. This setting (`psu.readRails`) lives in noCUE and applies on the next poll.
 
-HXi, RMi and serial AXi supplies report rated power and output load when a valid total is available. Load can exceed 100% during a peak. The AX1600i's [diagnostic output](https://github.com/charlescao460/psu-usb-to-pmbus/blob/main/doc/psu/Corsair_AX1600i.md#power-interpretation) can disagree with delivered power, so noCUE keeps it separate and skips the load calculation.
+HXi, RMi and serial AXi supplies report rated power and output load when a valid total is available. Load can exceed 100% during a peak. The AX1500i's reported rail sum and the AX1600i's [diagnostic output](https://github.com/charlescao460/psu-usb-to-pmbus/blob/main/doc/psu/Corsair_AX1600i.md#power-interpretation) can disagree with delivered power, so noCUE keeps these readings separate and skips the load calculation.
 
 ## Comparing each rail with its reported limits
 

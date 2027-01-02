@@ -19,7 +19,7 @@ use nocue_core::{
 };
 
 use crate::{
-    consent::Consent,
+    consent::{Answers, Consent},
     cooling::Calibration,
     keys::Desk,
     lock, ms,
@@ -38,6 +38,10 @@ pub(crate) struct Sample {
     pub info: Vec<SensorInfo>,
     /// A cooler can only clear its own overtemperature alarm.
     pub other_coolants: BTreeMap<String, f64>,
+    /// Thresholds crossed on incomplete or late replies. Never temperatures to follow.
+    pub hot_limits: BTreeMap<String, f64>,
+    /// A member of the shared coolant source has stopped reporting.
+    pub missing_coolant: bool,
 }
 
 impl Sample {
@@ -113,8 +117,18 @@ struct Report {
     readings: Readings,
 }
 
+/// IPC uses Arc identity to decide when to send a configuration. A damaged file must not
+/// cause a new backup to be sent to every client on every tick.
+struct Recovered {
+    source: Arc<NoCueConfig>,
+    answers: Answers,
+    shown: Arc<NoCueConfig>,
+}
+
 pub(crate) struct Hub {
     pub clock: Clock,
+    /// Cloned for the lifetime of each peripheral worker.
+    pub devices_running: Arc<()>,
     pub log: Arc<dyn Log>,
     /// With the scenes that are on, so this is what applies now. Only the store has what the user has saved.
     pub settings: Mutex<Settings>,
@@ -142,12 +156,18 @@ pub(crate) struct Hub {
     pub calibration: Mutex<Calibration>,
     pub stream: Mutex<crate::lighting::Stream>,
     pub blocked: AtomicBool,
+    /// A service launched in read-only mode must never apply settings to a device.
+    pub read_only: AtomicBool,
     /// Somebody else changes the duties, so perhaps iCUE is there and nobody has noticed.
     pub is_suspicious: AtomicBool,
     refreshing: Mutex<Signals>,
+    recovered: Mutex<Option<Recovered>>,
     /// Share each immutable report, including its sensor list, across cooling, lighting
     /// and state readers. Keep discovery order for the unqualified sensor names.
     coolers: Mutex<Vec<Arc<Report>>>,
+    /// A healthy liquid loop cannot prove that a silent loop is also cool.
+    seen_coolants: Mutex<BTreeMap<String, Duration>>,
+    hot_limits: Mutex<BTreeMap<String, (Duration, f64)>>,
     /// Everything that is measured, put together once whenever something of it is new: lights ask for it with every frame.
     everything: Mutex<Arc<Sample>>,
     /// By what they are about, and the device if they are about one.
@@ -156,10 +176,16 @@ pub(crate) struct Hub {
 
 impl Hub {
     pub fn new(clock: Clock, log: Arc<dyn Log>, consent: Consent) -> Self {
+        // The first settings read may outlive the startup budget. A pending rescue does not override a refusal.
+        let mut initial = NoCueConfig::default();
+        if let Some(known) = consent.known() {
+            Consent::restore_answers(&mut initial, &known);
+        }
         Self {
             clock,
+            devices_running: Arc::default(),
             log,
-            settings: Mutex::new(Settings { config: Default::default(), usable: false, problem: None }),
+            settings: Mutex::new(Settings { config: Arc::new(initial), usable: false, problem: None }),
             scenes: Default::default(),
             stage: Default::default(),
             moment: Box::new(scenes::moment),
@@ -178,9 +204,13 @@ impl Hub {
             calibration: Default::default(),
             stream: Default::default(),
             blocked: AtomicBool::new(false),
+            read_only: AtomicBool::new(false),
             is_suspicious: AtomicBool::new(false),
             refreshing: Default::default(),
+            recovered: Mutex::default(),
             coolers: Default::default(),
+            seen_coolants: Default::default(),
+            hot_limits: Default::default(),
             everything: Default::default(),
             alerts: Default::default(),
         }
@@ -221,6 +251,11 @@ impl Hub {
         }
     }
 
+    /// Publish the alarm before the write. If it fails there may never be a complete report for this sample.
+    pub fn hot(&self, id: &str, limit: f64) {
+        lock(&self.hot_limits).insert(id.to_owned(), (self.clock.now(), limit));
+    }
+
     /// Everything that a curve of this cooler may follow. "cooler.coolant" and the like are its own. One without coolant gets the hottest that any
     /// cooler has: nobody knows whose radiator its fans blow at.
     pub fn sample(&self, id: &str, has_coolant: bool, own: &Readings) -> Sample {
@@ -232,7 +267,9 @@ impl Hub {
             sample.add(format!("cooler.{part}"), name, *kind, *value);
             sample.add(format!("{id}/{part}"), name, *kind, *value);
         }
-        let mut has_other_coolant = false;
+        // Even a meter-only block may be the source a radiator's fans must follow.
+        sample.other_coolants.remove(id);
+        let mut has_other_coolant = !sample.other_coolants.is_empty();
         for report in coolers {
             if report.id == id || now.saturating_sub(report.readings.at) >= FRESH {
                 continue;
@@ -245,8 +282,33 @@ impl Hub {
                 sample.other_coolants.insert(report.id.clone(), coolant);
             }
         }
-        if !has_coolant && has_other_coolant {
-            sample.add(ids::COOLANT.into(), "Coolant", SensorKind::Temperature, sample.hottest_elsewhere());
+        for (source, &(at, limit)) in lock(&self.hot_limits).iter() {
+            if source != id && now.saturating_sub(at) < FRESH {
+                sample.hot_limits.insert(source.clone(), limit);
+            }
+        }
+        if !has_coolant {
+            // The engine holds briefly and falls back to the chips when this composite reading is incomplete.
+            // A missing source gets a minute to return. After that, explicitly warn while using the remaining one.
+            let mut seen = lock(&self.seen_coolants);
+            for source in sample.other_coolants.keys() {
+                seen.insert(source.clone(), now);
+            }
+            let mut incomplete = false;
+            seen.retain(|source, at| {
+                if source != id && !sample.other_coolants.contains_key(source) {
+                    if self.consent.retired(source) {
+                        return false;
+                    }
+                    sample.missing_coolant = true;
+                    incomplete |= now.saturating_sub(*at) < ms(60_000);
+                }
+                true
+            });
+            if has_other_coolant {
+                let hottest = sample.hottest_elsewhere().filter(|_| !incomplete);
+                sample.add(ids::COOLANT.into(), "Coolant", SensorKind::Temperature, hottest);
+            }
         }
         sample
     }
@@ -256,11 +318,21 @@ impl Hub {
         let external = lock(&self.external).clone();
         let mut sample = Sample { sensors: SensorSnapshot { at, ..Default::default() }, info: external.info.clone(), ..Default::default() };
         if self.clock.now().checked_sub(external.sensors.at).is_some_and(|age| age < ms(2000)) {
-            sample.sensors.values.extend(external.sensors.values.iter().filter(|(_, v)| v.is_finite()).map(|(id, v)| (id.clone(), *v)));
+            sample.sensors.values.extend(
+                external
+                    .sensors
+                    .values
+                    .iter()
+                    .filter(|(id, v)| !id.starts_with("cooler.") && v.is_finite())
+                    .map(|(id, v)| (id.clone(), *v)),
+            );
         }
         nocue_core::sensor::add_chip_max(&mut sample.info, &mut sample.sensors.values);
         for (id, (_, readings)) in lock(&self.meters).iter() {
             let is_fresh = self.clock.now().saturating_sub(readings.at) < FRESH;
+            if is_fresh && let Some(coolant) = readings.coolant() {
+                sample.other_coolants.insert(id.clone(), coolant);
+            }
             for (part, name, kind, value) in &readings.list {
                 sample.add(format!("{id}/{part}"), name, *kind, value.filter(|_| is_fresh));
             }
@@ -274,7 +346,11 @@ impl Hub {
         let mut sample = self.others(now);
         let coolers = lock(&self.coolers).clone();
         // What everybody means by "the cooler".
-        let first = coolers.iter().position(|report| report.readings.has(ids::COOLANT)).unwrap_or_default();
+        let first = coolers
+            .iter()
+            .position(|report| now.saturating_sub(report.readings.at) < FRESH && report.readings.coolant().is_some())
+            .or_else(|| coolers.iter().position(|report| report.readings.has(ids::COOLANT)))
+            .unwrap_or_default();
         for (at, report) in coolers.iter().enumerate() {
             let is_fresh = now.saturating_sub(report.readings.at) < FRESH;
             for (part, name, kind, value) in &report.readings.list {
@@ -290,6 +366,7 @@ impl Hub {
     }
 
     pub fn publish(&self, id: &str, report: SystemState, readings: Readings) {
+        let has_reading = readings.coolant().is_some();
         let next = Arc::new(Report { id: id.into(), state: report, readings });
         let (now, name) = (next.state.cooling, next.state.devices.first().map(|d| d.name.clone()));
         let before = {
@@ -302,6 +379,9 @@ impl Hub {
                 }
             }
         };
+        if has_reading {
+            lock(&self.hot_limits).remove(id);
+        }
         self.gather();
         if before != now && !self.blocked.load(SeqCst) {
             let what = match now {
@@ -348,21 +428,42 @@ impl Hub {
         }
     }
 
+    fn recover(&self, source: Arc<NoCueConfig>, answers: Answers) -> Arc<NoCueConfig> {
+        let mut cache = lock(&self.recovered);
+        if let Some(kept) = &*cache
+            && Arc::ptr_eq(&kept.source, &source)
+            && kept.answers == answers
+        {
+            return kept.shown.clone();
+        }
+        let mut config = (*source).clone();
+        Consent::restore_answers(&mut config, &answers);
+        let shown = Arc::new(config);
+        *cache = Some(Recovered { source, answers, shown: shown.clone() });
+        shown
+    }
+
+    /// The app reviews and edits the same permissions that the cooling loops see.
+    pub fn with_answers(&self, mut settings: Settings) -> Settings {
+        if let Some(known) = self.consent.recovery_answers(&settings) {
+            settings.config = self.recover(settings.config, known);
+        }
+        settings
+    }
+
     /// Shows the loops the settings as they are now. Called after every change, and now and then in case one was missed.
     pub fn refresh(&self, store: &dyn SettingsStore) {
         // One at a time, or an older look could be published after a newer one. No loop ever waits for this lock.
         let mut signals = lock(&self.refreshing);
         let mut now = store.current();
         self.alert("settings", now.problem.clone());
-        if now.usable {
-            // First of all, because after this a loop may take one of them.
+        if let Some(known) = self.consent.recovery_answers(&now) {
+            now.config = self.recover(now.config, known);
+            // A loop may have returned a revoked cooler even while the disk was unavailable.
+            self.consent.save(&*self.log);
+        } else {
+            *lock(&self.recovered) = None;
             self.consent.learn(&now.config, &*self.log);
-        } else if let Some(known) = self.consent.known() {
-            // Which speeds the user wants nobody knows. But full speed is always right, and for that this is enough.
-            let config = Arc::make_mut(&mut now.config);
-            for (id, may) in known {
-                config.devices.entry(id).or_default().control = Some(may);
-            }
         }
         let saved = now.config.clone();
         let moment = (self.moment)();
@@ -373,7 +474,7 @@ impl Hub {
         let values = if fresh { &sample.sensors.values } else { &missing };
         let worst = lock(&self.alerts).values().map(|alert| alert.level).max().max(blocked.then_some(AlertLevel::Warning));
         signals.observe(&saved.scenes, moment.now, values, worst);
-        let on = saved.scenes_with(&self.stage.of((self.session)()), moment, &signals);
+        let on = saved.scenes_with(&self.stage.of((self.session)(), moment.now), moment, &signals);
         if !on.is_empty() {
             now.config = saved.with_scene_values(&on, |device, option, value| self.passes(device, option, Some(value))).into();
         }
@@ -448,7 +549,7 @@ impl Hub {
             report.alerts.push(Alert::new(
                 "icue-running",
                 AlertLevel::Warning,
-                "Close iCUE in the tray or choose Close iCUE here to let noCUE control the cooler.",
+                "Right-click the iCUE tray icon and choose Quit so iCUE can return control to your devices.",
             ));
         } else {
             let coolers = lock(&self.coolers).clone();
@@ -474,6 +575,21 @@ impl Hub {
             report.strangers.clone_from(&lock(&self.strangers));
         }
         report.alerts.extend(lock(&self.alerts).values().cloned());
+        if report.cooling != CoolingStatus::Blocked
+            && report.alerts.iter().any(|alert| matches!(alert.code.as_str(), "release-failed" | "other-cooler"))
+        {
+            for id in self.consent.outstanding() {
+                if !report.devices.iter().any(|device| device.id == id && device.connected) {
+                    let mut alert = Alert::new(
+                        "handback-pending",
+                        AlertLevel::Critical,
+                        "A missing cooler may still need noCUE. Check its connection before confirming that you removed it.",
+                    );
+                    alert.device_id = Some(id);
+                    report.alerts.push(alert);
+                }
+            }
+        }
         report.scenes.clone_from(&lock(&self.scenes));
         Arc::new(report)
     }

@@ -140,8 +140,33 @@ pub fn parse_clock(text: &str) -> Option<f64> {
 
 /// What somebody typed: with a comma or a point, with or without the unit.
 pub fn parse(text: &str) -> Option<f64> {
-    let digits: String =
-        text.trim().trim_end_matches(|c: char| !c.is_ascii_digit()).chars().map(|c| if c == ',' { '.' } else { c }).collect();
+    parse_with(text, SEPARATORS.get_or_init(Separators::default))
+}
+
+fn parse_with(text: &str, separators: &Separators) -> Option<f64> {
+    let text = text.trim().trim_end_matches(|c: char| !c.is_ascii_digit());
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    // These fields store whole numbers. Accept pasted speeds and DPI in either common
+    // style, but keep fractional input like "0.125" or "41,5" as a decimal.
+    let grouped = |separator: &str| {
+        if separator.is_empty() {
+            return false;
+        }
+        let mut groups = unsigned.split(separator);
+        let Some(first) = groups.next() else { return false };
+        (1..=3).contains(&first.len())
+            && !first.starts_with('0')
+            && first.bytes().all(|b| b.is_ascii_digit())
+            && first != unsigned
+            && groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let digits = if let Some(sep) = [separators.thousands.as_str(), ",", "."].into_iter().find(|sep| grouped(sep)) {
+        text.replace(sep, "")
+    } else if !separators.decimal.is_empty() && text.contains(&separators.decimal) {
+        text.replace(&separators.decimal, ".")
+    } else {
+        text.replace(',', ".")
+    };
     digits.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
@@ -217,6 +242,22 @@ mod tests {
         assert_eq!(reading("psu:1/12v", 12.046, SensorKind::Voltage, false), "12.05 V");
         assert_eq!(reading("mouse:1/battery", 78.0, SensorKind::Battery, false), "78%");
         assert_eq!([0.0, 1.0].map(|now| reading("mouse:1/charging", now, SensorKind::Switch, false)), ["No", "Yes"]);
+    }
+
+    #[test]
+    fn grouped_speeds_and_dpi_keep_their_magnitude() {
+        assert_eq!(nearest(parse("1,200 RPM"), 2000, 300, 6000, 1), 1200);
+        assert_eq!(parse(&speed(2250)), Some(2250.0));
+        assert_eq!(parse("2.250"), Some(2250.0));
+        assert_eq!(parse("12,000 DPI"), Some(12_000.0));
+        assert_eq!(parse("0.125"), Some(0.125));
+        assert_eq!(parse("1,20,000"), None);
+        for thousands in [".", " ", "\u{202f}", "'"] {
+            let style = Separators { decimal: ",".into(), thousands: thousands.into() };
+            let text = number_with(-1234567.0, 0, &style);
+            assert_eq!(parse_with(&text, &style), Some(-1234567.0));
+            assert_eq!(parse_with("41.5", &style), Some(41.5));
+        }
     }
 
     #[test]

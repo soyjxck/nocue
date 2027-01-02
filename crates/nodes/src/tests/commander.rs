@@ -126,12 +126,32 @@ fn all_six_fans_four_probes_and_a_signed_temperature() {
     assert_eq!(read.others[2].value, -1.25);
     *rig.hid.controller.probes.lock().unwrap() = [0, 0, 1, 1];
     let read = dev.read(&limit()).unwrap();
-    assert_eq!(read.probe, Some(-1.25));
+    assert_eq!(read.probe, None);
     assert_eq!(read.others[0].id, "probe3");
+    assert_eq!(read.others[0].value, -1.25);
     *rig.hid.controller.probes.lock().unwrap() = [0; 4];
     let read = dev.read(&limit()).unwrap();
     assert_eq!(read.probe, None);
     assert_eq!(read.others.len(), 3);
+    *rig.hid.controller.probes.lock().unwrap() = [1; 4];
+    assert_eq!(dev.read(&limit()).unwrap().probe, Some(26.91));
+}
+
+#[test]
+fn stopped_unassigned_ports_are_identified_for_pump_monitoring_before_any_speed_is_seen() {
+    for pid in [0x0c10, 0x1d00] {
+        for role in [None, Some("unknown"), Some("fan"), Some("pump")] {
+            let rig = Rig::new(pid);
+            *rig.hid.controller.fans.lock().unwrap() = [0, 0, 0, 2, 0, 0];
+            let options = role.map(|s| ("fan4.kind".into(), OptionValue::Choice(s.into()))).into_iter().collect();
+            let dev = rig.cooler(&options);
+            assert_eq!(dev.is_unidentified_port(4), matches!(role, None | Some("unknown")));
+            assert_eq!(dev.channels()[0].kind == ChannelKind::Pump, role == Some("pump"));
+            assert!(!dev.is_unidentified_port(0) && !dev.is_unidentified_port(3) && !dev.is_unidentified_port(255));
+            assert_eq!(dev.read(&limit()).unwrap().channels[0].rpm, Some(0));
+            dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        }
+    }
 }
 
 #[test]

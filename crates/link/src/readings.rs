@@ -40,7 +40,7 @@ impl Chain {
         self.items.iter().filter(|item| item.model.coolant()).filter_map(|item| temperature(records, item.index, true)).max()
     }
 
-    pub fn sample(&self, call: &mut Call<'_>, stale: bool) -> DeviceResult<CoolingReading> {
+    pub fn sample(&self, call: &mut Call<'_>, stale: bool, first_probe: &mut Option<u8>) -> DeviceResult<CoolingReading> {
         // A capture after a pause repeated the last measurement once. Never return that old sample.
         let temperatures = |call: &mut Call<'_>| call.temperatures(|data| self.hottest(data));
         let speeds = |call: &mut Call<'_>| call.measure(File::LINK_SPEEDS);
@@ -100,8 +100,9 @@ impl Chain {
                 let value = f64::from(temp) / 10.0;
                 if coolant {
                     hottest = Some(hottest.map_or(value, |v: f64| v.max(value)));
-                } else if matches!(i.model.role, Role::Duo | Role::Probe) {
-                    reading.probe.get_or_insert(value);
+                } else if matches!(i.model.role, Role::Duo | Role::Probe) && *first_probe.get_or_insert(i.index) == i.index {
+                    // The chain is verified before each sample. Never transfer an alias to another slot.
+                    reading.probe = Some(value);
                 }
                 let suffix = if coolant { "coolant" } else { "temperature" };
                 reading.others.push(Measured {

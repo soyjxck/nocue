@@ -168,7 +168,8 @@ fn game_mode_rapid_trigger_is_scoped_to_the_checked_vanguard_pro_record() {
     let initial = vec![0x63, 0, 1, 10, 0, 19, 0, 37, 0, 34, 0, 10, 5, 5];
     base.main().files.insert(0x48, initial.clone());
     base.main().properties.insert(0xe1, vec![1]);
-    let [main, events] = infos_of(0x2B0E, "ABC123", 1025);
+    let [mut main, events] = infos_of(0x2B0E, "ABC123", 1025);
+    main.interface = Some(2);
     let plug = world.plug(main, Magnetic { base, at: 4, file: None, data: vec![], size: 0, writes: 0, ignore: false });
     let events = world.plug(events, Bragi::new(format(model), 1025));
     let family = family(&world, CALM);
@@ -277,4 +278,24 @@ fn flash_tap_uses_physical_keys_in_each_model_and_preserves_layout_specific_posi
         assert_eq!(toy.kept_writes(), 1);
         assert_eq!(toy.mode(), 1);
     }
+}
+
+#[test]
+fn flash_tap_finishes_an_overlapping_pair_when_the_other_key_is_free() {
+    let world = World::new();
+    let toy = Toy::plug_with(&world, by_product(0x1BC0).unwrap(), "ABC123", |target| {
+        target.properties.insert(0xFE, vec![26]);
+        target.properties.insert(0xFF, vec![8]);
+    });
+    let family = family(&world, CALM);
+    let lights = family.lights("keyboard:ABC123");
+    let set = |key, value| lights.set_option(key, &choice(value), &soon());
+    assert_eq!(set("flash.key1", "8").unwrap_err().fault, Fault::NotAllowed);
+    assert_eq!(toy.kept_writes(), 0);
+    set("flash.key2", "21").unwrap();
+    assert_eq!((toy.property(0xfe), toy.property(0xff)), (vec![8], vec![21]));
+    assert_eq!(set("flash.key2", "8").unwrap_err().fault, Fault::NotAllowed);
+    set("flash.key1", "26").unwrap();
+    assert_eq!((toy.property(0xfe), toy.property(0xff)), (vec![26], vec![8]));
+    assert_eq!(toy.kept_writes(), 4);
 }

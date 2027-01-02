@@ -3,6 +3,7 @@
 //! app shutdown, UAC and recovery checks also apply to in-app updates.
 use super::release::{Release, SIGNATURE_SIZE};
 use crate::desktop;
+use semver::Version;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -15,6 +16,45 @@ const BAD_SIGNATURE: &str = "The noCUE signature file is damaged. Check for upda
 const DISK: &str = "Couldn’t save the update. Check free space and your local noCUE folder.";
 
 type Signature = [u8; SIGNATURE_SIZE];
+
+// Keep future versions across restarts until the first successful feed check.
+pub(super) fn prune_installed() {
+    if let Ok(base) = super::folder()
+        && let Ok(current) = Version::parse(super::VERSION)
+    {
+        prune(&base.join("Updates"), |version| version.cmp_precedence(&current).is_gt());
+    }
+}
+
+pub(super) fn prune_except(latest: Option<&Release>) {
+    if let Ok(base) = super::folder() {
+        prune(&base.join("Updates"), |version| latest.is_some_and(|r| version.to_string() == r.version));
+    }
+}
+
+fn prune(folder: &Path, keep: impl Fn(&Version) -> bool) {
+    let Ok(files) = fs::read_dir(folder) else { return };
+    for file in files.flatten() {
+        if !file.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let name = file.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let obsolete = name
+            .strip_prefix("noCUE-")
+            .and_then(|s| s.strip_suffix("-x64.exe"))
+            .and_then(|s| Version::parse(s).ok())
+            .is_some_and(|version| !keep(&version));
+        // Another session can be writing a fresh part for the same user.
+        let abandoned = name.strip_prefix("update-").and_then(|s| s.strip_suffix(".part")).and_then(|s| s.split_once('-')).is_some_and(
+            |(pid, time)| pid.parse::<u32>().is_ok() && time.parse::<u64>().is_ok_and(|t| super::seconds().saturating_sub(t) > 3600),
+        );
+        if obsolete || abandoned {
+            // The running installer can still be locked. Retry next time.
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
 
 fn signature_for(info: &Release, data: &[u8]) -> Result<Signature, String> {
     let signature = Signature::try_from(data).map_err(|_| BAD_SIGNATURE)?;
@@ -85,7 +125,11 @@ impl Installer {
             }
         }
         let setup = Self { info, path, signature };
-        setup.checked_setup()?;
+        if let Err(error) = setup.checked_setup() {
+            let _ = fs::remove_file(&setup.path);
+            return Err(error);
+        }
+        prune(folder, |version| version.to_string() == setup.info.version);
         Ok(setup)
     }
 
@@ -96,12 +140,14 @@ impl Installer {
         Ok(guard)
     }
 
-    pub fn launch(&self) -> Result<(), String> {
+    pub fn launch(&self, wait_for_exit: bool) -> Result<(), String> {
         // The file may have been replaced since an automatic download. Keep
         // the original digest in memory and check the file at the final path.
-        let _guard = self.checked_setup()?;
-        if !desktop::open(&self.path) {
-            return Err("Setup didn’t start. Check the Windows prompt or try again.".into());
+        let guard = self.checked_setup()?;
+        let wait = desktop::start_setup(&self.path)?;
+        drop(guard);
+        if wait_for_exit {
+            wait()?;
         }
         Ok(())
     }
@@ -110,6 +156,41 @@ impl Installer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_cleanup_recognises_only_our_installers_and_abandoned_parts() {
+        let folder = crate::tests::Folder::new("update-cache");
+        let old = folder.write("noCUE-0.2.1-x64.exe", b"");
+        let installed = folder.write("noCUE-0.2.9+build-x64.exe", b"");
+        let next = folder.write("noCUE-0.2.10-x64.exe", b"");
+        let preview = folder.write("noCUE-0.3.0-rc.2-x64.exe", b"");
+        let stale = folder.write("update-1-1.part", b"");
+        let fresh = folder.write(&format!("update-1-{}.part", super::super::seconds()), b"");
+        let unrelated =
+            ["noCUE-backup-x64.exe", "other-0.2.1-x64.exe", "update-mine.part", "notes.txt"].map(|name| folder.write(name, b""));
+        let path = old.parent().unwrap();
+        let dir = path.join("noCUE-0.1.0-x64.exe");
+        fs::create_dir(&dir).unwrap();
+        let current = Version::new(0, 2, 9);
+        prune(path, |version| version.cmp_precedence(&current).is_gt());
+        assert!(!old.exists() && !installed.exists() && !stale.exists());
+        assert!(next.exists() && preview.exists());
+        prune(path, |version| version.to_string() == "0.2.10");
+        assert!(next.exists() && !preview.exists());
+        prune(path, |_| false);
+        assert!(!next.exists());
+        assert!(unrelated.iter().all(|file| file.exists()) && dir.is_dir() && fresh.exists());
+    }
+
+    #[test]
+    fn a_signed_download_with_a_wrong_version_is_removed() {
+        let folder = crate::tests::Folder::new("update-wrong-version");
+        let path = folder.write("noCUE-0.2.2-x64.exe", b"abc");
+        let sample = Installer::fixture();
+        let result = Installer::fetch(sample.info, path.parent().unwrap(), |_, _| Ok(sample.signature.to_vec()));
+        assert!(result.is_err() && !path.exists());
+    }
+
     #[test]
     #[ignore = "Downloads the public 0.2.1 installer into memory only. No files or setup processes."]
     fn check_published_installer_download() {

@@ -22,7 +22,6 @@ pub struct Assignments {
     pub user: Option<Arc<User>>,
     preview: Jobs,
     typing_draft: String,
-    failed: bool,
     saving: bool,
 }
 
@@ -32,7 +31,6 @@ impl Assignments {
     }
 
     pub fn attach(&mut self, user: Option<Arc<User>>) {
-        self.failed = user.as_ref().is_some_and(|user| user.hands().is_err());
         self.typing_draft.clear();
         self.user = user;
     }
@@ -43,8 +41,12 @@ impl Assignments {
         jobs.get(device)?.get(key).cloned()
     }
 
+    fn failed(&self) -> bool {
+        self.user.as_ref().is_some_and(|user| user.hands().is_err())
+    }
+
     fn ready(&self) -> bool {
-        !self.saving && !self.failed
+        !self.saving && !self.failed()
     }
 }
 
@@ -105,7 +107,7 @@ impl Editor {
         ]);
         data.set_assignments(self.actions.choices(actions, current));
         data.set_key_help(
-            if core.keys.failed {
+            if core.keys.failed() {
                 "Couldn’t start key assignments. Check your noCUE settings folder and restart the app."
             } else if core.keys.user.is_none() {
                 "Demo only. These changes stay in memory and don’t press any keys."
@@ -238,7 +240,7 @@ pub fn assign(app: &mut App, action: &str) {
     if key == TYPING {
         match action {
             "usual" => remap(app, device, None),
-            "custom" => open.shell.ask(Question {
+            "custom" => open.shell.ask_local(Question {
                 title: "Remap typing keys".into(),
                 text: concat!(
                     "Try game.exe: J=Left, L=Right. Choose up to 16 letters, digits or arrows. ",
@@ -273,7 +275,7 @@ pub fn assign(app: &mut App, action: &str) {
         return;
     }
     let value = app.core.keys.job(&device, &key).as_ref().and_then(describe).unwrap_or_default();
-    open.shell.ask(Question {
+    open.shell.ask_local(Question {
         title: "Shortcut or macro".into(),
         text: concat!(
             "Try Ctrl+Shift+S or 3x: Ctrl+C, 200ms, Ctrl+V. Use Down A, Move 20 -5, Up A to move while holding A. ",

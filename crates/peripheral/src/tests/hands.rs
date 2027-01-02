@@ -531,6 +531,16 @@ fn no_sensitivity_no_lights() {
         options.contains(&"lift.height".into()) && !options.iter().any(|id| id.starts_with("dpi.") || id == "brightness"),
         "{options:?}"
     );
+    assert!(nocue_core::device::Family::<dyn LightingDevice>::open(&*family, "mouse:ABC123", &Default::default(), &soon()).is_err());
+    assert_eq!(meter.read(&soon()).unwrap().len(), 2);
+    for address in [0x21, 0x22] {
+        toy.firmware().main().properties.insert(address, 900u16.to_le_bytes().into());
+    }
+    let lights = family.lights("mouse:ABC123");
+    lights.show(&[BLUE; 2], &soon()).unwrap();
+    assert_eq!(toy.mode(), 2);
+    assert_eq!(toy.main.open_count(), 1);
+    assert!(meter.read(&soon()).unwrap_err().is_lost());
 }
 
 /// Nobody knows the numbers of the extra keys of these two layouts.
@@ -703,4 +713,40 @@ fn deaf_means_dark() {
     // What the user sets still works.
     lights.set_option("angle.snapping", &switch(true), &soon()).unwrap();
     assert_eq!(plug.firmware.lock().unwrap().main().properties[&7], [1]);
+}
+
+#[test]
+fn a_held_sniper_keeps_its_original_job_until_release() {
+    let scene = Scene::new("M65 RGB ULTRA WIRELESS", CALM);
+    scene.toy.press(&[7]);
+    scene.wait_for("slow", || scene.dpi() == 200);
+    scene.take(&["sniper"]);
+    scene.toy.press(&[]);
+    scene.wait_for("normal", || scene.dpi() == 900);
+    assert_eq!(scene.next(), None);
+    scene.toy.press(&[7]);
+    assert_eq!(scene.next().map(|e| e.1), Some(KeyChange::Down));
+    scene.take(&[]);
+    scene.toy.press(&[]);
+    assert_eq!(scene.next().map(|e| e.1), Some(KeyChange::Up));
+    assert_eq!(scene.dpi(), 900);
+}
+
+#[test]
+fn a_late_event_collection_recovers_an_idle_key_session() {
+    let world = World::new();
+    let model = model("M65 RGB ULTRA");
+    let [main, events] = infos(model.products[0], "ABC123");
+    let mut fw = nocue_fakes::Bragi::new(format(model), 65);
+    fill(fw.main(), model);
+    let plug = world.plug(main, fw);
+    let family = family(&world, CALM);
+    let keys = family.keys("mouse:ABC123");
+    keys.take_keys(&BTreeSet::new(), &soon()).unwrap();
+    world.plug(events, nocue_fakes::Bragi::new(format(model), 65));
+    let lights = family.lights("mouse:ABC123");
+    lights.show(&[RED; 3], &soon()).unwrap();
+    assert_eq!(plug.firmware.lock().unwrap().main().mode, 2);
+    assert_eq!(plug.open_count(), 1);
+    assert!(keys.take_keys(&BTreeSet::new(), &soon()).unwrap_err().is_lost());
 }

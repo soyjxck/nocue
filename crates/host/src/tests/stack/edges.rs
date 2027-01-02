@@ -15,7 +15,7 @@ fn four_silent_cores_are_released_before_sleep() {
         left_behind(c, 25);
     }
     *lock(&rig.hid.controllers) = controllers.clone();
-    *lock(&rig.hid.filter) = Some(Arc::new(|_, _, _| thread::sleep(ms(50))));
+    *lock(&rig.hid.filter) = Some(Arc::new(|_, _, _| thread::sleep(ms(20))));
     let clients = Arc::<FakeClients>::default();
     clients.running.store(true, SeqCst);
     let hub = Arc::new(Hub::new(Clock::manual(), Arc::new(NoLog), Consent::default()));
@@ -549,27 +549,6 @@ fn a_process_list_that_hangs_costs_a_sleep_no_time() {
     assert!(s.host.halt(Reason::Shutdown));
     assert!(start.elapsed() < SECOND * 3 && !s.is_left());
     gate.request();
-}
-
-/// The user has pressed Close iCUE, that takes its time, and the PC goes to sleep.
-#[test]
-fn a_sleep_does_not_wait_for_icue_to_be_closed() {
-    for (find, gone) in [(ms(1500), Duration::ZERO), (Duration::ZERO, ms(1500))] {
-        let s = Stack::new();
-        *lock(&s.clients.slow_close) = (find, gone);
-        let mut icue = s.icue();
-        listens(&s);
-        icue.hangs();
-        let host = s.host.clone();
-        let close = thread::spawn(move || host.close_icue());
-        until(|| s.clients.trace.has(if gone.is_zero() { "find" } else { "close" }));
-        let start = Instant::now();
-        assert!(s.host.halt(Reason::Suspend));
-        assert!(start.elapsed() < SECOND * 2 && !s.is_left());
-        // Whoever was not ended by then is left alone.
-        assert!(!close.join().unwrap());
-        assert_eq!(s.clients.running.load(SeqCst), gone.is_zero());
-    }
 }
 
 /// The keeper has just seen that nobody is there. Then the PC sleeps, wakes up, and iCUE is there.

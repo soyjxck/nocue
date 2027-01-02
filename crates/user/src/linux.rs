@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::Program;
 use nocue_core::{
     scene::{Cue, Moment},
     screen::WallClock,
@@ -31,10 +30,7 @@ fn documents_in(folders: &str, home: &Path) -> Option<PathBuf> {
     Some(start.join(path))
 }
 
-pub(crate) fn program_windows(_: u32) -> Vec<Program> {
-    vec![]
-}
-pub(crate) fn watch(_: Vec<Cue>, _: Box<dyn Fn(Vec<Cue>) + Send>) -> io::Result<Box<dyn Send>> {
+pub(crate) fn watch(_: Vec<Cue>, _: crate::user::Tell) -> io::Result<Box<dyn Send>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 pub(crate) fn signs() -> (String, String) {

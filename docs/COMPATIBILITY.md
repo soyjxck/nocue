@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md) · [Cooling](#cooling) · [Cases](#cases) · [Power supplies](#power-supplies) · [Lighting and screens](#lighting-and-screens) · [Sensors](#sensors) · [Peripherals](#peripherals) · [Report a device](#report-a-device)
 
-**Windows x64 · [0.5.1 preview](DEVELOPMENT.md).** Changes since 0.3.0 have only been tested in simulation. On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the 0.2.1 upgrade. That check covers one PC. The 0.2.2 and 0.3.0 additions have only been tested with simulated devices.
+**Windows x64 · [0.6.0 preview](DEVELOPMENT.md).** Changes since 0.3.0 have only been tested in simulation. On an H150i ELITE LCD XT with a Commander Core `0C32`, the service reported coolant temperature, pump speed and six fan speeds before and after the 0.2.1 upgrade. That check covers one PC. The 0.2.2 and 0.3.0 additions have only been tested with simulated devices.
 
 Search the [USB product index](USB.md) for an exact ID or check the [OpenLinkHub comparison](OPENLINKHUB.md) for gaps and limitations.
 

@@ -3,6 +3,7 @@
 use crate::monitor::{Backend, Snapshot};
 use nocue_core::{
     config::{EffectKind, ScreenFace, channel_key},
+    cooling::ProfileCatalog,
     ipc::{Adjustment, Request},
     sensor::ids,
     state::CoolingStatus,
@@ -113,7 +114,7 @@ pub fn tools(allow: bool) -> Vec<Value> {
         .collect()
 }
 
-fn is_write(key: &str) -> bool {
+pub fn is_write(key: &str) -> bool {
     WRITES.iter().any(|&(name, _)| key == name)
 }
 pub fn known(key: &str, allow: bool) -> bool {
@@ -121,7 +122,7 @@ pub fn known(key: &str, allow: bool) -> bool {
 }
 
 pub(crate) fn read(key: &str, live: Snapshot) -> Result<Value, String> {
-    let Snapshot { state: s, config, history, .. } = live;
+    let Snapshot { state: s, config, history, read_only, .. } = live;
     let channels = || {
         Value::Array(
             s.channels
@@ -139,6 +140,7 @@ pub(crate) fn read(key: &str, live: Snapshot) -> Result<Value, String> {
     let mut result = json!({});
     match key {
         "status" | "diagnose" => {
+            result["readOnly"] = json!(read_only);
             result["cooling"] = json!(s.cooling);
             result["profile"] = json!(s.active_profile_id);
             result["channels"] = channels();
@@ -146,15 +148,22 @@ pub(crate) fn read(key: &str, live: Snapshot) -> Result<Value, String> {
             result["coolantC"] = json!(s.values.get(ids::COOLANT));
             result["criticalCoolantC"] = json!(config.cooling.critical_coolant);
             if key == "diagnose" {
-                result["explanation"] = json!(match s.cooling {
-                    CoolingStatus::Normal =>
-                        "Following the effective profile. Compare channel targets and controlling sensors. Zero fan RPM may be intentional.",
-                    CoolingStatus::Failsafe =>
-                        "The service requested full cooling after losing reliable data or settings. Check the alerts.",
-                    CoolingStatus::Critical =>
-                        "The service requested full cooling due to a critical condition. Check the pump, coolant and alerts.",
-                    CoolingStatus::Blocked => "Another program owns the cooler. noCUE has yielded control.",
-                    CoolingStatus::Disconnected => "No active cooler connection. Check USB connectivity and device consent.",
+                result["explanation"] = json!(if read_only {
+                    "The service monitors readings only. Saved preferences do not change physical devices."
+                } else {
+                    match s.cooling {
+                        CoolingStatus::Normal => {
+                            "Following the effective profile. Compare channel targets and controlling sensors. Zero fan RPM may be intentional."
+                        }
+                        CoolingStatus::Failsafe => {
+                            "The service requested full cooling after losing reliable data or settings. Check the alerts."
+                        }
+                        CoolingStatus::Critical => {
+                            "The service requested full cooling due to a critical condition. Check the pump, coolant and alerts."
+                        }
+                        CoolingStatus::Blocked => "Another program owns the cooler. noCUE has yielded control.",
+                        CoolingStatus::Disconnected => "No active cooler connection. Check USB connectivity and device consent.",
+                    }
                 });
                 result["history"] = history;
                 result["scenes"] = public::scenes(&s, Some(&config));
@@ -200,7 +209,14 @@ fn change(key: &str, args: &Value, live: &Snapshot) -> Result<(Request, String),
             if !a.valid(config) {
                 return Err("Use an existing profile ID from controls.".into());
             }
-            Ok((Request::Adjust(a), format!("Set the base cooling profile to {chosen}")))
+            let catalog = nocue_engine::Catalog;
+            let profile = catalog
+                .built_in()
+                .iter()
+                .chain(&config.cooling.profiles)
+                .find(|profile| profile.id == chosen)
+                .ok_or("Use an existing profile ID from controls.")?;
+            Ok((Request::Adjust(a), format!("Set the base cooling profile to {} ({chosen})", profile.name)))
         }
         "set_brightness" | "set_speed" | "set_lcd_brightness" => {
             let n = percent()?;
@@ -264,10 +280,11 @@ fn change(key: &str, args: &Value, live: &Snapshot) -> Result<(Request, String),
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Access {
     Read,
     Console,
-    Confirm(fn(&str) -> bool),
+    Confirm(fn(&str, &crate::mcp::Cancellation) -> bool),
 }
 impl Access {
     pub fn writable(&self) -> bool {
@@ -290,30 +307,67 @@ pub fn run(backend: &mut dyn Backend, access: &Access, key: &str, args: &Value) 
         };
         return Ok(json!({"pairing":result}));
     }
-    let argc = if key == "set_zone" { 2 } else { usize::from(is_write(key) && key != "clear_scene") };
+    if !is_write(key) {
+        if !args.as_object().is_some_and(|a| a.is_empty()) {
+            return Err(INVALID.into());
+        }
+        return read(key, backend.snapshot()?);
+    }
+    let prepared = prepare(backend, key, args)?;
+    if let Access::Confirm(confirm) = access {
+        let approved = confirm(&prepared.message, &crate::mcp::Cancellation::default());
+        return prepared.complete(backend, approved);
+    }
+    prepared.apply(backend)
+}
+
+pub struct Change {
+    key: String,
+    args: Value,
+    live: Snapshot,
+    request: Request,
+    pub message: String,
+}
+
+pub fn prepare(backend: &mut dyn Backend, key: &str, args: &Value) -> Result<Change, String> {
+    let argc = if key == "set_zone" { 2 } else { usize::from(key != "clear_scene") };
     if args.as_object().is_none_or(|a| a.len() != argc) {
         return Err(INVALID.into());
     }
     let live = backend.snapshot()?;
-    if !is_write(key) {
-        return read(key, live);
+    if live.read_only && key == "identify" {
+        return Err("The service is read-only and cannot flash a device.".into());
     }
     let (request, message) = change(key, args, &live)?;
-    if let Access::Confirm(confirm) = access {
-        if !confirm(&message) {
+    Ok(Change { key: key.to_owned(), args: args.clone(), live, request, message })
+}
+
+impl Change {
+    pub fn complete(self, backend: &mut dyn Backend, approved: bool) -> Result<Value, String> {
+        if !approved {
             return Err("No permission was given. Nothing was changed.".into());
         }
         // A saved scene or curve might change while the user is considering the prompt.
         let now = backend.snapshot()?;
-        if live.connection != now.connection {
+        if self.live.connection != now.connection || self.live.read_only != now.read_only {
             return Err("The service reconnected during confirmation. Review the current devices and try again.".into());
         }
-        if live.config != now.config || change(key, args, &now)? != (request.clone(), message) {
+        if self.live.config != now.config || change(&self.key, &self.args, &now)? != (self.request.clone(), self.message.clone()) {
             return Err("Settings changed while awaiting confirmation. Review them before retrying.".into());
         }
+        self.apply(backend)
     }
-    backend.apply(request, live.connection)?;
-    Ok(json!({"accepted":true,"action":key,"arguments":args}))
+
+    fn apply(self, backend: &mut dyn Backend) -> Result<Value, String> {
+        backend.apply(self.request, self.live.connection)?;
+        let mut reply = json!({"accepted":true,"action":self.key,"arguments":self.args,"readOnly":self.live.read_only});
+        if self.live.read_only {
+            reply["saved"] = json!(true);
+            reply["hardwareApplied"] = json!(false);
+            reply["message"] = json!("Preference saved. The service monitors devices only.");
+        }
+        Ok(reply)
+    }
 }
 
 pub fn parse(words: &[String]) -> Result<(String, Value), String> {

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Draws a scene. The screen is round, so everything stays inside the circle; the corners are never seen.
-use nocue_core::{
-    color::Rgb,
-    screen::{SCREEN_SIZE as SIZE, Typeface},
-};
+use nocue_core::{color::Rgb, screen::SCREEN_SIZE as SIZE};
 
 use crate::{
     arc::Arc,
@@ -11,7 +8,7 @@ use crate::{
     clock::Clock,
     design::{Layers, Stamps},
     dial::{Dial, HEAT_STEPS, STEPS},
-    letters::{HEIGHT, Letters},
+    letters::HEIGHT,
     media::over,
     palette::Palette,
     scene::{Face, Scene},
@@ -19,7 +16,6 @@ use crate::{
 };
 
 pub struct Painter {
-    letters: Letters,
     still: Still,
     stamps: Stamps,
     layers: Layers,
@@ -46,7 +42,7 @@ impl Still {
 
 impl Painter {
     pub fn new() -> Self {
-        Self { letters: Letters::load(Typeface::Plain), still: Still::default(), stamps: Stamps::default(), layers: Layers::default() }
+        Self { still: Still::default(), stamps: Stamps::default(), layers: Layers::default() }
     }
 
     /// `picture` is premultiplied, and only used by the faces that show one.
@@ -76,8 +72,9 @@ impl Painter {
     }
 
     fn message(&self, canvas: &mut Canvas, p: &Palette, [what, advice]: [&str; 2]) {
-        self.letters.words(canvas, what, [MIDDLE, 226.0], 46.0, 360.0, p.text);
-        self.letters.words(canvas, advice, [MIDDLE, 278.0], 32.0, 340.0, p.muted);
+        let letters = self.stamps.plain();
+        letters.words(canvas, what, [MIDDLE, 226.0], 46.0, 360.0, p.text);
+        letters.words(canvas, advice, [MIDDLE, 278.0], 32.0, 340.0, p.muted);
     }
 
     fn gauge(&mut self, canvas: &mut Canvas, p: &Palette, dial: &Dial) {
@@ -121,9 +118,10 @@ impl Painter {
             let inner = if tick == *second { 199.0 } else { 205.0 };
             canvas.line(at(219.0), at(inner), 6.0, shade::mix(p.track, p.accent, bright));
         }
-        self.letters.words(canvas, half_day, [MIDDLE, 126.0], 32.0, 120.0, p.for_words(p.accent));
-        self.letters.figures(canvas, time, [MIDDLE, 214.0], 156.0, p.text);
-        self.letters.words(canvas, date, [MIDDLE, 330.0], 36.0, 300.0, p.muted);
+        let letters = self.stamps.plain();
+        letters.words(canvas, half_day, [MIDDLE, 126.0], 32.0, 120.0, p.for_words(p.accent));
+        letters.figures(canvas, time, [MIDDLE, 214.0], 156.0, p.text);
+        letters.words(canvas, date, [MIDDLE, 330.0], 36.0, 300.0, p.muted);
     }
 
     /// The picture matters most here, so the reading is small and stays below the middle.
@@ -155,28 +153,30 @@ impl Painter {
         };
         let hang = match dial.unit {
             "°" => 0.2,
+            "V" | "A" => 0.28,
             "%" => 0.36,
             "W" => 0.4,
             _ => 0.0,
         };
-        let width = self.letters.width(value);
+        let letters = self.stamps.plain();
+        let width = letters.width(value);
         let size = size.min(room / (width + 2.0 * (1.0 - PULL) * hang));
         let x = MIDDLE - hang * PULL * size;
-        self.letters.figures(canvas, value, [x, y], size, p.text);
+        letters.figures(canvas, value, [x, y], size, p.text);
 
         let (right, top) = (x + width / 2.0 * size, y - HEIGHT * size / 2.0);
         if dial.unit == "°" {
             canvas.ring([right + size * 0.1, top + size * 0.095], size * 0.072, size * 0.047, p.muted);
         } else if hang > 0.0 {
             let small = size * 0.36;
-            self.letters.unit(canvas, dial.unit, [right + size * 0.04, top + HEIGHT * small], small, p.muted);
+            letters.unit(canvas, dial.unit, [right + size * 0.04, top + HEIGHT * small], small, p.muted);
         }
     }
 
     /// Longer units have no room beside the number and go with the name.
     fn label(&self, canvas: &mut Canvas, dial: &Dial, baseline: f32, size: f32, room: f32, color: Rgb) {
         let text = if dial.unit.chars().count() > 1 { format!("{} {}", dial.label, dial.unit) } else { dial.label.clone() };
-        self.letters.words(canvas, &text, [MIDDLE, baseline], size, room, color);
+        self.stamps.plain().words(canvas, &text, [MIDDLE, baseline], size, room, color);
     }
 }
 
@@ -192,3 +192,10 @@ fn fill(canvas: &mut Canvas, p: &Palette, dial: &Dial, color: Rgb, arc: &Arc) {
 }
 
 const _: () = assert!(SIZE == 480, "The faces are laid out for this size.");
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn new_painters_share_the_desktop_font() {
+    let (first, second) = (Painter::new(), Painter::new());
+    assert!(std::ptr::eq(first.stamps.plain(), second.stamps.plain()));
+}

@@ -11,13 +11,35 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Location {
+    Pci(u32, u32, u32),
+    Luid(i32, u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
     pub vendor: u32,
-    pub luid: (i32, u32),
+    pub device: u32,
+    pub location: Location,
     pub physical: u32,
 }
 
+impl Key {
+    pub(super) fn new(vendor: u32, device: u32, pci: Option<(u32, u32, u32)>, luid: (i32, u32), physical: u32) -> Self {
+        // A LUID belongs to this instance of the driver. Prefer the physical address across a reset.
+        let location = match pci {
+            Some((bus @ 0..=255, slot @ 0..=31, function @ 0..=7)) => Location::Pci(bus, slot, function),
+            _ => Location::Luid(luid.0, luid.1),
+        };
+        Self { vendor, device, location, physical }
+    }
+}
+
 pub(super) type Probes = BTreeMap<Key, Box<dyn Fn() -> Option<u32> + Send>>;
+
+fn temperature(raw: Option<u32>) -> Option<f64> {
+    raw.filter(|raw| (1..=1500).contains(raw)).map(|raw| f64::from(raw) / 10.0)
+}
 
 pub(super) struct Windows<F> {
     first: usize,
@@ -33,31 +55,59 @@ impl<F: FnMut() -> Probes> Windows<F> {
         Self { first, covered, enumerate, scanned: None, probes: Probes::new(), slots: BTreeMap::new() }
     }
 
-    fn read_at(&mut self, values: &mut Values, now: Instant) {
+    pub(super) fn scan(&mut self, now: Instant) {
         if self.scanned.is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(30)) {
             self.probes = (self.enumerate)();
-            self.probes.retain(|key, _| !self.covered.contains(&(key.vendor, true)));
             self.scanned = Some(now);
         }
+    }
+
+    pub(super) fn count(&self, vendor: u32) -> usize {
+        self.probes.keys().filter(|key| key.vendor == vendor).count()
+    }
+
+    pub(super) fn single(&self, vendor: u32) -> Option<Key> {
+        let mut matches = self.probes.keys().filter(|key| key.vendor == vendor);
+        let key = *matches.next()?;
+        matches.next().is_none().then_some(key)
+    }
+
+    pub(super) fn fallback(&self, key: Key) -> Option<f64> {
+        if self.single(key.vendor)? != key {
+            return None;
+        }
+        temperature(self.probes.get(&key)?())
+    }
+
+    pub(super) fn configure(&mut self, first: usize, covered: [(u32, bool); 3]) {
+        self.first = first;
+        self.covered = covered;
+    }
+
+    pub(super) fn read_at(&mut self, values: &mut Values, now: Instant) {
+        self.scan(now);
         // A removed board leaves a hole. Reordering adapters must never redirect a saved curve to its neighbour.
         for info in self.slots.values() {
             values.remove(&info.id);
         }
         for (&key, probe) in &self.probes {
-            let Some(raw @ 1..=1500) = probe() else { continue };
+            if self.covered.contains(&(key.vendor, true)) {
+                continue;
+            }
+            let Some(celsius) = temperature(probe()) else { continue };
             let count = self.slots.len();
             if count == MAX_CARDS && !self.slots.contains_key(&key) {
                 continue;
             }
             let info = self.slots.entry(key).or_insert_with(|| Metric::Temperature.info(self.first + count));
-            record(values, &info.id, Some(f64::from(raw) / 10.0));
+            record(values, &info.id, Some(celsius));
         }
     }
 }
 
 impl<F: FnMut() -> Probes + Send> SensorSource for Windows<F> {
     fn sensors(&self) -> Vec<SensorInfo> {
-        self.probes.keys().filter_map(|key| self.slots.get(key).cloned()).collect()
+        self.slots.values().cloned().collect()
     }
 
     fn read_into(&mut self, values: &mut Values) {
@@ -71,7 +121,7 @@ mod tests {
     use nocue_core::sensor::ids;
 
     fn probe(probes: &mut Probes, luid: u32, physical: u32, raw: Option<u32>) {
-        probes.insert(Key { vendor: 0x8086, luid: (0, luid), physical }, Box::new(move || raw));
+        probes.insert(Key::new(0x8086, 1, None, (0, luid), physical), Box::new(move || raw));
     }
 
     #[test]
@@ -97,12 +147,32 @@ mod tests {
         assert_eq!(win.sensors().len(), 2);
         win.read_at(&mut values, start + Duration::from_secs(30));
         assert!(!values.contains_key(ids::GPU_TEMPERATURE));
-        assert!(win.sensors().iter().all(|s| s.id != ids::GPU_TEMPERATURE));
+        assert!(win.sensors().iter().any(|s| s.id == ids::GPU_TEMPERATURE));
         assert_eq!(values["gpu.2.temperature"], 45.5);
         assert_eq!(values["gpu.3.temperature"], 60.0);
         win.read_at(&mut values, start + Duration::from_secs(60));
         assert_eq!(values[ids::GPU_TEMPERATURE], 57.8);
         assert_eq!(values["gpu.3.temperature"], 60.0);
+    }
+
+    #[test]
+    fn a_driver_reset_changes_the_luid_but_not_a_pci_adapters_temperature_id() {
+        let mut generation = 0;
+        let mut win = Windows::new(1, [(0, false); 3], || {
+            generation += 1;
+            let mut probes = Probes::new();
+            let key = Key::new(0x8086, 0x1234, Some((5, 4, 1)), (0, generation), 0);
+            let value = 510 + generation;
+            probes.insert(key, Box::new(move || Some(value)));
+            probes
+        });
+        let start = Instant::now();
+        let mut values = Values::new();
+        for i in 0..4 {
+            win.read_at(&mut values, start + Duration::from_secs(30 * i));
+            assert_eq!(win.sensors().len(), 1);
+            assert_eq!(values[ids::GPU_TEMPERATURE], (511 + i) as f64 / 10.0);
+        }
     }
 
     #[test]
@@ -116,7 +186,7 @@ mod tests {
             let mut probes = Probes::new();
             let raw = raw.clone();
             probes.insert(
-                Key { vendor: 0x8086, luid: (0, 1), physical: 0 },
+                Key::new(0x8086, 1, None, (0, 1), 0),
                 Box::new(move || {
                     let sample = raw.load(Ordering::Relaxed);
                     (sample != 0).then_some(sample)
@@ -139,7 +209,7 @@ mod tests {
     fn vendor_readings_survive_and_unavailable_or_implausible_readings_are_omitted() {
         let mut win = Windows::new(2, [(0x10de, true), (0x1002, false), (0x8086, false)], || {
             let mut probes = Probes::new();
-            let nvidia = Key { vendor: 0x10de, luid: (0, 1), physical: 0 };
+            let nvidia = Key::new(0x10de, 1, None, (0, 1), 0);
             probes.insert(nvidia, Box::new(|| panic!("already covered by NVML")));
             for (index, raw) in [None, Some(0), Some(1501), Some(u32::MAX), Some(630)].into_iter().enumerate() {
                 probe(&mut probes, 9, index as u32, raw);

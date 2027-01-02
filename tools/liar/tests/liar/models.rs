@@ -222,7 +222,8 @@ impl Model {
             info.output_len = 0;
             if self.kind == Legacy {
                 info.interface = Some(0);
-                info.usage_page = 0xff00;
+                info.usage_page = 0xff00 | u16::from(self.legacy_class());
+                info.usage = 2;
                 info.input_len = if self.legacy_class() == 0xc1 { 10 } else { 21 };
             } else {
                 info.interface = Some(2);

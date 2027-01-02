@@ -35,7 +35,7 @@ const STUBBORN: u8 = 5;
 
 /// Decides by the first byte.
 #[derive(Default)]
-struct Loader {
+pub(super) struct Loader {
     gate: Gate,
     at_work: AtomicUsize,
     most_at_work: AtomicUsize,

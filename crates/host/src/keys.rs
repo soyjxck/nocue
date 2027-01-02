@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys that report to noCUE, and whoever presses something for them. Nothing here learns what the user types: only extra keys report, and none
 //! of them is ever written to the log.
-use crate::{attempt, lighting::AWAY, lock, ms, options, platform, spawn, supervisor::Run, telemetry::Hub, time::Retry};
+use crate::{attempt, lighting::unplugged, lock, ms, options, platform, spawn, supervisor::Run, telemetry::Hub, time::Retry};
 use nocue_core::{
     device::{DeviceResult, Family, Found},
     key::{Hands, KeyChange, KeyDevice, KeyJobs, KeyNews},
@@ -18,6 +18,7 @@ use std::{
 
 /// How long to wait for a key before looking whether everything is still as it was. A device waits for two seconds.
 const TURN: Duration = ms(400);
+const SETTINGS: &str = "key-settings";
 
 /// Everybody who can press keys, and which keys are to report to them.
 #[derive(Default)]
@@ -62,7 +63,11 @@ impl Keys {
                     let mut listener =
                         Listener { hub: self.hub.clone(), family: family.clone(), found, session: self.session, down: BTreeMap::new() };
                     let run = run.clone();
-                    match spawn("keys", move || listener.work(&run)) {
+                    let running = self.hub.devices_running.clone();
+                    match spawn("keys", move || {
+                        let _running = running;
+                        listener.work(&run)
+                    }) {
                         Ok(thread) => _ = self.threads.insert(id, thread),
                         Err(e) => self.hub.log.problem(&format!("Windows has no thread for some of the keys. {e}")),
                     }
@@ -85,6 +90,7 @@ struct Listener {
 impl Listener {
     fn work(&mut self, run: &Run) {
         let mut retry = Retry::default();
+        let mut was_there = false;
         while !run.stop.is_requested() {
             if !retry.ready(self.hub.clock.now()) {
                 run.stop.wait(ms(200));
@@ -94,12 +100,12 @@ impl Listener {
             let result = attempt(|| self.listen(&mut opened, &mut retry, run));
             let _ = attempt(|| self.let_go());
             lock(&self.hub.keys).remove(&self.found.id);
+            self.hub.alert_of(&self.found.id, SETTINGS, None);
+            was_there |= opened.is_some();
             if matches!(result, Some(Ok(false))) {
-                if self.found.parent.is_none() {
-                    // It was unplugged. Whoever looks for devices starts again with it when it is back.
+                if unplugged(&mut retry, self.hub.clock.now(), self.found.parent.is_some(), was_there) {
                     return;
                 }
-                retry.later(self.hub.clock.now(), AWAY);
                 continue;
             }
             if let Some(device) = opened {
@@ -129,24 +135,31 @@ impl Listener {
     fn listen(&mut self, opened: &mut Option<Arc<dyn KeyDevice>>, retry: &mut Retry, run: &Run) -> DeviceResult<bool> {
         let id = self.found.id.clone();
         let hub = self.hub.clone();
-        let mut options: Options = lock(&hub.settings).config.devices.get(&id).map(|d| d.options.clone()).unwrap_or_default();
+        let options: Options = lock(&hub.settings).config.devices.get(&id).map(|d| d.options.clone()).unwrap_or_default();
         *opened = self.family.open(&id, &options, &Limit::new(ms(3000), &run.stop))?;
         let Some(device) = opened.clone() else { return Ok(false) };
+        let mut options = options::Tracker::new(options);
         self.found.name.clone_from(&device.identity().name);
         let keys = device.keys().to_vec();
         let kind = device.kind().unwrap_or(nocue_core::state::DeviceKind::Accessory);
-        let state = DeviceState { keys: keys.clone(), parent: self.found.parent.clone(), ..hub.connected(kind, device.identity(), &[]) };
+        let state = DeviceState {
+            options: device.options(),
+            keys: keys.clone(),
+            parent: self.found.parent.clone(),
+            ..hub.connected(kind, device.identity(), &[])
+        };
         lock(&hub.keys).insert(id.clone(), state);
         let names: BTreeSet<_> = keys.iter().map(|key| key.id.clone()).collect();
         let mut taken: Option<BTreeSet<String>> = None;
         while !run.stop.is_requested() {
             let wanted = lock(&hub.settings).config.devices.get(&id).map(|d| d.options.clone()).unwrap_or_default();
-            if wanted != options {
-                // For a device whose settings belong to its keys. All others say that they have none.
-                let change = options::follow(&*device, &options, &wanted, &Limit::new(ms(1000), &run.stop));
-                options = wanted;
+            if let Some(change) = options.live(&*device, wanted, &hub, SETTINGS, &run.stop) {
                 if change.reopens {
                     return Ok(true);
+                }
+                let shown = device.options();
+                if let Some(state) = lock(&hub.keys).get_mut(&id) {
+                    state.options = shown;
                 }
             }
             let Some((hands, jobs)) = hub.desk.of((self.session)(), &id) else {

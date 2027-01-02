@@ -19,7 +19,7 @@ The app and service use Rust. The optional [dashboard](INTEGRATIONS.md) runs in 
 | `board` | PawnIO, memory lighting, and the sensors of the PC | Windows calls only |
 | `audio` | Windows playback routing, stereo processing and single-output EQ | Windows calls only in `native.rs` and its `native/driver_eq` module |
 | `screen` | Draws the pump screen picture and decodes the user's pictures, with pure Rust decoders | forbidden |
-| `ipc` | Named pipe: protocol, server and client | Windows calls only |
+| `ipc` | Named pipe on Windows and local socket on Linux | Windows calls and Linux peer credentials through libc getsockopt only |
 | `store` | Data folder, settings, media library, log, and in the registry which coolers noCUE may control | Windows calls only |
 | `host` | The service's insides: loops, safety, power events, installing the service | Windows calls only |
 | `service` | The service program: connects the parts above. Written by the lead | forbidden |
@@ -152,7 +152,7 @@ only reads the cooler's sensors while iCUE hangs: it sounds just like one that c
 - Only SYSTEM and administrators get at the data folder, not even for looking: whoever can open a file can keep others from opening it, or have Windows make them wait for ever.
   If somebody was given rights to it, which Explorer offers, it takes them back at the next start. Nobody waits longer than a few seconds for the folder or its lock.
 - **Any** program called `iCUE.exe` counts as iCUE, wherever it is, so any such program can suspend normal control. An iCUE that
-  noCUE does not recognise because of its folder would fight with it over the cooler. Only what lies in Corsair's folder in Program Files is ever ended.
+  noCUE does not recognise because of its folder would fight with it over the cooler. noCUE never forces iCUE to exit. Use Quit in the iCUE tray menu so that iCUE can release its devices.
 - What a key does instead of the usual is kept by the app, for each user of the PC, and only the app presses anything. The service knows no more than which extra keys are to report, and tells
   only the app in the session that the PC shows. Otherwise one user could have keys pressed in the session of another. Keys that type by themselves never report to anybody.
 - Setup runs nothing out of its folder for temporary files, which lies in one that belongs to the user. It moves a program to Program Files first and checks it there.

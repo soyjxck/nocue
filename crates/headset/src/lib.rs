@@ -27,7 +27,7 @@ use nocue_core::{
 };
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -66,6 +66,10 @@ enum Transport {
 struct Stream {
     job: Option<Job>,
     earcups: Option<bool>,
+    restore_earcups: bool,
+    // The lighting handle owns the settings on lit models. Poll them from
+    // the meter without giving the host two competing copies to save.
+    settings: Weak<Mutex<Vec<DeviceOption>>>,
     firmware: Option<String>,
     media: events::MediaActivity,
 }
@@ -128,6 +132,7 @@ impl Headset {
         if online != self.online() {
             self.generation.fetch_add(1, Ordering::AcqRel);
             stream.firmware = None;
+            stream.settings = Weak::new();
             if mismatch.is_some()
                 && let Some(job) = stream.job.take()
             {
@@ -193,16 +198,19 @@ impl Headset {
     }
 
     fn release(&self, stream: &mut Stream, limit: &Limit) -> DeviceResult<()> {
+        // An attempted write may have taken effect even when it failed.
+        // Forget the frame before any fallible cleanup, but keep the handback due.
+        stream.earcups = None;
         limit.check()?;
         if let Some(job) = stream.job.take() {
             job.release(limit)?;
         }
-        if stream.earcups == Some(false)
+        if stream.restore_earcups
             && let Transport::Classic(hid) = &self.transport
         {
             classic::earcups(&**hid, true, limit)?;
         }
-        stream.earcups = None;
+        stream.restore_earcups = false;
         Ok(())
     }
 
@@ -241,7 +249,7 @@ struct Handle {
     headset: Mutex<Option<Arc<Headset>>>,
     generation: u64,
     zones: Vec<LedZone>,
-    options: Mutex<Vec<DeviceOption>>,
+    options: Arc<Mutex<Vec<DeviceOption>>>,
     events: Option<Box<dyn HidConnection>>,
     mic_observed: AtomicBool,
 }
@@ -260,7 +268,7 @@ impl Handle {
         Ok(())
     }
 
-    fn configure(&self, dev: &Headset, wanted: &Options, limit: &Limit) -> DeviceResult<()> {
+    fn configure(&self, family: &HeadsetFamily, dev: &Headset, wanted: &Options, limit: &Limit) -> DeviceResult<()> {
         if self.role == Role::Receiver {
             return dev.probe(limit).map(|_| ());
         }
@@ -269,10 +277,11 @@ impl Handle {
         }
         let mut options = vec![];
         if let Transport::Bragi(device) = &dev.transport {
-            let _turn = dev.turn(limit)?;
+            let mut stream = dev.turn(limit)?;
             self.check(dev)?;
             options = bragi::options(dev.model, device.wire(), limit)?;
             if dev.model.lights() {
+                stream.settings = Arc::downgrade(&self.options);
                 options.push(DeviceOption {
                     id: "lights".into(),
                     name: "Lights by noCUE (mute and volume controls may stop working)".into(),
@@ -317,9 +326,11 @@ impl Handle {
             options.sort_by_key(|o| o.id != "sidetone");
         }
         for option in options {
-            if let Some(value) = wanted.get(&option.id).filter(|v| option.kind.fits(v) && **v != option.value) {
+            if let Some(value) = wanted.get(&option.id).filter(|v| option.kind.fits(v) && **v != option.value)
+                && (!option.is_kept || family.may_restore(&self.identity.id, &option.id))
+            {
                 match self.set_option(&option.id, value, limit) {
-                    Err(e) if e.fault == Fault::NotAllowed => continue,
+                    Err(e) if matches!(e.fault, Fault::NotAllowed | Fault::BadReply) => continue,
                     other => other?,
                 }
             }
@@ -347,17 +358,18 @@ impl Device for Handle {
         if !lock(&self.options).iter().any(|o| o.id == id && o.kind.fits(value)) {
             return Err(bragi::invalid());
         }
-        if id == "lights" {
-            if *value == OptionValue::Switch(false) {
-                dev.release(&mut stream, limit)?;
-            }
-        } else if !matches!(id, "mic_unmuted_light" | "live_brightness")
+        if !matches!(id, "lights" | "mic_unmuted_light" | "live_brightness")
             && let Transport::Bragi(device) = &dev.transport
         {
             bragi::change(dev.model, device, id, value, limit)?;
         }
         if let Some(option) = lock(&self.options).iter_mut().find(|o| o.id == id) {
             option.value = value.clone();
+        }
+        // Once consent is withdrawn even a lost handback reply must not
+        // allow the following frame to acquire software mode again.
+        if id == "lights" && *value == OptionValue::Switch(false) {
+            dev.release(&mut stream, limit)?;
         }
         Ok(())
     }
@@ -401,7 +413,19 @@ impl MeterDevice for Handle {
         self.check(&dev)?;
         let mut values = match &dev.transport {
             Transport::Consumer(hid) => return stream.media.read(&**hid, limit),
-            Transport::Bragi(device) => bragi::readings(dev.model, device.wire(), limit)?,
+            Transport::Bragi(device) => {
+                let values = bragi::readings(dev.model, device.wire(), limit)?;
+                let settings = if dev.model.lights() { stream.settings.upgrade() } else { Some(self.options.clone()) };
+                if let Some(settings) = settings
+                    && limit.remaining() > Duration::from_millis(150)
+                {
+                    let short = limit.at_most(Duration::from_millis(120));
+                    // On XT, muting the microphone can temporarily disable sidetone.
+                    let muted = dev.model.series == Series::Xt && !values.iter().any(|v| v.id == "muted" && v.value == 0.0);
+                    bragi::refresh(dev.model, device.wire(), &settings, muted, &short)?;
+                }
+                values
+            }
             Transport::Classic(hid) if dev.model.series == Series::Hs80Usb => {
                 return Ok(events::microphone(&**hid, dev.model, &self.mic_observed, limit)?.into_iter().collect());
             }
@@ -440,11 +464,13 @@ impl LightingDevice for Handle {
             Transport::Classic(hid) => {
                 let on = frame.first() != Some(&Rgb::BLACK);
                 if stream.earcups != Some(on) {
-                    stream.earcups = Some(on);
+                    stream.restore_earcups |= !on;
                     if let Err(e) = classic::earcups(&**hid, on, limit) {
                         let _ = dev.release(&mut stream, &cleanup());
                         return Err(e);
                     }
+                    stream.earcups = Some(on);
+                    stream.restore_earcups = !on;
                 }
             }
             Transport::Bragi(device) => {

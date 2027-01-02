@@ -5,7 +5,6 @@ use std::{
     panic::AssertUnwindSafe,
     sync::atomic::AtomicUsize,
     thread,
-    time::Instant,
 };
 
 use super::*;
@@ -82,6 +81,47 @@ fn timeouts_drain_before_reuse() {
     server.write_all(&[7, 8, 9]).unwrap();
     assert_eq!(client.read(&mut buf, &limit()).unwrap(), 3);
     assert_eq!(&buf[..3], [7, 8, 9]);
+}
+
+#[test]
+fn completed_input_survives_a_stop_before_the_wait() {
+    let (mut server, client) = pair(65);
+    let stop = Stop::new();
+    let limit = Limit::new(Duration::from_secs(2), &stop);
+    native::ON_PENDING.set(Some(Box::new(move || {
+        server.write_all(&[42; 65]).unwrap();
+        stop.request();
+    })));
+    let mut report = [0; 65];
+    assert_eq!(client.read(&mut report, &limit).unwrap(), 65);
+    assert_eq!(report, [42; 65]);
+    assert!(limit.is_stopped());
+}
+
+#[test]
+fn short_read_timeouts_do_not_lose_numbered_reports() {
+    let (mut server, client) = pair(65);
+    let writer = thread::spawn(move || {
+        for number in 0u8..48 {
+            thread::sleep(Duration::from_millis(10 + u64::from(number % 5)));
+            server.write_all(&[number; 65]).unwrap();
+        }
+        server
+    });
+    let overall = limit();
+    for number in 0u8..48 {
+        let mut report = [0; 65];
+        loop {
+            overall.check().unwrap();
+            match client.read(&mut report, &overall.at_most(Duration::from_millis(12))) {
+                Ok(65) => break,
+                Err(error) if error.fault == Fault::Timeout => {}
+                other => panic!("unexpected report {other:?}"),
+            }
+        }
+        assert_eq!(report, [number; 65]);
+    }
+    drop(writer.join().unwrap());
 }
 
 #[test]
@@ -183,7 +223,7 @@ fn dropping_external_reference_keeps_the_read_alive_until_completion() {
 fn panic_unwinds_through_cancel_and_drain() {
     let (mut server, client) = pair(65);
     let mut buf = [0; 65];
-    native::PANIC_ON_PENDING.with(|p| p.set(true));
+    native::ON_PENDING.set(Some(Box::new(|| panic!("simulated panic during a pending transfer"))));
     assert!(std::panic::catch_unwind(AssertUnwindSafe(|| client.read(&mut buf, &limit()))).is_err());
     server.write_all(&[74]).unwrap();
     assert_eq!(client.read(&mut buf, &limit()).unwrap(), 1);
@@ -236,6 +276,90 @@ fn interface_numbers_are_hex_and_optional() {
     assert_eq!(hex(r"\\?\hid#vid_1b1c&pid_0c39#x", "&mi_", 2), None);
     assert_eq!(hex("dev&mi_Fa", "&mi_", 2), Some(250));
     assert_eq!(hex("dev&mi_€", "&mi_", 2), None);
+}
+
+#[test]
+fn serial_is_retried_only_until_it_is_known_or_three_attempts_have_failed() {
+    let mut attempts = [None, Some(String::new()), Some("ABC".to_owned())].into_iter();
+    assert_eq!(native::read_serial(|| attempts.next().unwrap()).as_deref(), Some("ABC"));
+    let mut attempts = 0;
+    assert_eq!(
+        native::read_serial(|| {
+            attempts += 1;
+            None
+        }),
+        None
+    );
+    assert_eq!(attempts, 3);
+    let mut once = Some("first".to_owned());
+    assert_eq!(native::read_serial(|| Some(once.take().unwrap())).as_deref(), Some("first"));
+}
+
+fn keyboard(path: &str, vendor_id: u16) -> Option<HidInfo> {
+    Some(HidInfo {
+        path: path.into(),
+        vendor_id,
+        product_id: 1,
+        interface: None,
+        usage_page: 1,
+        usage: 1,
+        input_len: 65,
+        output_len: 65,
+        feature_len: 0,
+        serial: Some(path.to_owned()),
+    })
+}
+
+#[test]
+fn overlapping_scans_preserve_known_serials_and_share_the_first_complete_inspection() {
+    let hid = WindowsHid::new();
+    let old = hid.list(1, false, || Ok(vec!["keyboard".into()])).unwrap().devices(keyboard);
+    let list = || hid.list(1, false, || Ok(vec!["keyboard".into(), "mouse".into()])).unwrap();
+    let (started, waiting) = std::sync::mpsc::channel();
+    let (resume, blocked) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        let first = scope.spawn(move || {
+            list().devices(|path, vendor| {
+                assert_eq!(path, "mouse");
+                started.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+                Some(HidInfo { serial: None, ..keyboard(path, vendor).unwrap() })
+            })
+        });
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let second = list().devices(|path, vendor| {
+            assert_eq!(path, "mouse");
+            keyboard(path, vendor)
+        });
+        resume.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), second);
+        assert_eq!(second[0], old[0]);
+        assert_eq!(second[1].serial.as_deref(), Some("mouse"));
+        assert_eq!(list().devices(|_, _| panic!("reopened a known path")), second);
+    });
+}
+
+#[test]
+fn only_peripherals_reuse_paths_and_firmware_refreshes_the_descriptor() {
+    let paths = || Ok(vec!["keyboard".into()]);
+    let hid = WindowsHid::for_peripherals();
+    let first = hid.list(1, false, paths).unwrap();
+    assert_eq!(first.devices(keyboard).len(), 1);
+    let again = hid.list(1, false, || panic!("listed twice")).unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    let refreshed = hid.list(1, true, paths).unwrap();
+    let new = refreshed.devices(|path, vendor| Some(HidInfo { product_id: 2, ..keyboard(path, vendor).unwrap() }));
+    assert_eq!(new[0].product_id, 2);
+    assert_eq!(hid.list(1, false, paths).unwrap().devices(keyboard), new);
+    assert_eq!(hid.list(2, false, paths).unwrap().devices(keyboard)[0].vendor_id, 2);
+
+    let cooler = WindowsHid::new();
+    let unreadable =
+        cooler.list(1, false, paths).unwrap().devices(|path, vendor| Some(HidInfo { input_len: 0, ..keyboard(path, vendor).unwrap() }));
+    assert_eq!(unreadable[0].input_len, 0);
+    assert_eq!(cooler.list(1, false, paths).unwrap().devices(keyboard)[0].input_len, 65);
+    assert!(cooler.list(1, false, || Ok(vec![])).unwrap().devices(keyboard).is_empty());
+    assert_eq!(cooler.list(1, false, paths).unwrap().devices(|_, _| None), vec![]);
 }
 
 #[test]

@@ -21,9 +21,17 @@ impl Service {
 
     fn take(&mut self, request: &Request, now: Now) -> Option<NoCueConfig> {
         match request {
-            Request::Cued(ids) => {
-                let since = |id: &String| self.cued.iter().find(|cued| cued.id == *id).map_or(now.wall.now, |cued| cued.since);
-                self.cued = ids.iter().map(|id| Cued { id: id.clone(), since: since(id) }).collect();
+            Request::CuedSince(entries) => {
+                self.cued = entries
+                    .iter()
+                    .map(|entry| {
+                        let mut since = entry.since;
+                        if since == u64::MAX {
+                            since = self.cued.iter().find(|old| old.id == entry.id).map_or(now.wall.now, |old| old.since);
+                        }
+                        Cued { id: entry.id.clone(), since: since.min(now.wall.now) }
+                    })
+                    .collect();
                 self.is_there = true;
                 None
             }
@@ -84,7 +92,9 @@ impl Story {
                 Order::Keys(on) => self.log.push(format!("keys [{}]", on.join(" "))),
                 Order::Ask(request) => {
                     self.log.push(match &request {
-                        Request::Cued(ids) => format!("cued [{}]", ids.join(" ")),
+                        Request::CuedSince(entries) => {
+                            format!("cued [{}]", entries.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(" "))
+                        }
                         Request::ChooseScene(id) => format!("choose {id:?}"),
                         other => panic!("{other:?}"),
                     });
@@ -115,7 +125,7 @@ impl Story {
 
     fn met(&mut self, cues: &[Cue]) {
         self.pass(10);
-        let orders = self.stage.met(cues.to_vec(), self.now);
+        let orders = self.stage.met(cues.to_vec(), &[], self.now);
         self.carry_out(orders);
     }
 
@@ -230,8 +240,8 @@ fn every_new_connection_hears_what_is_up() {
     story.news();
     story.stage.disconnected();
     story.pass(5000);
-    let mut orders = story.stage.met(vec![], story.now);
-    orders.append(&mut story.stage.met(vec![Cue::Locked], story.now));
+    let mut orders = story.stage.met(vec![], &[], story.now);
+    orders.append(&mut story.stage.met(vec![Cue::Locked], &[], story.now));
     assert!(orders.iter().all(|order| matches!(order, Order::Keys(_))), "there is nobody to ask: {orders:?}");
     story.connect();
     assert_eq!(story.news(), "cued [a]");
@@ -343,6 +353,40 @@ fn a_key_brings_up_a_scene_while_it_is_down_even_one_that_is_over() {
     assert_eq!((story.news(), story.on()), (String::new(), "game".into()));
     story.hold("gone", true);
     assert_eq!(story.news(), "");
+}
+
+#[test]
+fn dismissal_survives_a_lost_service_and_a_backwards_clock() {
+    let mut story = Story::new(vec![scene("game", &[front("game.exe")])]);
+    story.met(&[front("game.exe")]);
+    story.now.wall.now -= 7_200_000;
+    story.seconds(1);
+    let corrected = story.now.wall.now;
+    story.seconds(300);
+    story.choose_elsewhere(None);
+    assert_eq!(story.on(), "");
+    story.service.cued.clear();
+    story.connect();
+    assert_eq!(story.service.cued[0].since, corrected);
+    assert_eq!(story.service.on(story.now), Vec::<String>::new());
+}
+
+#[test]
+fn on_first_look_the_programs_start_time_distinguishes_a_restart_from_a_dismissal() {
+    let running = Cue::Running("game.exe".into());
+    let mut story = Story::new(vec![scene("game", std::slice::from_ref(&running))]);
+    story.met(std::slice::from_ref(&running));
+    story.choose_elsewhere(None);
+    let choice = story.now.wall.now;
+    story.pass(5000);
+    for (start, expected) in [(choice - 1, ""), (choice + 1, "game")] {
+        story.stage = Stage::default();
+        story.connect();
+        let orders = story.stage.met(vec![running.clone()], &[(running.clone(), start)], story.now);
+        story.carry_out(orders);
+        assert_eq!(story.on(), expected);
+        assert_eq!(story.service.cued[0].since, start);
+    }
 }
 
 #[test]

@@ -2,7 +2,10 @@
 //! Every device: what it is, how it is, what the user calls it and its parts, and what can be set on it beyond cooling, lights and screens.
 //! The driver supplies every option and choice. Case lighting is grouped above the other settings.
 
+mod absent;
 mod pairing;
+#[cfg(test)]
+mod tests;
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -10,6 +13,7 @@ use nocue_core::{
     color::Rgb,
     config::{DeviceConfig, MAX_NAME},
     option::{DeviceOption, OptionKind, OptionValue},
+    scene::scene_option,
     sensor::SensorKind,
     state::{ChannelState, CoolingStatus, DeviceKind, DeviceState, SystemState},
 };
@@ -43,6 +47,8 @@ use crate::{
 
 /// A value is taken as final when nothing has moved for this long. Arrow keys and digits come faster.
 const QUIET: Duration = Duration::from_millis(600);
+/// Allow a couple of service reports for a change to reach the device.
+const READBACK: Duration = Duration::from_secs(2);
 /// A battery that should be charged soon, in percent.
 const NEARLY_EMPTY: f64 = 15.0;
 
@@ -71,6 +77,8 @@ pub struct DevicesPage {
     picked: Hsv,
     /// What the user had set, by option. The device goes on reporting that for a moment after it was taken back.
     seen: BTreeMap<String, OptionValue>,
+    /// The wanted value and the first report that disagreed with it.
+    waiting: BTreeMap<String, (OptionValue, Duration)>,
     /// What the buttons on the messages do, and the parts on show.
     fixes: Vec<(Fix, Fix)>,
     parts: Vec<Part>,
@@ -100,6 +108,7 @@ impl DevicesPage {
     pub fn disconnected(&mut self) {
         self.held = None;
         self.seen.clear();
+        self.waiting.clear();
     }
 
     // What the user does
@@ -118,6 +127,7 @@ impl DevicesPage {
         self.open = None;
         self.picking = None;
         self.seen.clear();
+        self.waiting.clear();
         self.choices.clear();
     }
 
@@ -160,15 +170,6 @@ impl DevicesPage {
         let now = cx.now();
         if let Some(device) = &self.open {
             cx.core.session.change_device(device, Pace::Click, now, |config| config.control = Some(may_control));
-        }
-    }
-
-    /// Nothing is left of a device that isn't there any more.
-    pub fn forget(&mut self, cx: &mut Cx<'_>) {
-        let now = cx.now();
-        if let Some(device) = self.open.take() {
-            cx.core.session.change_device(&device, Pace::Click, now, |config| *config = DeviceConfig::default());
-            cx.shell.tell("Its settings are gone. You can still undo this while the window is open.", now);
         }
     }
 
@@ -224,15 +225,7 @@ impl DevicesPage {
                 if !matches!(info.kind, OptionKind::Text { .. }) || !info.kind.fits(&value) {
                     return;
                 }
-                let usual = value == info.usual;
-                let now = app.core.now();
-                app.core.session.change_device(&device, Pace::Click, now, |config| {
-                    if usual {
-                        config.options.remove(&option);
-                    } else {
-                        config.options.insert(option, value);
-                    }
-                });
+                app.devices(|_, cx| store(cx, &device, &option, value, Pace::Click));
             }),
         });
     }
@@ -300,7 +293,8 @@ impl DevicesPage {
     }
 
     pub fn back_to_usual(&mut self, cx: &mut Cx<'_>, option: &str) {
-        self.held = None;
+        // Leaving another number box commits it just before this click. Let set() save that edit first.
+        self.held = self.held.take().filter(|held| held.option != option);
         if let Some(value) = self.option(&cx.core.session, option).map(|o| o.usual.clone()) {
             self.set(cx, option, value);
         }
@@ -338,47 +332,46 @@ impl DevicesPage {
             self.groups.show(cx, window, hardware);
             return;
         }
-        // Settings of something that isn't there now.
-        let is_absent = |id: &&String| hardware.devices.iter().all(|d| d.id != **id);
-        let absent: Vec<&String> = session.devices().into_iter().flat_map(BTreeMap::keys).filter(is_absent).collect();
+        // A slider redraws its page often. It doesn't need a scan of every scene's lights.
+        let connected = self.opened().and_then(|id| hardware.devices.iter().find(|d| d.id == id && d.connected));
+        let mut absent = if connected.is_some() { BTreeMap::new() } else { absent::list(session) };
         if session.hardware().is_some() {
-            self.open = self.open.take().filter(|id| absent.contains(&id) || !is_absent(&id));
+            self.open = self.open.take().filter(|id| absent.contains_key(id.as_str()) || hardware.devices.iter().any(|d| d.id == *id));
         }
         crate::firmware::show(cx.core, &data, self.opened());
-        data.set_can_undo(session.can_undo_devices());
+        data.set_can_undo(self.opened().map_or_else(|| session.can_undo_devices(), |id| session.can_undo_device(id)));
         data.set_is_open(self.open.is_some());
         data.set_last(self.last.as_deref().unwrap_or_default().into());
         if let Some(id) = self.open.clone() {
             data.set_can_flash(session.can_change() && cx.shell.flashing.is_none());
-            self.show_device(cx.core, window, &data, hardware, &id);
-            let device = hardware.devices.iter().find(|d| d.id == id && d.connected);
-            let drawn = vec![device.map(|device| looks(cx.core, hardware, device)).unwrap_or_default()];
+            self.show_device(cx.core, window, &data, hardware, &id, absent.get(id.as_str()).copied());
+            let drawn = vec![connected.map(|device| looks(cx.core, hardware, device)).unwrap_or_default()];
             data.set_has_picture(!drawn[0].shape.items.is_empty());
             let room = if hardware.channels.iter().any(|c| c.device_id == id) { Room::StageWithWords } else { Room::Stage };
             self.show_pictures(cx.core, stills, window, hardware, &[&id], drawn, room);
             return;
         }
-        // While nobody knows what is there, nothing can be missing.
-        let absent: Vec<&String> = absent.into_iter().filter(|_| !hardware.devices.is_empty()).collect();
+        // A disconnected cooler can already have a row from the service.
         let sorted: Vec<&DeviceState> = devices::sorted(hardware).into_iter().map(|(device, _)| device).collect();
-        let ids: Vec<&str> = sorted.iter().map(|d| d.id.as_str()).chain(absent.iter().map(|id| id.as_str())).collect();
         let mut drawn: Vec<Looks> = sorted.iter().map(|device| looks(cx.core, hardware, device)).collect();
-        let rows: Vec<DeviceRow> =
-            sorted.iter().zip(&drawn).map(|(device, looks)| row(session, hardware, device, !looks.shape.items.is_empty())).collect();
+        let rows: Vec<DeviceRow> = sorted
+            .iter()
+            .zip(&drawn)
+            .map(|(device, looks)| {
+                if let Some(kind) = absent.remove(device.id.as_str()) {
+                    kind.row(session, &device.id)
+                } else {
+                    row(session, hardware, device, !looks.shape.items.is_empty())
+                }
+            })
+            .collect();
+        let ids: Vec<&str> = sorted.iter().map(|d| d.id.as_str()).chain(absent.keys().copied()).collect();
         drawn.resize_with(ids.len(), Looks::default);
         self.show_pictures(cx.core, stills, window, hardware, &ids, drawn, Room::Shelf);
-        let absent = absent.into_iter().map(|id| DeviceRow {
-            id: id.as_str().into(),
-            name: session.names().device(id),
-            detail: "Not here now. Its name and settings wait for it.".into(),
-            look: Look::Other,
-            is_absent: true,
-            spoken: format!("{}, not here now", session.names().device(id)),
-            ..Default::default()
-        });
-        data.set_devices(self.devices.show(rows.into_iter().chain(absent)));
+        let extra = absent.into_iter().map(|(id, kind)| kind.row(session, id));
+        data.set_devices(self.devices.show(rows.into_iter().chain(extra)));
         let strangers = devices::strangers(hardware);
-        let has_any = !hardware.devices.is_empty() || !strangers.is_empty() || !data.get_firmware_title().is_empty();
+        let has_any = !ids.is_empty() || !strangers.is_empty() || !data.get_firmware_title().is_empty();
         data.set_strangers(strangers);
         data.set_nothing(
             match session.state().map(|s| s.cooling) {
@@ -418,15 +411,23 @@ impl DevicesPage {
         self.scenery.draw(&stage, &leds, &stills.draw(core, &screens));
     }
 
-    fn show_device(&mut self, core: &Core, window: &MainWindow, data: &DevicesData, hardware: &SystemState, id: &str) {
+    fn show_device(
+        &mut self,
+        core: &Core,
+        window: &MainWindow,
+        data: &DevicesData,
+        hardware: &SystemState,
+        id: &str,
+        absent: Option<absent::Missing>,
+    ) {
         let session = &core.session;
         let names = session.names();
         let device = hardware.devices.iter().find(|d| d.id == id);
         let own = session.devices().and_then(|all| all.get(id));
         data.set_name(names.device(id));
-        data.set_look(device.map_or(Look::Other, look));
-        data.set_facts(devices::facts(device, own, names));
-        data.set_is_absent(device.is_none());
+        data.set_look(absent.map_or_else(|| device.map_or(Look::Other, look), absent::Missing::look));
+        data.set_facts(absent.map_or_else(|| devices::facts(device, own, names), |kind| kind.facts(id)));
+        data.set_is_absent(absent.is_some());
         self.keys.show(core, data, device);
 
         let is_there = device.is_some_and(|d| d.connected);
@@ -435,7 +436,7 @@ impl DevicesPage {
         data.set_messages(self.messages.show(messages.iter().map(card)));
         data.set_is_untested(device.is_some_and(|d| is_there && !d.is_tested && !d.needs_consent));
         let may_control = own.and_then(|own| own.control).unwrap_or(device.is_some_and(|d| d.is_tested));
-        data.set_has_control(device.is_some_and(|d| devices::is_cooler(d) && !d.needs_consent));
+        data.set_has_control(absent.is_none() && device.is_some_and(|d| devices::is_cooler(d) && !d.needs_consent));
         data.set_is_controlled(may_control);
 
         let of = |channel: &&ChannelState| channel.device_id == id;
@@ -478,6 +479,10 @@ impl DevicesPage {
         let mut rows = Vec::with_capacity(options.len());
         let mut case_rows = Vec::new();
         let mut help = "";
+        let reported_at = session.report().filter(|(_, state)| is_there && state.cooling != CoolingStatus::Blocked).map(|(at, _)| at);
+        if reported_at.is_none() {
+            self.waiting.clear();
+        }
         for group in groups {
             let case = options.iter().filter(|o| o.group == group).find_map(case_help);
             let target = match case {
@@ -489,7 +494,8 @@ impl DevicesPage {
             };
             let mut heading = if case.is_some() && group == "Case lighting" { "" } else { group };
             for option in options.iter().filter(|o| o.group == group) {
-                if let Some(row) = self.option_row(window, option, own, heading) {
+                let scene = device.and_then(|d| setting_in_effect(session, d, option));
+                if let Some(row) = self.option_row(window, option, own, heading, scene, reported_at) {
                     target.push(row);
                     heading = "";
                 }
@@ -501,13 +507,36 @@ impl DevicesPage {
     }
 
     /// `None` if the driver contradicts itself.
-    fn option_row(&mut self, window: &MainWindow, option: &DeviceOption, own: Option<&DeviceConfig>, group: &str) -> Option<OptionRow> {
-        let value = self.value(option, own);
-        let notes = [
-            (option.is_kept, "Stays in the device, also without noCUE."),
-            (option.reopens, "The device starts anew when this changes, so its lights go out for a moment."),
-        ];
-        let notes: Vec<&str> = notes.into_iter().filter(|(is_it, _)| *is_it).map(|(_, note)| note).collect();
+    fn option_row(
+        &mut self,
+        window: &MainWindow,
+        option: &DeviceOption,
+        own: Option<&DeviceConfig>,
+        group: &str,
+        scene: Option<(&str, &OptionValue)>,
+        reported_at: Option<Duration>,
+    ) -> Option<OptionRow> {
+        let value = self.value(option, own, scene.is_some());
+        let mut notes = Vec::new();
+        if let Some((name, current)) = scene {
+            let setting = devices::in_words(&option.kind, current);
+            notes.push(format!("{name} sets this to {setting}. Changes here apply when no scene sets it."));
+        }
+        let wanted = scene.map_or(&value, |(_, setting)| setting);
+        if self.differs(option, wanted, reported_at) {
+            let actual = devices::in_words(&option.kind, &option.value);
+            notes.push(if actual.is_empty() {
+                "The device reports an empty value.".into()
+            } else {
+                format!("The device reports {actual}.")
+            });
+        }
+        if option.is_kept {
+            notes.push("Stays in the device, also without noCUE.".into());
+        }
+        if option.reopens {
+            notes.push("The device starts anew when this changes, so its lights go out for a moment.".into());
+        }
         let mut row = OptionRow {
             id: option.id.as_str().into(),
             group: group.into(),
@@ -553,8 +582,24 @@ impl DevicesPage {
         Some(row)
     }
 
+    /// Count time between reports, never time spent repainting a stale reading or dragging an unsent value.
+    fn differs(&mut self, option: &DeviceOption, wanted: &OptionValue, reported_at: Option<Duration>) -> bool {
+        let held = self.held.as_ref().is_some_and(|held| held.option == option.id);
+        let Some(at) = reported_at.filter(|_| !held && wanted != &option.value) else {
+            self.waiting.remove(&option.id);
+            return false;
+        };
+        if let Some((before, since)) = self.waiting.get(&option.id)
+            && before == wanted
+        {
+            return at.saturating_sub(*since) >= READBACK;
+        }
+        self.waiting.insert(option.id.clone(), (wanted.clone(), at));
+        false
+    }
+
     /// What the user is setting right now or has set, and otherwise how it is.
-    fn value(&mut self, option: &DeviceOption, own: Option<&DeviceConfig>) -> OptionValue {
+    fn value(&mut self, option: &DeviceOption, own: Option<&DeviceConfig>, in_scene: bool) -> OptionValue {
         if let Some(held) = self.held.as_ref().filter(|held| held.option == option.id) {
             return held.value.clone();
         }
@@ -562,8 +607,8 @@ impl DevicesPage {
             self.seen.insert(option.id.clone(), set.clone());
             return set.clone();
         }
-        // It was taken back, and the device doesn't know yet.
-        if self.seen.get(&option.id) == Some(&option.value) {
+        // A temporary scene value or a reset the device hasn't received yet isn't the user's usual setting.
+        if in_scene || self.seen.get(&option.id) == Some(&option.value) {
             return option.usual.clone();
         }
         self.seen.remove(&option.id);
@@ -571,15 +616,24 @@ impl DevicesPage {
     }
 }
 
-/// An option that is as usual again needs no setting.
+/// Match the service's precedence and its checks for reversible settings, including scenes from backups.
+fn setting_in_effect<'a>(session: &'a Session, device: &DeviceState, option: &DeviceOption) -> Option<(&'a str, &'a OptionValue)> {
+    session.scenes_on().find_map(|scene| {
+        let value = scene.options.get(&device.id)?.get(&option.id)?;
+        let known = scene_option(device, &option.id)?;
+        known.kind.fits(value).then_some((scene.name.as_str(), value))
+    })
+}
+
+/// A port table kept by the controller needs an explicit default on reopen to clear its previous override.
 fn store(cx: &mut Cx<'_>, device: &str, option: &str, value: OptionValue, pace: Pace) {
     let Some(info) = find(&cx.core.session, device).and_then(|d| d.options.iter().find(|o| o.id == option)) else { return };
     if !info.kind.fits(&value) {
         return;
     }
-    let (now, is_usual) = (cx.now(), value == info.usual);
+    let (now, remove) = (cx.now(), value == info.usual && !(info.is_kept && info.reopens));
     cx.core.session.change_device(device, pace, now, |config| {
-        if is_usual {
+        if remove {
             config.options.remove(option);
         } else {
             config.options.insert(option.into(), value);

@@ -11,6 +11,7 @@ fn limit() -> Limit {
 struct Board {
     stage: Option<Vec<u8>>,
     triggered: bool,
+    terminated: bool,
     stamps: Vec<Instant>,
     product: [u8; 7],
     count: usize,
@@ -85,7 +86,7 @@ impl UsbConnection for Port {
             }
             _ => panic!("forbidden AXi operation"),
         }
-        if self.1 {
+        if self.1 || board.terminated {
             response.push(0);
         }
         if let Some((n, bytes)) = &board.replace
@@ -116,7 +117,7 @@ fn open(family: &AxiFamily) -> DeviceResult<Arc<dyn MeterDevice>> {
 
 #[test]
 fn identify_before_sampling_only_global_registers() {
-    for (name, rated) in [(*b"AX760i\0", 760.0), (*b"AX860I ", 860.0), (*b"AX1200i", 1200.0), (*b"AX1500i", 1500.0)] {
+    for (name, rated) in [(*b"AX760i\0", 760.0), (*b"AX860I ", 860.0), (*b"AX1200i", 1200.0)] {
         let (family, board) = rig(name);
         assert_eq!(family.products(), [0x1c00, 0x1c02, 0x1c11]);
         let found = family.find().unwrap();
@@ -149,10 +150,29 @@ fn onboard_serial_bridge_requires_ax1500i_identity() {
     let (family, board) = rig(*b"AX1500i");
     let dev = serial(&family).unwrap().unwrap();
     assert_eq!(dev.identity().name, "AX1500i");
-    assert_eq!(dev.read(&limit()).unwrap().len(), 8);
+    let list = dev.read(&limit()).unwrap();
+    assert_eq!(list.len(), 6);
+    assert_eq!(list[4].id, "power.native");
     assert_eq!(board.lock().unwrap().count, 12);
     assert!(serial(&rig(*b"AX1200i").0).is_err());
     assert!(serial(&rig(*b"AX1600i").0).is_err());
+}
+
+#[test]
+fn serial_bridges_accept_one_zero_after_the_ack_and_each_data_record() {
+    for (port, name) in
+        [("1C00", *b"AX760i\0"), ("1C00", *b"AX860i\0"), ("1C00", *b"AX1200i"), ("1C00", *b"AX1500i"), ("1C02", *b"AX1500i")]
+    {
+        let (family, board) = rig(name);
+        board.lock().unwrap().terminated = true;
+        let dev = family.open(&format!("psu-axi:{port}@123"), &Options::new(), &limit()).unwrap().unwrap();
+        let list = dev.read(&limit()).unwrap();
+        assert_eq!(list[0].value, 230.0);
+        let rail_sum = name == *b"AX1500i";
+        assert_eq!(list[4].id, if rail_sum { "power.native" } else { "power.out" });
+        assert_eq!(list.iter().any(|m| m.id == "load"), !rail_sum);
+        assert_eq!(board.lock().unwrap().count, 12);
+    }
 }
 
 #[test]
@@ -184,7 +204,15 @@ fn malformed_product_ack_length_or_symbol_ends_the_link() {
         assert!(open(&family).is_err());
         assert_eq!(board.lock().unwrap().count, 2);
     }
-    for (step, bad) in [(3, vec![]), (3, vec![0xa9]), (3, vec![0xa8, 0]), (4, vec![0xa8, 0x55]), (4, vec![0xa8, 0xff, 0x55, 0x55, 0x55])] {
+    for (step, bad) in [
+        (3, vec![]),
+        (3, vec![0xa9]),
+        (3, vec![0xa8, 1]),
+        (3, vec![0xa8, 0, 0]),
+        (4, vec![0xa8, 0x55, 0x55, 0x55, 0x55, 1]),
+        (4, vec![0xa8, 0x55]),
+        (4, vec![0xa8, 0xff, 0x55, 0x55, 0x55]),
+    ] {
         let (family, board) = rig(*b"AX860i\0");
         let dev = open(&family).unwrap();
         board.lock().unwrap().replace = Some((step, bad));

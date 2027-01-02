@@ -17,6 +17,8 @@ use nocue_core::{
 
 use crate::{Coolers, Model, Safety, Seat, Situation, Voice, coolers::DEAF};
 
+mod identities;
+
 struct Toy(Safety, Arc<AtomicUsize>, Meanwhile);
 
 /// What happens while a cooler is being handed back.
@@ -32,8 +34,8 @@ impl Model for Toy {
     fn describe(&self, _: &HidInfo) -> String {
         "Toy".into()
     }
-    fn is_tested(&self, _: &HidInfo) -> bool {
-        false
+    fn is_tested(&self, info: &HidInfo) -> bool {
+        info.product_id == 0x0c32
     }
     fn prefix(&self) -> &str {
         "toy"
@@ -61,6 +63,7 @@ impl Model for Toy {
 #[derive(Default)]
 struct Usb {
     devices: Mutex<Vec<HidInfo>>,
+    scan_failed: AtomicBool,
     opened: AtomicUsize,
     /// Another program talks to every cooler, and Windows copies the replies to everybody.
     is_busy: Arc<AtomicBool>,
@@ -68,6 +71,9 @@ struct Usb {
 }
 impl HidSystem for Usb {
     fn enumerate(&self, _: u16) -> DeviceResult<Vec<HidInfo>> {
+        if self.scan_failed.load(SeqCst) {
+            return Err(DeviceError::lost("Simulated enumeration failure."));
+        }
         Ok(self.devices.lock().unwrap().clone())
     }
     fn open(&self, info: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {

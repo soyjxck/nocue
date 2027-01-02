@@ -5,7 +5,13 @@ use nocue_user::BACKUP_EXTENSION;
 pub use nocue_user::clock as local_time;
 use std::{
     ffi::OsStr,
-    os::unix::ffi::OsStrExt,
+    os::{
+        linux::net::SocketAddrExt,
+        unix::{
+            ffi::OsStrExt,
+            net::{SocketAddr, UnixDatagram},
+        },
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -13,7 +19,27 @@ use std::{
     time::Duration,
 };
 
-const NO_DIALOG: &str = "Choosing a file needs KDE's kdialog. Install it, then try again.";
+const NO_DIALOG: &str = "Choosing a file needs kdialog or Zenity. Install one and try again.";
+
+pub fn check_display(wayland: Option<&OsStr>, x11: Option<&OsStr>) -> Result<(), String> {
+    if [wayland, x11].into_iter().flatten().any(|name| !name.is_empty()) {
+        Ok(())
+    } else {
+        Err("Open noCUE from a Wayland or X11 desktop. For a terminal, use nocuectl.".into())
+    }
+}
+
+/// The kernel releases the name on exit, including after a crash. Separate the demo from the live window.
+pub fn claim(name: &str) -> Result<UnixDatagram, String> {
+    let uid = rustix::process::geteuid().as_raw();
+    SocketAddr::from_abstract_name(format!("nocue.{uid}.{name}")).and_then(|address| UnixDatagram::bind_addr(&address)).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            "noCUE is already open. Switch to its window on your desktop.".into()
+        } else {
+            format!("Couldn't check for another noCUE window. {error}")
+        }
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowId(pub isize);
@@ -46,7 +72,48 @@ impl Default for Looks {
     }
 }
 pub fn looks() -> Looks {
-    Looks::default()
+    let dark = match std::env::var("NOCUE_LOOK").as_deref() {
+        Ok("light") => false,
+        Ok("dark") => true,
+        _ => desktop_dark().unwrap_or(true),
+    };
+    Looks { dark, dark_taskbar: dark, contrast: None }
+}
+
+/// Read the desktop portal once at launch. A missing portal or helper leaves the usual dark theme in place.
+fn desktop_dark() -> Option<bool> {
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
+    let reply = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "1",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.freedesktop.appearance",
+            "color-scheme",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !reply.status.success() {
+        return None;
+    }
+    portal_dark(std::str::from_utf8(&reply.stdout).ok()?)
+}
+
+fn portal_dark(reply: &str) -> Option<bool> {
+    // Settings.Read wraps the numeric preference in two variants on older portals.
+    match reply.trim() {
+        "(<<uint32 1>>,)" | "(<uint32 1>,)" => Some(true),
+        "(<<uint32 2>>,)" | "(<uint32 2>,)" => Some(false),
+        _ => None,
+    }
 }
 pub fn separators() -> Separators {
     Separators::default()
@@ -95,40 +162,76 @@ pub fn copy(text: &str) -> bool {
     true
 }
 
-/// Asks with KDE's own dialog, which the Steam Deck comes with. Empty when the user changed their mind. Errors are for the user.
+/// Empty when the user changed their mind. Errors are for the user.
 pub fn choose_pictures(_: Option<WindowId>) -> Result<Vec<PathBuf>, String> {
-    let types = "Pictures (*.png *.jpg *.jpeg *.webp *.gif)";
-    chosen(dialog("Add pictures for the pump screen").args(["--multiple", "--separate-output", "--getopenfilename"]).arg(home()).arg(types))
+    chosen(dialogs(Dialog::Pictures))
 }
 
 pub fn choose_backup(_: Option<WindowId>, save: bool) -> Result<Option<PathBuf>, String> {
-    let types = format!("noCUE backups (*.{BACKUP_EXTENSION})");
-    if save {
-        let usual = home().join("noCUE backup").with_extension(BACKUP_EXTENSION);
-        let file = chosen(dialog("Save a noCUE backup").arg("--getsavefilename").arg(usual).arg(types))?.pop();
-        file.map(as_backup).transpose()
-    } else {
-        Ok(chosen(dialog("Review a noCUE backup").arg("--getopenfilename").arg(home()).arg(types))?.pop())
+    let files = chosen(dialogs(if save { Dialog::Save } else { Dialog::Review }))?;
+    if files.len() > 1 {
+        return Err("Choose one backup with no line breaks in its name.".into());
     }
+    files.into_iter().next().map(|file| if save { as_backup(file) } else { Ok(file) }).transpose()
 }
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)
 }
 
-fn dialog(title: &str) -> Command {
-    let mut dialog = Command::new("kdialog");
-    dialog.args(["--title", title]);
-    dialog
+enum Dialog {
+    Pictures,
+    Save,
+    Review,
 }
 
-/// What `kdialog` prints is one file per line, in the bytes the file system has for it.
-fn chosen(dialog: &mut Command) -> Result<Vec<PathBuf>, String> {
-    let answer = dialog.stdin(Stdio::null()).output().map_err(|_| NO_DIALOG)?;
+fn dialogs(kind: Dialog) -> [Command; 2] {
+    let backups = format!("*.{BACKUP_EXTENSION}");
+    let (title, label, filter) = match kind {
+        Dialog::Pictures => ("Add pictures for the pump screen", "Pictures", "*.png *.jpg *.jpeg *.webp *.gif"),
+        Dialog::Save => ("Save a noCUE backup", "noCUE backups", backups.as_str()),
+        Dialog::Review => ("Review a noCUE backup", "noCUE backups", backups.as_str()),
+    };
+    let mut kde = Command::new("kdialog");
+    let mut gtk = Command::new("zenity");
+    kde.args(["--title", title]);
+    gtk.args(["--file-selection", "--title", title]).arg(format!("--file-filter={label} | {filter}"));
+    if matches!(kind, Dialog::Pictures) {
+        kde.args(["--multiple", "--separate-output"]);
+        gtk.args(["--multiple", "--separator=\n"]);
+    }
+    if matches!(kind, Dialog::Save) {
+        let usual = home().join("noCUE backup").with_extension(BACKUP_EXTENSION);
+        kde.arg("--getsavefilename").arg(&usual);
+        gtk.args(["--save", "--confirm-overwrite", "--filename"]).arg(usual);
+    } else {
+        kde.arg("--getopenfilename").arg(home());
+    }
+    kde.arg(format!("{label} ({filter})"));
+    [kde, gtk]
+}
+
+/// Both tools print one path per line. A cancelled dialog must never bring up a second one.
+fn chosen([mut first, mut fallback]: [Command; 2]) -> Result<Vec<PathBuf>, String> {
+    let run = |dialog: &mut Command| dialog.stdin(Stdio::null()).output();
+    let answer = run(&mut first)
+        .or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { run(&mut fallback) } else { Err(error) })
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                NO_DIALOG.to_owned()
+            } else {
+                format!("Couldn't open the file dialog. {error}")
+            }
+        })?;
     match answer.status.code() {
         Some(0) => {
-            let names = answer.stdout.split(|byte| *byte == b'\n').filter(|name| !name.is_empty());
-            Ok(names.map(|name| OsStr::from_bytes(name).into()).collect())
+            let output = answer.stdout.strip_suffix(b"\n").unwrap_or(&answer.stdout);
+            let files: Vec<_> = output.split(|byte| *byte == b'\n').map(|name| PathBuf::from(OsStr::from_bytes(name))).collect();
+            if files.iter().all(|file| file.is_absolute()) {
+                Ok(files)
+            } else {
+                Err("The file dialog returned an incomplete path. Choose a local file without line breaks in its name.".into())
+            }
         }
         Some(1) => Ok(Vec::new()),
         _ => Err("The file dialog stopped before a file was chosen. Try again in a moment.".into()),
@@ -199,17 +302,65 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_must_have_a_display() {
+        assert!(check_display(None, None).is_err());
+        assert!(check_display(Some(OsStr::new("")), Some(OsStr::new(""))).is_err());
+        assert!(check_display(Some(OsStr::new("wayland-0")), None).is_ok());
+        assert!(check_display(None, Some(OsStr::new(":1"))).is_ok());
+    }
+
+    #[test]
+    fn the_portal_may_prefer_light_dark_or_neither() {
+        assert_eq!(portal_dark("(<<uint32 2>>,)\n"), Some(false));
+        assert_eq!(portal_dark("(<uint32 1>,)"), Some(true));
+        assert_eq!(portal_dark("(<<uint32 0>>,)"), None);
+        assert_eq!(portal_dark("no reply"), None);
+    }
+
+    #[test]
+    fn a_second_launch_cannot_open_the_same_window() {
+        let name = format!("test.{}", std::process::id());
+        let window = claim(&name).unwrap();
+        let _demo = claim(&format!("{name}.Demo")).unwrap();
+        assert!(claim(&name).unwrap_err().contains("already open"));
+        drop(window);
+        // Concurrent tests may briefly inherit the descriptor between fork and exec.
+        let start = Instant::now();
+        while claim(&name).is_err() {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn chosen_files_keep_every_byte_of_their_names() {
-        let files = chosen(&mut shell(r"printf '/a/one two.png\n/a/ends with a space \n/a/\377.gif\n'")).expect("three files");
+        let files =
+            chosen([shell(r"printf '/a/one two.png\n/a/ends with a space \n/a/\377.gif\n'"), shell("exit 2")]).expect("three files");
         let names: [&[u8]; 3] = [b"/a/one two.png", b"/a/ends with a space ", b"/a/\xff.gif"];
         assert_eq!(files, names.map(|name| PathBuf::from(OsStr::from_bytes(name))));
     }
 
     #[test]
     fn a_dialog_that_cannot_open_is_not_taken_for_a_changed_mind() {
-        assert_eq!(chosen(&mut shell("exit 1")), Ok(Vec::new()));
-        assert!(chosen(&mut shell("kill -ABRT $$")).is_err_and(|problem| problem.contains("stopped")));
-        assert_eq!(chosen(&mut Command::new("/nowhere/kdialog")), Err(NO_DIALOG.into()));
+        let fallback = || shell("echo /home/me/file.nocue");
+        let missing = || Command::new("/nowhere/kdialog");
+        assert_eq!(chosen([shell("exit 1"), fallback()]), Ok(Vec::new()));
+        assert!(chosen([shell("exit 2"), fallback()]).is_err_and(|problem| problem.contains("stopped")));
+        assert_eq!(chosen([missing(), missing()]), Err(NO_DIALOG.into()));
+        assert_eq!(chosen([missing(), fallback()]), Ok(vec![PathBuf::from("/home/me/file.nocue")]));
+        assert!(chosen([shell("echo relative.nocue"), fallback()]).is_err());
+    }
+
+    #[test]
+    fn both_pickers_distinguish_pictures_from_backups() {
+        let has = |command: &Command, flag: &str| command.get_args().any(|arg| arg == flag);
+        let [kde, gtk] = dialogs(Dialog::Pictures);
+        assert!(has(&kde, "--multiple") && has(&kde, "--separate-output"));
+        assert!(has(&gtk, "--multiple") && has(&gtk, "--separator=\n"));
+        let [kde, gtk] = dialogs(Dialog::Save);
+        assert!(has(&kde, "--getsavefilename") && has(&gtk, "--save") && has(&gtk, "--confirm-overwrite"));
+        let [kde, gtk] = dialogs(Dialog::Review);
+        assert!(has(&kde, "--getopenfilename") && !has(&gtk, "--save") && !has(&gtk, "--multiple"));
     }
 
     #[test]

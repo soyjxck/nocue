@@ -62,7 +62,7 @@ impl Rig {
         }
         let plug = world.plug(info(0x0c3f, "hub", 513), fw);
         let mutex = Arc::new(SharedMutex::new(&format!(r"Local\link-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))));
-        let hubs = Coolers::new(LinkHub { mutex, settle: Duration::ZERO }, world);
+        let hubs = Coolers::new(LinkHub { mutex, settle: Duration::ZERO, refused: Refused::default() }, world);
         let found = hubs.find().unwrap().remove(0);
         assert!(!found.is_tested);
         assert!(plug.reports().is_empty());
@@ -126,10 +126,6 @@ fn exact_header_and_speed_file_skip_supply_and_unpopulated_slots() {
         &[1, 3, 0, 2],
         &[2, 3],
         &[2, 3],
-        &[5, 1, 1, 0x20],
-        &[13, 1, 0x20],
-        &[8, 1, 0x20],
-        &[5, 1, 1, 0x20],
         &[5, 1, 1, 0x36],
         &[13, 1, 0x36],
         &[8, 1, 0x36],
@@ -139,6 +135,10 @@ fn exact_header_and_speed_file_skip_supply_and_unpopulated_slots() {
         &[13, 1, 0x18],
         &[6, 1, 11, 0, 0, 0, 7, 0, 2, 1, 0, 100, 0, 3, 0, 100, 0],
         &[5, 1, 1, 0x18],
+        &[5, 1, 1, 0x20],
+        &[13, 1, 0x20],
+        &[8, 1, 0x20],
+        &[5, 1, 1, 0x20],
     ]) {
         assert_eq!(q, &report(&[&[0, 0, 1][..], cmd].concat()));
     }
@@ -383,6 +383,25 @@ fn a_stopped_hot_pump_at_every_chain_position_cannot_be_mistaken_for_a_fan() {
 }
 
 #[test]
+fn missing_external_probe_never_falls_through_to_another_link_sensor() {
+    for kind in [9, 27] {
+        let rig = Rig::new(&[(kind, 0, "water"), (kind, 0, "air")]);
+        let dev = rig.connect();
+        let read = |status| {
+            rig.file(0x21, vec![16, 0, 3, 1, 0, 0, status, 164, 1, 0, 240, 0]);
+            dev.read(&limit()).unwrap()
+        };
+        let both = read(0);
+        assert_eq!(both.probe, Some(42.0));
+        let one = read(1);
+        assert_eq!(one.probe, None);
+        assert_eq!(one.others, both.others[1..]);
+        assert_eq!(one.others[0].value, 24.0);
+        assert_eq!(read(0).probe, Some(42.0));
+    }
+}
+
+#[test]
 fn hottest_coolant_probes_zero_pump_and_first_read_is_discarded() {
     let rig = Rig::new(&[(1, 0, "qx"), (17, 2, "titan"), (12, 0, "reservoir"), (9, 1, "probe")]);
     let dev = rig.connect();
@@ -571,13 +590,38 @@ fn invalid_chains_and_failures_during_setup_go_back_to_onboard() {
         assert!(rig.open(&Options::new()).is_err());
         assert_eq!(rig.plug.firmware.lock().unwrap().main().mode, 1);
     }
-    for index in 3..=18 {
+    for index in 3..=14 {
         let rig = Rig::new(&[(1, 0, "fan")]);
         rig.plug.firmware.lock().unwrap().reject = Some(index);
         assert!(rig.open(&Options::new()).is_err());
         assert_eq!(rig.plug.firmware.lock().unwrap().main().mode, 1);
         assert_eq!(rig.plug.open_count(), 0);
     }
+}
+
+#[test]
+fn optional_led_discovery_failures_do_not_abort_full_speed_or_later_control() {
+    for index in 15..=18 {
+        let rig = Rig::new(&[(1, 0, "fan")]);
+        rig.plug.firmware.lock().unwrap().reject = Some(index);
+        let dev = rig.connect();
+        assert!(dev.clone().lights().is_none());
+        assert_eq!(dev.read(&limit()).unwrap().channels[0].rpm, Some(2000));
+        dev.set_duties(&[(1, 60)].into(), &limit()).unwrap();
+        dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+    }
+}
+
+#[test]
+fn unmatched_lcd_does_not_cost_either_pump_or_allow_an_ambiguous_frame() {
+    let rig = Rig::new(&[(7, 0, "pump1"), (6, 0, "lcd"), (17, 2, "pump2")]);
+    let dev = rig.connect();
+    assert!(dev.clone().lights().is_none());
+    assert_eq!(dev.read(&limit()).unwrap().coolant, Some(30.0));
+    assert!(dev.channels().iter().map(|c| (c.index, c.kind)).eq([(1, ChannelKind::Pump), (3, ChannelKind::Pump)]));
+    assert_eq!(dev.set_duties(&[(1, 70), (3, 49)].into(), &limit()).unwrap_err().fault, Fault::NotAllowed);
+    dev.set_duties(&[(1, 70), (3, 65)].into(), &limit()).unwrap();
+    dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
 }
 
 #[test]
@@ -598,6 +642,10 @@ fn chained_duo_needs_confirmation_before_a_fan_can_slow_down() {
     let pump = &dev.channels()[1].key;
     assert!(!dev.has_coolant());
     assert!(dev.channels().iter().all(|c| c.kind == ChannelKind::Pump));
+    assert!(dev.is_unidentified_port(1) && dev.is_unidentified_port(2));
+    assert!(!dev.is_unidentified_port(0) && !dev.is_unidentified_port(255));
+    rig.file(0x17, vec![37, 0, 3, 1, 0, 0, 0, 119, 1, 0, 0, 0]);
+    assert_eq!(dev.read(&limit()).unwrap().channels[0].rpm, Some(375));
     let duties = Duties::from([(1, 30), (2, 50)]);
     assert_eq!(dev.set_duties(&duties, &limit()).unwrap_err().fault, Fault::NotAllowed);
     let options = [
@@ -612,10 +660,37 @@ fn chained_duo_needs_confirmation_before_a_fan_can_slow_down() {
     let dev = rig.open(&options).unwrap();
     assert_eq!(dev.set_duties(&duties, &limit()).unwrap(), duties);
     assert_eq!(dev.channels()[1].kind, ChannelKind::Pump);
+    assert!(!dev.is_unidentified_port(1) && dev.is_unidentified_port(2));
     assert!(dev.options().iter().all(|o| o.kind.fits(&o.value) && o.reopens));
     assert_eq!(dev.clone().lights().unwrap().led_count(), 58);
     assert_eq!(rig.plug.firmware.lock().unwrap().main().files[&0x1d], [12, 0, 3, 8, 0, 50, 0, 8, 0]);
     dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+}
+
+#[test]
+fn high_duo_count_is_bounded_and_manual_count_can_be_cleared_explicitly() {
+    let rig = Rig::new(&[(27, 0, "duo"), (15, 0, "fan")]);
+    rig.file(0x20, vec![15, 0, 3, 2, 0, 0, 0, 2, 0, 60, 0, 2, 0, 8, 0]);
+    let dev = rig.connect();
+    let key = dev.channels()[0].key.clone();
+    assert_eq!(dev.clone().lights().unwrap().led_count(), 58);
+    assert_eq!(rig.plug.firmware.lock().unwrap().main().kept_writes, 0);
+    dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+    dev.close();
+    for (chosen, count, commits) in [(30, 30u8, 1), (0, 50, 2), (0, 50, 2)] {
+        let opts =
+            [(format!("{key}.lights"), OptionValue::Number(chosen)), (format!("{key}.kind"), OptionValue::Choice("pump".into()))].into();
+        let dev = rig.open(&opts).unwrap();
+        assert_eq!(dev.clone().lights().unwrap().led_count(), usize::from(count) + 8);
+        assert!(!dev.is_unidentified_port(1));
+        assert_eq!(dev.channels()[0].kind, ChannelKind::Pump);
+        dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        dev.close();
+        let mut fw = rig.plug.firmware.lock().unwrap();
+        assert_eq!(fw.main().files[&0x1e], [13, 0, 3, 0, 1, u8::from(chosen != 0), 1, 7]);
+        assert_eq!(fw.main().files[&0x1d], [12, 0, 3, 8, 0, count, 0, 8, 0]);
+        assert_eq!(fw.main().commits, commits);
+    }
 }
 
 #[test]
@@ -638,14 +713,18 @@ fn missing_loop_temperature_or_invalid_validity_flags_are_never_healthy() {
 }
 
 #[test]
-fn oversized_or_malformed_v2_descriptors_are_rejected_after_full_speed() {
+fn oversized_or_malformed_v2_descriptors_keep_the_catalog_role_and_lighting() {
     for data in [vec![0, 0, 0, 0, 255, 255], vec![0, 0, 0, 0, 3, 0, 3, 1, 255], vec![0, 0, 0, 0, 5, 0, 3, 1, 65, 12, 5]] {
         let rig = Rig::new(&[(26, 1, "pump")]);
         rig.plug.firmware.lock().unwrap().target(1).files.insert(0x40, data);
-        assert!(rig.open(&Options::new()).is_err());
+        let dev = rig.connect();
+        assert_eq!(dev.channels()[0].kind, ChannelKind::Pump);
+        assert_eq!(dev.channels()[0].name, "LINK AIO pump");
+        assert_eq!(dev.clone().lights().unwrap().led_count(), 20);
+        assert_eq!(dev.read(&limit()).unwrap().coolant, Some(30.0));
         let mut fw = rig.plug.firmware.lock().unwrap();
         assert_eq!(fw.main().writes, [(0x18, vec![7, 0, 1, 1, 0, 100, 0])]);
-        assert_eq!(fw.main().mode, 1);
+        assert_eq!(fw.main().mode, 2);
     }
 }
 

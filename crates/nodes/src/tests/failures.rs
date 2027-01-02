@@ -378,6 +378,28 @@ fn wait_for_three_good_foreign_replies_before_sparing_a_controller() {
 }
 
 #[test]
+fn a_silent_neighbour_can_finish_its_timeout_without_costing_a_cooling_pass() {
+    let rig = Rig::new(0x0c10);
+    let dev = rig.cooler(&Options::new());
+    let mutex = nocue_hid::SharedMutex::new(&rig.name);
+    let closed = std::sync::atomic::AtomicBool::new(false);
+    let held = mutex.acquire(Duration::from_secs(1), &limit(), &closed).unwrap().unwrap();
+    let (ready, started) = mpsc::sync_channel(0);
+    thread::scope(|scope| {
+        let work = scope.spawn(|| {
+            ready.send(()).unwrap();
+            assert_eq!(dev.mode(&limit()).unwrap(), DeviceMode::Software);
+            assert_eq!(dev.set_duties(&duties(65), &limit()).unwrap(), duties(65));
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread::sleep(Duration::from_millis(190));
+        drop(held);
+        work.join().unwrap();
+    });
+    assert_eq!(&rig.held()[..3], &[65; 3]);
+}
+
+#[test]
 fn rescue_can_pass_a_stalled_writer_and_it_cannot_resume_afterwards() {
     let rig = Rig::new(0x0c10);
     let dev = rig.cooler(&options(1, "ll", 1));

@@ -11,7 +11,7 @@ mod options;
 use options::Field;
 use std::{
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     thread,
@@ -22,7 +22,7 @@ use nocue_core::{
     device::{Device, DeviceError, DeviceIdentity, DeviceResult, Fault, Found, Measured, MeterDevice},
     hid::{HidConnection, HidInfo},
     limit::Limit,
-    option::{DeviceOption, OptionKind, OptionValue},
+    option::{DeviceOption, OptionKind, OptionValue, Options},
     sensor::SensorKind,
     state::DeviceKind,
 };
@@ -65,6 +65,7 @@ pub(crate) struct Meter {
     receiver: bool,
     closed: AtomicBool,
     state: Mutex<State>,
+    restored: Arc<crate::Restores>,
 }
 
 struct State {
@@ -75,6 +76,7 @@ struct State {
     after: Instant,
     checked: bool,
     settings: Vec<(Field, DeviceOption)>,
+    pending: Options,
 }
 
 #[derive(Clone, Copy)]
@@ -84,12 +86,20 @@ enum Query {
 }
 
 impl Meter {
-    pub fn new(found: Found, hid: Box<dyn HidConnection>, model: &Model) -> Self {
+    pub fn new(found: Found, hid: Box<dyn HidConnection>, model: &Model, options: &Options, restored: Arc<crate::Restores>) -> Self {
         let identity = DeviceIdentity { id: found.id, name: found.name, is_tested: false, firmware: None };
         let next = if model.receiver { Query::Link } else { Query::Battery };
-        let state =
-            State { next, due: Instant::now(), linked: None, battery: None, after: Instant::now(), checked: false, settings: Vec::new() };
-        Self { identity, hid, receiver: model.receiver, closed: AtomicBool::new(false), state: Mutex::new(state) }
+        let state = State {
+            next,
+            due: Instant::now(),
+            linked: None,
+            battery: None,
+            after: Instant::now(),
+            checked: false,
+            settings: Vec::new(),
+            pending: options.clone(),
+        };
+        Self { identity, hid, restored, receiver: model.receiver, closed: AtomicBool::new(false), state: Mutex::new(state) }
     }
 
     pub fn origin(&self) -> &str {
@@ -223,7 +233,41 @@ impl Meter {
         Ok(())
     }
 
-    /// Kept values, one changed field at a time. A failed echo or read-back is never retried.
+    // Never replay a SET. On a later poll, change() checks the live link, the
+    // original button mapping and the current value before it can issue another write.
+    fn restore(&self, state: &mut State, limit: &Limit) -> DeviceResult<()> {
+        let mut changes = Vec::new();
+        for (field, option) in &state.settings {
+            let Some(value) = state.pending.get(&option.id) else { continue };
+            if !option.kind.fits(value) || value == &option.value {
+                state.pending.remove(&option.id);
+            } else {
+                changes.push((*field, option.id.clone(), value.clone()));
+            }
+        }
+        // A polling-rate change can reconnect the mouse.
+        changes.sort_by_key(|(field, ..)| *field == Field::Rate);
+        for (field, id, value) in changes {
+            limit.check()?;
+            if !self.restored.may_restore(&self.identity.id, &id) {
+                continue;
+            }
+            match self.change(state, field, &value, limit) {
+                Ok(()) => {
+                    state.pending.remove(&id);
+                    if let Some((_, option)) = state.settings.iter_mut().find(|item| item.0 == field) {
+                        option.value = value;
+                    }
+                }
+                Err(e) if e.fault == Fault::BadReply => continue,
+                Err(e) if e.fault == Fault::NotAllowed => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Kept values, one changed field at a time. Never resend an uncertain packet.
     fn change(&self, state: &mut State, field: Field, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         let invalid = || DeviceError::not_allowed("Choose a supported mouse setting.");
         let refused = || DeviceError::bad_reply("The mouse did not confirm that setting.");
@@ -307,7 +351,9 @@ impl Device for Meter {
         let Some(field) = state.settings.iter().find(|(_, option)| option.id == id && option.kind.fits(value)).map(|item| item.0) else {
             return Err(DeviceError::not_allowed("Choose a supported mouse setting."));
         };
+        state.pending.insert(id.into(), value.clone());
         self.change(&mut state, field, value, limit)?;
+        state.pending.remove(id);
         if let Some((_, option)) = state.settings.iter_mut().find(|item| item.0 == field) {
             option.value = value.clone();
         }
@@ -362,6 +408,10 @@ impl MeterDevice for Meter {
                         self.refresh_stage(&mut state, &limit.at_most(Duration::from_millis(100)))
                     }
                     .or_else(|e| if matches!(e.fault, Fault::BadReply | Fault::Timeout) { Ok(()) } else { Err(e) })?;
+                    if state.checked && !state.pending.is_empty() {
+                        self.restore(&mut state, &limit.at_most(Duration::from_millis(700)))
+                            .or_else(|e| if e.fault == Fault::Timeout { Ok(()) } else { Err(e) })?;
+                    }
                     if self.receiver {
                         state.next = Query::Link;
                         state.due = Instant::now() + Duration::from_secs(1);

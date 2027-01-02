@@ -129,6 +129,9 @@ impl CoolingDevice for Node {
     fn channels(&self) -> &[CoolingChannel] {
         self.control.as_ref().map_or(&[], |c| c.channels.as_slice())
     }
+    fn is_unidentified_port(&self, index: u8) -> bool {
+        self.control.as_ref().is_some_and(|c| c.unidentified(index))
+    }
     fn has_coolant(&self) -> bool {
         false
     }
@@ -183,11 +186,12 @@ impl CoolingDevice for Node {
     }
 
     fn read(&self, limit: &Limit) -> DeviceResult<CoolingReading> {
-        let state = self.cooling(limit)?;
+        // A sample owns the mode, but only one question at a time owns the wire.
+        let state = self.sampling(limit)?;
         if state.mode != Some(DeviceMode::Software) {
             return Err(DeviceError::not_allowed("Take control of the fans before reading them."));
         }
-        cooling::sample(&self.wire, self.control()?.ports, self.channels(), limit)
+        cooling::sample(&self.wire, self.control()?, limit)
     }
 
     fn set_duties(&self, duties: &Duties, limit: &Limit) -> DeviceResult<Duties> {

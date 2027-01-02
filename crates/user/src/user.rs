@@ -5,11 +5,11 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         mpsc::{Receiver, Sender, channel},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use nocue_core::{
@@ -25,6 +25,9 @@ use crate::{
     stage::{Now, Order, Stage},
 };
 
+/// At the first look Windows may also know when a program started.
+pub(crate) type Tell = Box<dyn Fn(Vec<Cue>, &[(Cue, u64)]) + Send>;
+
 /// What this needs from Windows. Tests have one of their own.
 pub(crate) trait Desktop: Send + Sync {
     fn moment(&self) -> Moment;
@@ -35,7 +38,7 @@ pub(crate) trait Desktop: Send + Sync {
 
     /// Says which of these cues are met, first at the beginning and then whenever that changes, until the answer is dropped. Never on the thread
     /// that has called this.
-    fn watch(&self, cues: Vec<Cue>, tell: Box<dyn Fn(Vec<Cue>) + Send>) -> io::Result<Box<dyn Send>>;
+    fn watch(&self, cues: Vec<Cue>, tell: Tell) -> io::Result<Box<dyn Send>>;
 }
 
 pub(crate) struct Windows;
@@ -53,7 +56,7 @@ impl Desktop for Windows {
         native::signs()
     }
 
-    fn watch(&self, cues: Vec<Cue>, tell: Box<dyn Fn(Vec<Cue>) + Send>) -> io::Result<Box<dyn Send>> {
+    fn watch(&self, cues: Vec<Cue>, tell: Tell) -> io::Result<Box<dyn Send>> {
         native::watch(cues, tell)
     }
 }
@@ -94,17 +97,17 @@ impl Keys for Hands {
 /// While no scene has a cue and nothing is recorded, all of them sleep, and there is neither a hook nor a timer.
 pub struct User {
     pub(crate) shared: Arc<Shared>,
-    hands: Result<Arc<Hands>, String>,
 }
 
 pub(crate) struct Shared {
     pub client: Arc<dyn ServiceClient>,
     pub desktop: Arc<dyn Desktop>,
-    pub keys: Option<Arc<dyn Keys>>,
+    pub keys: OnceLock<Arc<dyn Keys>>,
+    hands: OnceLock<Arc<Hands>>,
     scenes: Mutex<Scenes>,
     /// To the thread that waits for the answers of the service, with the number of the connection that they are meant for.
     calls: Sender<(u64, Request)>,
-    pub recorder: Recorder,
+    pub recorder: Arc<Recorder>,
 }
 
 #[derive(Default)]
@@ -139,13 +142,21 @@ impl User {
     }
 
     fn with(client: Arc<dyn ServiceClient>, folder: Option<PathBuf>) -> Self {
-        let hands = match &folder {
-            Some(folder) => Hands::start(client.clone(), folder.clone()).map(Arc::new).map_err(|_| KEYS_UNREADABLE.to_owned()),
-            None => Err(KEYS_UNREADABLE.into()),
-        };
-        let actions = hands.as_ref().ok().and_then(|hands| hands.take_scene_actions());
-        let keys = hands.as_ref().ok().map(|hands| hands.clone() as Arc<dyn Keys>);
-        Self { shared: Shared::start(client, Arc::new(Windows), keys, actions, folder), hands }
+        let shared = Shared::start(client, Arc::new(Windows), None, None, folder.clone());
+        if let Some(folder) = folder
+            && !shared.start_keys(&folder)
+        {
+            let weak = Arc::downgrade(&shared);
+            let _ = thread::Builder::new().name("noCUE key recovery".into()).spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs(30));
+                    if weak.upgrade().is_none_or(|shared| shared.start_keys(&folder)) {
+                        break;
+                    }
+                }
+            });
+        }
+        Self { shared }
     }
 
     /// Call this with every event, directly in the listener and not only when the window has time for it: in a game a key has to be pressed at
@@ -156,7 +167,7 @@ impl User {
 
     /// For the settings of keys. The error is for the user.
     pub fn hands(&self) -> Result<&Hands, &str> {
-        self.hands.as_ref().map(|hands| &**hands).map_err(String::as_str)
+        self.shared.hands.get().map(Arc::as_ref).ok_or(KEYS_UNREADABLE)
     }
 
     /// What is being recorded, and how it is going.
@@ -175,7 +186,7 @@ impl User {
     }
 }
 
-pub(crate) const KEYS_UNREADABLE: &str = "Your key settings could not be read. Restart noCUE to try again.";
+pub(crate) const KEYS_UNREADABLE: &str = "Your key settings could not be read. Check keys.json. noCUE will try again in 30 seconds.";
 
 impl Drop for User {
     fn drop(&mut self) {
@@ -184,6 +195,33 @@ impl Drop for User {
 }
 
 impl Shared {
+    fn start_keys(self: &Arc<Self>, folder: &std::path::Path) -> bool {
+        if lock(&self.scenes).is_closed || self.keys.get().is_some() {
+            return true;
+        }
+        // Do not hold the listener or the scene lock while waiting for the file.
+        let Ok(hands) = Hands::start(self.client.clone(), folder).map(Arc::new) else { return false };
+        let scenes = lock(&self.scenes);
+        if scenes.is_closed {
+            return true;
+        }
+        if let Some(actions) = hands.take_scene_actions() {
+            self.listen_for_keys(actions);
+        }
+        hands.set_scenes(scenes.stage.active());
+        if scenes.stage.is_connected() {
+            hands.hear(&ServiceEvent::Connected);
+        }
+        let _ = self.keys.set(hands.clone());
+        let _ = self.hands.set(hands);
+        true
+    }
+
+    fn listen_for_keys(self: &Arc<Self>, actions: Receiver<SceneAction>) {
+        let weak = Arc::downgrade(self);
+        let _ = thread::Builder::new().name("noCUE scene keys".into()).spawn(move || follow_keys(&weak, actions));
+    }
+
     pub fn start(
         client: Arc<dyn ServiceClient>,
         desktop: Arc<dyn Desktop>,
@@ -193,43 +231,49 @@ impl Shared {
     ) -> Arc<Self> {
         let (calls, waiting) = channel();
         let recorder = Recorder::start(desktop.clone(), folder);
-        let shared = Arc::new(Self { client, desktop, keys, scenes: Mutex::default(), calls, recorder });
+        let keys = keys.map(OnceLock::from).unwrap_or_default();
+        let shared = Arc::new(Self { client, desktop, keys, hands: OnceLock::new(), scenes: Mutex::default(), calls, recorder });
         // Without these threads scenes still come up by the clock and by hand, only not by programs or keys.
         let weak = Arc::downgrade(&shared);
         let _ = thread::Builder::new().name("noCUE requests".into()).spawn(move || ask_service(&weak, waiting));
         if let Some(actions) = actions {
-            let weak = Arc::downgrade(&shared);
-            let _ = thread::Builder::new().name("noCUE scene keys".into()).spawn(move || follow_keys(&weak, actions));
+            shared.listen_for_keys(actions);
         }
         shared
     }
 
     pub fn hear(self: &Arc<Self>, event: &ServiceEvent) {
-        if let Some(keys) = &self.keys {
-            keys.hear(event);
-        }
+        let forward = || {
+            if let Some(keys) = self.keys.get() {
+                keys.hear(event);
+            }
+        };
         match event {
             ServiceEvent::Connected => self.turn(|scenes, now| {
+                forward();
                 scenes.connection += 1;
                 scenes.stage.connected(now)
             }),
             ServiceEvent::Disconnected | ServiceEvent::VersionMismatch => {
                 self.recorder.pause();
                 self.turn(|scenes, _| {
+                    forward();
                     scenes.connection += 1;
                     scenes.stage.disconnected();
                     Vec::new()
                 });
             }
             ServiceEvent::Config(config) => {
+                forward();
                 self.recorder.set_fahrenheit(config.general.fahrenheit);
                 self.turn(|scenes, now| scenes.stage.settings(config, now));
             }
             ServiceEvent::State(state) => {
+                forward();
                 self.recorder.hear(state);
                 self.turn(|scenes, now| scenes.stage.observe(state, now));
             }
-            ServiceEvent::Key(_) => {}
+            ServiceEvent::Key(_) => forward(),
         }
     }
 
@@ -248,21 +292,21 @@ impl Shared {
                     scenes.watch = None;
                     if !cues.is_empty() {
                         let (number, shared) = (scenes.watched, Arc::downgrade(self));
-                        let tell = move |met| {
+                        let tell = move |met, starts: &[(Cue, u64)]| {
                             if let Some(shared) = shared.upgrade() {
-                                shared.met(number, met);
+                                shared.met(number, met, starts);
                             }
                         };
                         match self.desktop.watch(cues, Box::new(tell)) {
                             Ok(watch) => scenes.watch = Some(watch),
                             // Then there is nothing to be seen.
-                            Err(_) => orders.extend(scenes.stage.met(Vec::new(), now)),
+                            Err(_) => orders.extend(scenes.stage.met(Vec::new(), &[], now)),
                         }
                     }
                 }
                 Order::Ask(request) => _ = self.calls.send((scenes.connection, request)),
                 Order::Keys(on) => {
-                    if let Some(keys) = &self.keys {
+                    if let Some(keys) = self.keys.get() {
                         keys.set_scenes(&on);
                     }
                 }
@@ -270,8 +314,8 @@ impl Shared {
         }
     }
 
-    fn met(self: &Arc<Self>, watch: u64, met: Vec<Cue>) {
-        self.turn(|scenes, now| if scenes.watched == watch { scenes.stage.met(met, now) } else { Vec::new() });
+    fn met(self: &Arc<Self>, watch: u64, met: Vec<Cue>, starts: &[(Cue, u64)]) {
+        self.turn(|scenes, now| if scenes.watched == watch { scenes.stage.met(met, starts, now) } else { Vec::new() });
     }
 
     pub fn close(&self) {
@@ -281,7 +325,7 @@ impl Shared {
             scenes.connection += 1;
             scenes.watch = None;
         }
-        if let Some(keys) = &self.keys {
+        if let Some(keys) = self.keys.get() {
             keys.close();
         }
         self.recorder.close();
@@ -313,5 +357,25 @@ fn follow_keys(shared: &Weak<Shared>, actions: Receiver<SceneAction>) {
             SceneAction::Choose(id) => scenes.stage.choose(id, now),
             SceneAction::Hold { id, active } => scenes.stage.hold(id, active, now),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::fake::{FakeService, Folder};
+
+    #[test]
+    fn unreadable_keys_can_be_recovered_without_restarting_or_overwriting_them() {
+        let folder = Folder::new();
+        let path = folder.0.join("keys.json");
+        std::fs::write(&path, b"{").unwrap();
+        let user = User::start_in(Arc::new(FakeService::default()), folder.0.clone());
+        assert!(user.hands().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+        std::fs::write(&path, br#"{"usual":{"kb":{"g1":"nothing"}}}"#).unwrap();
+        assert!(user.shared.start_keys(&folder.0));
+        assert!(user.hands().unwrap().jobs().usual["kb"].contains_key("g1"));
+        assert!(user.shared.keys.get().unwrap().jobs().usual["kb"].contains_key("g1"));
     }
 }

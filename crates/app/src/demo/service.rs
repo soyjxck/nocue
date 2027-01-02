@@ -210,6 +210,7 @@ impl ServiceClient for DemoService {
         let response = match request {
             Request::Info => Response::Info(ServiceInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
+                read_only: false,
                 memory_driver_installed: inside.case != Case::Troubles,
             }),
             Request::Config => Response::Config(config),
@@ -233,7 +234,8 @@ impl ServiceClient for DemoService {
             Request::PauseFirmware(_) | Request::ResumeFirmware(_) | Request::ClearFirmwarePause(_) => {
                 Response::Error("Firmware updates are off in the demo.".into())
             }
-            Request::StreamZone { .. } | Request::Identify { .. } | Request::CloseIcue | Request::Hands(_) => Response::Done,
+            Request::StreamZone { .. } | Request::Identify { .. } | Request::Hands(_) => Response::Done,
+            Request::CloseIcue | Request::ForgetAbsent(_) => Response::Error("Unavailable in the demo.".into()),
             Request::CalibrateFan { .. } => {
                 return Err("Active calibration needs a connected fan. The demo shows simulated readings.".into());
             }
@@ -282,6 +284,10 @@ impl ServiceClient for DemoService {
             Request::ChooseScene(id) => {
                 config.scene = Chosen { id, at: inside.moment().now };
                 inside.store(config)
+            }
+            Request::CuedSince(scenes) => {
+                inside.cued = scenes;
+                Response::Done
             }
             Request::Cued(scenes) => {
                 let now = inside.moment().now;
@@ -400,7 +406,7 @@ impl Inside {
         ];
         match self.case {
             Case::IcueRunning => {
-                let text = "Close iCUE in the tray or choose Close iCUE here to let noCUE control the cooler.";
+                let text = "Right-click the iCUE tray icon and choose Quit so iCUE can return control to your devices.";
                 return SystemState {
                     cooling: CoolingStatus::Blocked,
                     alerts: vec![Alert::new("icue-running", AlertLevel::Warning, text)],

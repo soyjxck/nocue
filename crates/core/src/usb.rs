@@ -18,6 +18,11 @@ pub trait UsbSystem: Send + Sync {
 }
 
 pub trait UsbConnection: Send + Sync {
+    /// Discard stale replies on transports with a persistent receive queue.
+    fn discard_input(&self, limit: &Limit) -> DeviceResult<()> {
+        limit.check()
+    }
+
     /// Send one request on the port's verified endpoint and return the exact number of received bytes.
     fn exchange(&self, request: &[u8], reply: &mut [u8], limit: &Limit) -> DeviceResult<usize>;
     fn close(&self);

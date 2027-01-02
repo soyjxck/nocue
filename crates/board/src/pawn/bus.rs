@@ -5,7 +5,7 @@
 use std::{io, marker::PhantomData, rc::Rc};
 
 use nocue_core::{
-    device::{DeviceError, DeviceResult},
+    device::{DeviceError, DeviceResult, Fault},
     limit::{Limit, Stop},
 };
 
@@ -46,6 +46,13 @@ pub(crate) struct Controller {
     pub(crate) tested: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Probe {
+    Ready(Controller),
+    Unsupported,
+    Unreadable,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Operation {
@@ -73,6 +80,9 @@ pub(crate) struct Thermometer {
     slot: u8,
     generation: Generation,
 }
+
+// Leave the rest of the pass's 100 ms budget for the remaining modules.
+const SENSOR_WAIT_MS: u32 = 20;
 
 #[derive(Clone, Copy)]
 enum Thermal {
@@ -208,14 +218,14 @@ impl Bus {
             // Never write to a different bus or change the port on another program.
             let port = self.session.execute(Command::Piix4CurrentPort);
             check(&self.closed, limit)?;
-            if !matches!(port, Ok(0)) {
+            if port.map_err(|_| bad_reply())? != 0 {
                 return Err(DeviceError::timeout("The memory bus is unavailable."));
             }
         }
         Ok(Transaction { session: &mut self.session, _guard: guard, limit, closed: &self.closed })
     }
 
-    pub(crate) fn probe(&mut self, address: Address, inventory: Inventory, limit: &Limit) -> DeviceResult<Option<Controller>> {
+    pub(crate) fn probe(&mut self, address: Address, inventory: Inventory, limit: &Limit) -> DeviceResult<Option<Probe>> {
         if inventory.generation.is_some_and(|kind| kind != address.generation()) {
             return Ok(None);
         }
@@ -226,21 +236,15 @@ impl Bus {
         {
             return Ok(None);
         }
-        // CorsairDRAMController.cpp, ReadDeviceInfo. Only the two identification
-        // selectors are allowed after the signature and before identity validation.
-        tx.send(address, Operation::SelectInfo, &[0])?;
-        tx.send(address, Operation::StartInfo, &[0])?;
-        let mut info = [0u8; 32];
-        for byte in &mut info {
-            *byte = tx.send(address, Operation::InfoByte, &[])?.ok_or_else(bad_reply)?;
-        }
-        if tx.send(address, Operation::Checksum, &[])? != Some(crc8(&info)) {
-            return Ok(None);
-        }
-        let Some(model) = Model::identify(&info, address.generation(), inventory) else { return Ok(None) };
+        // Once both signature bytes match, a failed info read must still reserve this DIMM's number.
+        let info = match tx.info(address) {
+            Err(e) if e.fault == Fault::BadReply => return Ok(Some(Probe::Unreadable)),
+            result => result?,
+        };
+        let Some(model) = Model::identify(&info, address.generation(), inventory) else { return Ok(Some(Probe::Unsupported)) };
         let firmware = format!("{}.{}.{}", info[9], info[8], u16::from_le_bytes([info[10], info[11]]));
         let tested = inventory.tested_kit && info[2..4] == [1, 7] && info[28] == 4;
-        Ok(Some(Controller { address, model, firmware, tested }))
+        Ok(Some(Probe::Ready(Controller { address, model, firmware, tested })))
     }
 
     pub(crate) fn colors(&mut self, controller: &Controller, packet: &[u8], limit: &Limit) -> DeviceResult<()> {
@@ -261,30 +265,53 @@ impl Bus {
         Ok(())
     }
 
-    pub(crate) fn thermometers(&mut self, kind: Generation, limit: &Limit) -> DeviceResult<Vec<Thermometer>> {
-        let mut found = Vec::new();
-        for sensor in Thermometer::all(kind) {
-            let mut tx = self.acquire(limit, 0)?;
+    fn thermal_id(&mut self, sensor: Thermometer, limit: &Limit) -> DeviceResult<Option<u16>> {
+        for attempt in 1..=3 {
+            let mut tx = self.acquire(limit, SENSOR_WAIT_MS)?;
             match tx.read(sensor, Thermal::DeviceId) {
-                Ok(id) if (kind == Generation::Ddr5 && id == 0x1851) || (kind == Generation::Ddr4 && id >> 8 == 0x22) => found.push(sensor),
-                Err(e) if e.fault != nocue_core::device::Fault::BadReply => return Err(e),
-                _ => {}
+                Err(e) if e.fault == Fault::BadReply && attempt < 3 => continue,
+                result => return result,
             }
         }
-        Ok(found)
+        Err(bad_reply())
     }
 
-    pub(crate) fn temperature(&mut self, sensor: Thermometer, limit: &Limit) -> Option<f64> {
-        let mut tx = self.acquire(limit, 0).ok()?;
-        let config = tx.read(sensor, Thermal::Configuration).ok()?;
+    pub(crate) fn thermometers(&mut self, kind: Generation, limit: &Limit) -> DeviceResult<Option<Vec<Thermometer>>> {
+        let mut found = Vec::new();
+        let mut answered = false;
+        // Only an actual no-device reply is an empty socket. Never publish a
+        // partial scan that would redirect an existing curve to another DIMM.
+        for _ in 0..2 {
+            for sensor in Thermometer::all(kind) {
+                if found.contains(&sensor) {
+                    continue;
+                }
+                if let Some(id) = self.thermal_id(sensor, limit)? {
+                    answered = true;
+                    if (kind == Generation::Ddr5 && id == 0x1851) || (kind == Generation::Ddr4 && id >> 8 == 0x22) {
+                        found.push(sensor);
+                    }
+                }
+            }
+            if !answered {
+                return Ok(None);
+            }
+        }
+        found.sort_unstable_by_key(|sensor| sensor.slot);
+        Ok(Some(found))
+    }
+
+    pub(crate) fn temperature(&mut self, sensor: Thermometer, limit: &Limit) -> DeviceResult<Option<f64>> {
+        let mut tx = self.acquire(limit, SENSOR_WAIT_MS)?;
+        let config = tx.read(sensor, Thermal::Configuration)?.ok_or_else(bad_reply)?;
         let disabled = match sensor.generation {
             Generation::Ddr4 => config & 0x0100 != 0,
             Generation::Ddr5 => config & 1 != 0,
         };
         if disabled {
-            return None;
+            return Ok(None);
         }
-        sensor.decode(tx.read(sensor, Thermal::Temperature).ok()?)
+        Ok(tx.read(sensor, Thermal::Temperature)?.and_then(|raw| sensor.decode(raw)))
     }
 }
 
@@ -307,6 +334,21 @@ struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
+    // CorsairDRAMController.cpp, ReadDeviceInfo. Only the two identification
+    // selectors are allowed after the signature and before identity validation.
+    fn info(&mut self, address: Address) -> DeviceResult<[u8; 32]> {
+        self.send(address, Operation::SelectInfo, &[0])?;
+        self.send(address, Operation::StartInfo, &[0])?;
+        let mut info = [0u8; 32];
+        for byte in &mut info {
+            *byte = self.send(address, Operation::InfoByte, &[])?.ok_or_else(bad_reply)?;
+        }
+        if self.send(address, Operation::Checksum, &[])? != Some(crc8(&info)) {
+            return Err(bad_reply());
+        }
+        Ok(info)
+    }
+
     fn transfer(&mut self, transfer: Transfer, probe: bool) -> DeviceResult<Option<u64>> {
         check(self.closed, self.limit)?;
         let result = self.session.execute(Command::Transfer(transfer));
@@ -327,13 +369,15 @@ impl Transaction<'_> {
         result.map(u8::try_from).transpose().map_err(|_| bad_reply())
     }
 
-    fn read(&mut self, sensor: Thermometer, op: Thermal) -> DeviceResult<u16> {
-        let raw = self.transfer(Transfer::thermal(sensor, op), false)?.ok_or_else(bad_reply)?;
+    fn read(&mut self, sensor: Thermometer, op: Thermal) -> DeviceResult<Option<u16>> {
+        let Some(raw) = self.transfer(Transfer::thermal(sensor, op), matches!(op, Thermal::DeviceId))? else {
+            return Ok(None);
+        };
         let word = u16::try_from(raw).map_err(|_| bad_reply())?;
         match sensor.generation {
-            Generation::Ddr4 => Ok(word.swap_bytes()),
+            Generation::Ddr4 => Ok(Some(word.swap_bytes())),
             Generation::Ddr5 if matches!(op, Thermal::Configuration) && word > 255 => Err(bad_reply()),
-            Generation::Ddr5 => Ok(word),
+            Generation::Ddr5 => Ok(Some(word)),
         }
     }
 }

@@ -31,7 +31,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Deref,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -92,10 +92,12 @@ fn companion(all: &[HidInfo], info: &HidInfo, model: Model) -> Option<HidInfo> {
     } else {
         5
     };
-    let mut candidates = all
-        .iter()
-        .filter(same)
-        .filter(|d| d.interface == Some(0) && d.usage_page >= 0xff00 && d.path != info.path && (min..=65).contains(&d.input_len));
+    // Windows descriptors (PeriHub issues 255, 298, 491, 601): report 03
+    // belongs to usage 2. Interface 0 also carries FFC2:3 (report 0E).
+    let button_page = 0xff00 | u16::from(model.class());
+    let mut candidates = all.iter().filter(same).filter(|d| {
+        d.interface == Some(0) && d.usage_page == button_page && d.usage == 2 && d.path != info.path && (min..=65).contains(&d.input_len)
+    });
     let first = candidates.next()?;
     if candidates.any(|d| d.path != first.path)
         || all.iter().filter(same).any(|d| d.interface == Some(1) && d.usage_page == 0xffc2 && d.path != info.path)
@@ -172,11 +174,11 @@ impl LegacyFamily {
             if roles.iter().any(|r| *r) && dev.check_input().is_ok() {
                 if &dev.identity.id != id
                     || dev.link.model.pid != entry.model.pid
-                    || dev.controls.as_ref().is_some_and(|c| Some(c.path()) != entry.input.as_ref().map(|i| i.path.as_str()))
+                    || dev.controls.get().is_some_and(|c| Some(c.path()) != entry.input.as_ref().map(|i| i.path.as_str()))
                 {
                     return Err(gone());
                 }
-                if keys && dev.controls.is_none() {
+                if keys && dev.controls.get().is_none() && !self.attach(&dev, &entry, options, limit)? {
                     return Ok(None);
                 }
                 if roles[usize::from(keys)] {
@@ -187,8 +189,8 @@ impl LegacyFamily {
                 return Ok(Some(Arc::new(Handle { dev, keys, closed: AtomicBool::new(false) })));
             }
         }
-        let dev = self.connect(entry, options, limit)?;
-        if keys && dev.controls.is_none() {
+        let dev = self.connect(entry, options, limit, keys)?;
+        if keys && dev.controls.get().is_none() {
             dev.shutdown();
             return Ok(None);
         }
@@ -197,7 +199,47 @@ impl LegacyFamily {
         Ok(Some(Arc::new(Handle { dev, keys, closed: AtomicBool::new(false) })))
     }
 
-    fn connect(&self, entry: Entry, options: &Options, limit: &Limit) -> DeviceResult<Arc<Peripheral>> {
+    // The key job retries with backoff and logs errors. Keep the working
+    // lights or meter on the same wire while it waits for the input interface.
+    fn attach(&self, dev: &Arc<Peripheral>, entry: &Entry, options: &Options, limit: &Limit) -> DeviceResult<bool> {
+        let Some(input) = &entry.input else { return Ok(false) };
+        let model = entry.model;
+        if !model.dark_core() && dev.pending_keyboard.is_none() {
+            return Ok(false);
+        }
+        let mut session = dev.link.session(limit)?;
+        if session.connection().info() != &entry.info {
+            return Err(gone());
+        }
+        let mouse;
+        let status = if let Some(status) = &dev.pending_keyboard {
+            status
+        } else {
+            // A battery-only SE has not necessarily identified itself yet.
+            mouse = session.info(limit)?;
+            &mouse
+        };
+        Controls::check_model(model, status)?;
+        let controls = Controls::new(self.hid.open_verified(input)?, model, status, &dev.map, limit)?;
+        let mut settings = if model.dark_core() { options::available(model, status.period) } else { lock(&dev.settings).clone() };
+        let first_new = if model.dark_core() { 0 } else { settings.len() };
+        options::controls(model, &mut settings, &controls.bindings);
+        // Only restore the newly available options. Activation sends passing
+        // mouse settings later, once the listener is up and the link is live.
+        options::restore(model, &mut settings[first_new..], options)?;
+        limit.check()?;
+        dev.controls.set(controls).map_err(|_| gone())?;
+        let controls = dev.controls.get().ok_or_else(gone)?;
+        if let Err(e) = controls.listen(Arc::downgrade(dev)) {
+            drop(session);
+            dev.shutdown();
+            return Err(e);
+        }
+        *lock(&dev.settings) = settings;
+        Ok(true)
+    }
+
+    fn connect(&self, entry: Entry, options: &Options, limit: &Limit, keys: bool) -> DeviceResult<Arc<Peripheral>> {
         let Entry { found, info, model, input } = entry;
         if !wire::control_reports(&info) {
             return Err(DeviceError::bad_reply("Unexpected report size for this device."));
@@ -210,33 +252,30 @@ impl LegacyFamily {
         }
         let link = Link::new(model, connection);
         let mut session = link.session(limit)?;
-        let status = session.info(limit)?;
-        let map = Map::new(model, status.iso);
-        let mut settings = options::available(model, status.period);
+        let status = if model.dark_core() && input.is_none() { None } else { Some(session.info(limit)?) };
+        let map = Map::new(model, status.as_ref().is_some_and(|s| s.iso));
+        let mut settings = status.as_ref().map(|s| options::available(model, s.period)).unwrap_or_default();
         if model.format == Format::Unlit && settings.is_empty() {
             return Err(DeviceError::bad_reply("Unknown keyboard polling rate."));
         }
+        let optional = matches!(model.block, Block::OptionalKeyboard(_));
+        let supported = match status.as_ref().filter(|_| optional || input.is_some()).map(|s| Controls::check_model(model, s)).transpose() {
+            Err(_) if optional => false, // Never reconsider unverified layouts or old firmware.
+            other => other?.is_some(),
+        };
         let listen = |input: HidInfo| {
             limit.check()?;
-            let listener = self.hid.open(&input)?;
-            if listener.info() != &input {
-                listener.close();
-                return Err(gone());
-            }
-            Controls::new(listener, model, &status, &map, limit)
+            let status = status.as_ref().ok_or_else(gone)?;
+            Controls::new(self.hid.open_verified(&input)?, model, status, &map, limit)
         };
-        let controls = match input.map(listen).transpose() {
-            // These boards already support lights alone. A missing map or an inaccessible
-            // input collection must not revoke that capability or trigger any key writes.
-            Err(_) if matches!(model.block, Block::OptionalKeyboard(_)) => {
+        let controls = match input.filter(|_| supported).map(listen).transpose() {
+            Err(_) if !keys && (optional || model.dark_core()) => {
                 limit.check()?;
-                None
-            }
-            // A denied input collection still permits battery queries. Do not restore
-            // any mouse settings in this case, even if software DPI was enabled.
-            Err(_) if model.dark_core() => {
-                limit.check()?;
-                settings.clear();
+                // A denied listener still permits independent lights or battery
+                // queries, but never restore software DPI without a listener.
+                if model.dark_core() {
+                    settings.clear();
+                }
                 None
             }
             result => result?,
@@ -253,9 +292,19 @@ impl LegacyFamily {
         }
         limit.check()?;
         drop(session);
-        let identity = DeviceIdentity { id: found.id, name: found.name, firmware: Some(status.firmware), is_tested: false };
-        let dev = Arc::new(Peripheral { identity, map, link, settings: Mutex::new(settings), roles: Mutex::default(), controls });
-        if let Some(c) = &dev.controls {
+        let identity =
+            DeviceIdentity { id: found.id, name: found.name, firmware: status.as_ref().map(|s| s.firmware.clone()), is_tested: false };
+        let pending_keyboard = status.filter(|_| optional && supported && controls.is_none());
+        let dev = Arc::new(Peripheral {
+            identity,
+            map,
+            link,
+            settings: Mutex::new(settings),
+            roles: Mutex::default(),
+            controls: controls.map(OnceLock::from).unwrap_or_default(),
+            pending_keyboard,
+        });
+        if let Some(c) = dev.controls.get() {
             limit.check()?;
             c.listen(Arc::downgrade(&dev))?;
         }
@@ -299,7 +348,8 @@ struct Peripheral {
     link: Link,
     settings: Mutex<Vec<DeviceOption>>,
     roles: Mutex<[bool; 2]>,
-    controls: Option<Controls>,
+    controls: OnceLock<Controls>,
+    pending_keyboard: Option<wire::Info>,
 }
 
 struct Handle {
@@ -352,7 +402,7 @@ impl Device for Handle {
         } else if let Ok(mut s) = self.link.session(&cleanup()) {
             if self.keys {
                 s.state.keys.forget();
-                if let Some(c) = &self.controls {
+                if let Some(c) = self.controls.get() {
                     c.forget();
                 }
             }
@@ -365,13 +415,20 @@ impl Device for Handle {
         }
     }
     fn options(&self) -> Vec<DeviceOption> {
-        if self.keys { vec![] } else { lock(&self.settings).clone() }
+        if self.keys {
+            return vec![];
+        }
+        // Never publish a lock key press as a preference for the next connection.
+        lock(&self.settings).iter().filter(|o| o.id != "lock").cloned().collect()
     }
     fn set_option(&self, id: &str, value: &OptionValue, limit: &Limit) -> DeviceResult<()> {
         let mut session = self.session(limit)?;
-        let mut settings = self.options();
+        if self.keys {
+            return Err(options::invalid());
+        }
+        let mut settings = lock(&self.settings).clone();
         let item = settings.iter_mut().find(|item| item.id == id && item.kind.fits(value)).ok_or_else(options::invalid)?;
-        if item.value == *value {
+        if item.value == *value && (!options::assumed(id) || session.state.response_written) {
             return Ok(());
         }
         item.value = value.clone();
@@ -379,6 +436,9 @@ impl Device for Handle {
         if let Err(e) = self.change(&mut session, &settings, &item, limit) {
             let _ = self.give_back(&mut session, &cleanup());
             return Err(e);
+        }
+        if options::assumed(id) {
+            session.state.response_written = true;
         }
         *lock(&self.settings) = settings;
         Ok(())

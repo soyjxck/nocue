@@ -45,9 +45,9 @@ use nocue_peripheral::PeripheralFamily;
 #[cfg(windows)]
 use nocue_psu::PsuFamily;
 use nocue_screen::{Loader, Renderer};
-#[cfg(windows)]
-use nocue_store::FileFirmware;
 use nocue_store::{DataFolder, FileLog, FileMedia, FileSettings, allowed};
+#[cfg(windows)]
+use nocue_store::{FileFirmware, FolderSource};
 
 #[cfg(windows)]
 fn main() {
@@ -105,12 +105,12 @@ struct Families {
 
 #[cfg(windows)]
 impl Families {
-    fn new(hid: &Arc<dyn HidSystem>, folder: Option<Arc<DataFolder>>) -> Self {
+    fn new(hid: &Arc<dyn HidSystem>, folder: FolderSource, log: Option<Arc<dyn Log>>) -> Self {
         let lcd = Arc::new(LcdFamily::new(hid.clone()));
         let nexus = Arc::new(NexusFamily::new(hid.clone()));
         let headsets = Arc::new(HeadsetFamily::new(hid.clone()));
         // SCUF has its own VID and cache. Only an open meter can lend that controller's extra buttons.
-        let scuf = Arc::new(nocue_peripheral::ScufFamily::new(Arc::new(WindowsHid::new())));
+        let scuf = Arc::new(nocue_peripheral::ScufFamily::new(Arc::new(WindowsHid::for_peripherals())));
         let scuf_keys = scuf.keys();
         // One for all jobs of a device, because they go through the same connection.
         let legacy = Arc::new(LegacyFamily::new(hid.clone()));
@@ -118,7 +118,7 @@ impl Families {
         Self {
             peripherals: peripherals.clone(),
             lights: vec![
-                Arc::new(MemoryConnector::new()),
+                Arc::new(log.map_or_else(MemoryConnector::new, MemoryConnector::with_log)),
                 lcd.clone(),
                 Arc::new(LightingNodes::new(hid.clone())),
                 headsets.clone(),
@@ -158,15 +158,16 @@ impl Families {
 fn parts(path: Option<&Path>) -> Result<Parts, String> {
     // Cooling does not depend on a folder. Without one it runs at full speed and the app says why.
     let (folder, problem) = match folder(path) {
-        Ok(folder) => (Some(Arc::new(folder)), None),
-        Err(problem) => (None, Some(problem)),
+        Ok(folder) => (FolderSource::from(Some(Arc::new(folder))), None),
+        Err(problem) if path.is_none() => (FolderSource::protected(), Some(problem)),
+        Err(problem) => return Err(problem),
     };
     let log: Arc<dyn Log> = Arc::new(FileLog::open(folder.clone()));
     if let Some(problem) = problem {
         log.problem(&problem);
     }
-    let hid: Arc<dyn HidSystem> = Arc::new(WindowsHid::new());
-    let families = Families::new(&hid, folder.clone());
+    let hid: Arc<dyn HidSystem> = Arc::new(WindowsHid::for_peripherals());
+    let families = Families::new(&hid, folder.clone(), Some(log.clone()));
     let products = families.products();
     let loader: Arc<dyn MediaLoader> = Arc::new(Loader);
     let pipe_log = log.clone();
@@ -199,7 +200,7 @@ mod tests {
     fn families() -> Families {
         #[cfg(debug_assertions)]
         assert!(nocue_hid::SharedMutex::isolate_for_tests());
-        Families::new(&(Arc::new(WindowsHid::new()) as Arc<dyn HidSystem>), None)
+        Families::new(&(Arc::new(WindowsHid::for_peripherals()) as Arc<dyn HidSystem>), FolderSource::default(), None)
     }
 
     #[test]

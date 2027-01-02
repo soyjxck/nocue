@@ -23,7 +23,6 @@ use crate::{
     desktop::{Contrast, Looks},
     headless,
     logic::{
-        advice::Fix,
         history,
         session::{Pace, Whose},
     },
@@ -282,7 +281,6 @@ pub static SHOTS: &[Shot] = &[
     shot("settings-about", Page::Settings, Case::Normal, Scene::scroll_to_end),
     in_all_sizes("settings-test", Page::Settings, |s| s.act(|app| app.settings(|page, cx| page.test_warning(cx)))),
     in_all_sizes("settings-import", Page::Settings, |s| s.act(|app| app.settings(|page, cx| page.import(cx)))),
-    shot("ask-close-icue", Page::Home, Case::IcueRunning, |s| s.act(|app| app.fix(Fix::CloseIcue))),
     shot("ask-name", Page::Cooling, Case::Normal, |s| {
         s.act(|app| app.cooling(|page, cx| page.create(cx)));
         s.act(|app| {

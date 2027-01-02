@@ -208,14 +208,14 @@ fn differences(d: &SceneData, enabled: bool) -> Node {
     let mut items = vec![
         row(vec![
             choices("Cooling profile", d.get_profiles(), enabled, move |id| profiles.invoke_choose_profile(id)),
-            note("The coolant limit counts in every scene."),
+            note("Scenes leave the coolant limit unchanged. It applies only to coolant sensors."),
         ]),
         own(d, enabled, Page::Lighting, "Lights", d.get_lights(), d.get_has_lights()),
         own(d, enabled, Page::Screen, "Pump screen", d.get_screen(), d.get_has_screen()),
     ];
     let options = d.get_options();
     let available = d.get_available_options();
-    let can_add = available.items.row_count() > 1;
+    let can_add = available.items.row_count() > 0;
     if !options.is_empty() || can_add {
         let mut devices = vec![label("Devices")];
         if options.is_empty() {
@@ -226,7 +226,7 @@ fn differences(d: &SceneData, enabled: bool) -> Node {
         }
         if can_add {
             let d = d.clone();
-            devices.push(choices("Add a device setting", available, enabled, move |id| d.invoke_add_option(id)));
+            devices.push(add_choices("Add a device setting", available, 240., enabled, move |id| d.invoke_add_option(id)));
         }
         items.push(row(devices));
     }
@@ -340,6 +340,7 @@ fn condition(d: &SceneData, enabled: bool, i: i32, cue: CueRow) -> Node {
     line.push(button("Remove condition", enabled, action(d, move |d| d.invoke_remove_cue(i))));
     let mut items = vec![row(line)];
     if cue.is_daily {
+        items.push(note("Choose different start and end times."));
         items.push(weekdays(d, enabled, i, cue.days));
         if overnight {
             items.push(note("Starts on the selected days and ends the next morning."));

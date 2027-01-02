@@ -132,28 +132,41 @@ pub(crate) struct Fleet {
 impl Fleet {
     pub fn newcomers(&mut self) -> Vec<Cooling> {
         let mut new = vec![];
+        let mut failed = false;
         for source in &self.coolers {
-            let found = source.find().unwrap_or_else(|e| {
-                self.hub.log.problem(&format!("Looking for coolers of the kind {} {:?} - {e}", source.name(), e.fault));
-                vec![]
+            // Keep earlier results even when a later driver panics during discovery.
+            let scan = crate::attempt(|| {
+                let found = source.find().unwrap_or_else(|e| {
+                    self.hub.log.problem(&format!("Looking for coolers of the kind {} {:?} - {e}", source.name(), e.fault));
+                    vec![]
+                });
+                for found in found {
+                    let number = self.known.len();
+                    if self.known.contains(&found.id) {
+                        if self.hub.consent.retired(&found.id) {
+                            self.hub.consent.discover(&found.id, found.is_tested, &*self.hub.log);
+                        }
+                        continue;
+                    }
+                    if number == LOOPS {
+                        self.hub.log.problem(&format!("noCUE controls {LOOPS} coolers at most. Another one stays in its own mode."));
+                        continue;
+                    }
+                    self.hub.log.keep_out(&found.id);
+                    self.hub.consent.discover(&found.id, found.is_tested, &*self.hub.log);
+                    let id = found.id.clone();
+                    let controller = (self.controller)();
+                    let (hub, guard, profiles) = (self.hub.clone(), self.guard.clone(), self.profiles.clone());
+                    new.push(Cooling::new(number, found, hub, guard, source.clone(), controller, profiles));
+                    self.known.insert(id);
+                }
             });
-            for found in found {
-                let number = self.known.len();
-                if self.known.contains(&found.id) {
-                    continue;
-                }
-                if number == LOOPS {
-                    self.hub.log.problem(&format!("noCUE controls {LOOPS} coolers at most. Another one stays in its own mode."));
-                    continue;
-                }
-                self.hub.log.keep_out(&found.id);
-                self.hub.consent.discover(&found.id, found.is_tested, &*self.hub.log);
-                self.known.insert(found.id.clone());
-                let controller = (self.controller)();
-                let (hub, guard, profiles) = (self.hub.clone(), self.guard.clone(), self.profiles.clone());
-                new.push(Cooling::new(number, found, hub, guard, source.clone(), controller, profiles));
-            }
+            failed |= scan.is_none();
         }
+        self.hub.alert(
+            "cooler-discovery",
+            failed.then(|| Alert::new("cooler-discovery", AlertLevel::Warning, "Could not check all cooler models. noCUE will try again.")),
+        );
         new
     }
 }
@@ -175,7 +188,7 @@ pub(crate) struct Cooling {
     /// The guard counts it among the coolers that noCUE controls.
     is_counted: bool,
     /// What the user has set for it, as it was when somebody last saw to it.
-    options: Options,
+    options: options::Tracker,
     has_coolant: bool,
     channels: Vec<CoolingChannel>,
     full: Duties,
@@ -239,8 +252,8 @@ impl Cooling {
             profiles,
             device: None,
             is_counted: false,
-            options: Options::new(),
-            has_coolant: true,
+            options: options::Tracker::new(Options::new()),
+            has_coolant: false,
             channels: vec![],
             full: Duties::new(),
             last: Duties::new(),
@@ -334,6 +347,17 @@ impl Cooling {
         if pending && !self.is_over(stop) && matches!(self.alone, Handback::Done { .. }) {
             self.hub.consent.returned(&self.id);
         }
+        // The last reading is no longer a live alarm. Keep the safety latches for a future reconnect
+        // and leave the separate handback alarm until the device confirms it is safe.
+        for key in ["pump", "coolant", "cooling", "conflict", "ignored"] {
+            self.alert(key, None);
+        }
+        self.rest = Rest::No;
+        self.rests = 0;
+        self.refused = 0;
+        self.ignored = 0;
+        self.mismatches = 0;
+        self.retry.reset();
     }
 
     fn unmanaged(&self, needs_consent: bool, problem: Option<String>) {
@@ -349,6 +373,12 @@ impl Cooling {
     }
 
     fn step(&mut self, stop: &Stop, pass: &Limit) -> DeviceResult<()> {
+        if self.hub.consent.retired(&self.id) {
+            self.stay_away(stop);
+            self.alert("release", None);
+            self.hub.publish(&self.id, SystemState::default(), Readings::default());
+            return Ok(());
+        }
         let consent = self.consent();
         if consent != Some(true) {
             self.stay_away(stop);
@@ -426,7 +456,7 @@ impl Cooling {
         }
         if !may {
             // Where there is no cooler, looking for one now and then is enough.
-            if self.alone != Handback::NoCooler {
+            if self.alone != Handback::NoCooler || self.rest == Rest::Due {
                 self.leave_alone(stop);
             }
             return Ok(None);
@@ -436,8 +466,8 @@ impl Cooling {
             self.guard.takes();
         }
         self.refused = self.refused.saturating_add(1);
-        self.options = lock(&self.hub.settings).config.devices.get(&self.id).map(|d| d.options.clone()).unwrap_or_default();
-        let Some(dev) = self.source.open(&self.id, &self.options, &pass.at_most(ms(5000)))? else {
+        let options = lock(&self.hub.settings).config.devices.get(&self.id).map(|d| d.options.clone()).unwrap_or_default();
+        let Some(dev) = self.source.open(&self.id, &options, &pass.at_most(ms(5000)))? else {
             self.let_go();
             self.leave_alone(stop);
             self.hub.log.problem(&format!("{} unavailable. Retrying.", self.name));
@@ -445,11 +475,12 @@ impl Cooling {
             self.refused = 0;
             return Ok(None);
         };
+        self.options = options::Tracker::new(options);
         self.device = Some(dev.clone());
         self.name.clone_from(&dev.identity().name);
         self.has_coolant = dev.has_coolant();
         let now = self.hub.clock.now();
-        for channel in dev.channels().iter().filter(|c| c.kind == ChannelKind::Pump) {
+        for channel in dev.channels().iter().filter(|c| c.kind == ChannelKind::Pump || dev.is_unidentified_port(c.index)) {
             self.pumps.entry(channel.index).or_default().connected(now, dev.is_unidentified_port(channel.index));
         }
         self.misses = 0;
@@ -466,11 +497,8 @@ impl Cooling {
     fn follow_options(&mut self, stop: &Stop, pass: &Limit) {
         let Some(dev) = self.device.clone() else { return };
         let wanted = lock(&self.hub.settings).config.devices.get(&self.id).map(|d| d.options.clone()).unwrap_or_default();
-        if wanted == self.options {
-            return;
-        }
-        let change = options::follow(&*dev, &self.options, &wanted, &pass.at_most(ms(1000)));
-        self.options = wanted;
+        let Some(change) = self.options.follow(&*dev, wanted, self.hub.clock.now(), &pass.at_most(ms(1000))) else { return };
+        self.options.report(&self.hub, &self.id, "cooler-setting");
         for problem in change.problems {
             self.hub.log.problem(&format!("{} - {problem}", self.name));
         }
@@ -526,12 +554,11 @@ impl Cooling {
     /// What came too late or broke off is not good enough to go by. It can still tell that something is wrong, but never that all is well.
     fn heed(&mut self, at: Duration, part: &CoolingReading) {
         let limit = lock(&self.hub.settings).config.cooling.critical_coolant;
-        if part.coolant.is_some_and(|t| t >= limit) {
+        if self.has_coolant && part.coolant.is_some_and(|t| t >= limit) {
             self.trip(limit);
         }
-        for channel in self.channels.iter().filter(|c| c.kind == ChannelKind::Pump) {
-            let rpm = part.channels.iter().find(|c| c.index == channel.index).and_then(|c| c.rpm);
-            let pump = self.pumps.entry(channel.index).or_default();
+        for (&index, pump) in &mut self.pumps {
+            let rpm = part.channels.iter().find(|c| c.index == index).and_then(|c| c.rpm);
             // No speed is a bad sign as well, unless the connection was gone before anybody asked for it.
             if rpm.map_or(part.broken.is_none(), |rpm| !pump.turns(rpm)) {
                 pump.observe(at, rpm);
@@ -544,7 +571,9 @@ impl Cooling {
     }
 
     fn trip(&mut self, limit: f64) {
-        self.critical = Some(self.critical.unwrap_or(limit).min(limit));
+        let threshold = self.critical.unwrap_or(limit).min(limit);
+        self.critical = Some(threshold);
+        self.hub.hot(&self.id, threshold);
     }
 
     /// The fans here may be all that cools the liquid of another cooler. Nobody knows what is mounted where.
@@ -558,6 +587,11 @@ impl Cooling {
             }
             None => at.saturating_sub(*seen) < ms(60_000),
         });
+        for (id, &limit) in &sample.hot_limits {
+            let (trip, seen) = self.elsewhere.entry(id.clone()).or_insert((limit, at));
+            *trip = trip.min(limit);
+            *seen = at;
+        }
         for (id, &t) in &sample.other_coolants {
             if t >= limit {
                 let (trip, _) = self.elsewhere.entry(id.clone()).or_insert((limit, at));
@@ -615,7 +649,9 @@ impl Cooling {
             return Err(DeviceError::bad_reply("Invalid cooler channels."));
         }
         // A pump port may have been reclassified as a fan when reopening with new options.
-        self.pumps.retain(|index, _| self.channels.iter().any(|c| c.index == *index && c.kind == ChannelKind::Pump));
+        self.pumps.retain(|index, _| {
+            self.channels.iter().any(|c| c.index == *index && (c.kind == ChannelKind::Pump || dev.is_unidentified_port(c.index)))
+        });
         let limit = pass.at_most(ms(2000));
         self.check(&limit)?;
         dev.set_mode(DeviceMode::Software, &limit)?;
@@ -631,7 +667,7 @@ impl Cooling {
         Ok(())
     }
 
-    fn decide(&mut self, settings: &Settings, sample: &Sample, missing: bool) -> CoolingDecision {
+    fn decide(&mut self, settings: &Settings, sample: &Sample, missing: bool, self_driving: bool) -> CoolingDecision {
         // A hub may only have lights and probes. Keep reading it so a newly connected fan is noticed.
         if self.channels.is_empty() {
             return CoolingDecision {
@@ -645,15 +681,17 @@ impl Cooling {
         let temp = sample.sensors.get(ids::COOLANT);
         self.misses = if missing { self.misses.saturating_add(1) } else { 0 };
         // Even when overridden, the controller needs the hot samples in its history.
-        let controlled = Controlled { device_id: &self.id, channels: &self.channels, has_coolant: self.has_coolant };
-        let result = self.controller.decide(config, controlled, &sample.sensors);
+        let controlled = Controlled { device_id: &self.id, channels: &self.channels, has_coolant: self.has_coolant, self_driving };
+        let mut result = self.controller.decide(config, controlled, &sample.sensors);
         let limit = config.critical_coolant;
-        if temp.is_some_and(|t| t >= limit) {
+        if self.has_coolant && temp.is_some_and(|t| t >= limit) {
             self.trip(limit);
         }
         self.watch_others(sample, limit);
         let full = |status, reason| CoolingDecision { duties: self.full.clone(), follows: BTreeMap::new(), status, reason };
-        if let Some(trip) = self.critical {
+        if self.has_coolant
+            && let Some(trip) = self.critical
+        {
             if missing || !temp.is_some_and(|t| t <= trip - DROP) {
                 return full(CoolingStatus::Critical, String::new());
             }
@@ -661,6 +699,12 @@ impl Cooling {
         }
         if !self.elsewhere.is_empty() {
             return full(CoolingStatus::Critical, String::new());
+        }
+        if settings.loading() {
+            return full(
+                CoolingStatus::Failsafe,
+                "noCUE is still reading its settings. Fans and pump run at full speed until they load.".into(),
+            );
         }
         if matches!(result.status, CoolingStatus::Critical | CoolingStatus::Failsafe) {
             return full(result.status, result.reason);
@@ -687,6 +731,9 @@ impl Cooling {
             })
         {
             return full(CoolingStatus::Failsafe, "Invalid fan speeds. Check the active profile.".into());
+        }
+        if sample.missing_coolant && temp.is_some() && result.reason.is_empty() {
+            result.reason = "A coolant sensor has stopped reporting. Following the hottest remaining reading. Check the connection.".into();
         }
         result
     }
@@ -768,18 +815,20 @@ impl Cooling {
         let sample = self.hub.sample(&self.id, self.has_coolant, &readings);
         // A total silence says nothing about the pumps. A reply without a valid tachometer does.
         if let Some(reading) = reading {
-            for channel in self.channels.iter().filter(|c| c.kind == ChannelKind::Pump) {
-                let rpm = reading.channels.iter().find(|c| c.index == channel.index).and_then(|c| c.rpm);
-                self.pumps.entry(channel.index).or_default().observe(at, rpm);
+            for (&index, pump) in &mut self.pumps {
+                let rpm = reading.channels.iter().find(|c| c.index == index).and_then(|c| c.rpm);
+                pump.observe(at, rpm);
             }
         }
         let settings = lock(&self.hub.settings).clone();
         // Without coolant of its own there is nothing that could be missing. The controller finds something else to go by.
         let missing = self.has_coolant && !sample.sensors.get(ids::COOLANT).is_some_and(|v| v > 0.);
-        let mut decision = self.decide(&settings, &sample, missing);
+        let self_driving = dev.self_driving();
+        let mut decision = self.decide(&settings, &sample, missing, self_driving.is_some());
         // One that follows rules by itself is not told a speed that would be wrong once noCUE is gone.
-        let own = dev.self_driving().filter(|_| !self.channels.is_empty() && decision.status == CoolingStatus::Normal).map(|own| {
-            let controlled = Controlled { device_id: &self.id, channels: &self.channels, has_coolant: self.has_coolant };
+        let own = self_driving.filter(|_| !self.channels.is_empty() && decision.status == CoolingStatus::Normal).map(|own| {
+            let controlled =
+                Controlled { device_id: &self.id, channels: &self.channels, has_coolant: self.has_coolant, self_driving: true };
             (own, self.controller.rules(&settings.config.cooling, controlled, &sample.sensors, &own.abilities()))
         });
         if let Some((_, own)) = &own {
@@ -829,7 +878,7 @@ impl Cooling {
         }
 
         // Settings that are only being loaded are no emergency.
-        if is_pump_stopped || is_safety && (settings.usable || settings.problem.is_some()) {
+        if is_pump_stopped || is_safety && !settings.loading() {
             // Before the write, because it may arrive although nobody hears about it.
             self.full_at = Some(at);
         }
@@ -961,6 +1010,7 @@ impl Cooling {
     }
 
     fn close(&mut self) {
+        self.alert("cooler-setting", None);
         self.forget_calibration();
         lock(&self.hub.lights).remove(&self.id);
         self.full.clear();

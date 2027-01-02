@@ -90,6 +90,7 @@ impl Question {
 pub struct Shell {
     pub page: Page,
     question: Option<Question>,
+    needs_service: bool,
     /// Counts questions, so that the window can tell a new one from the one before.
     asked: u32,
     notice: Option<Notice>,
@@ -105,6 +106,7 @@ impl Default for Shell {
         Self {
             page: Page::Home,
             question: None,
+            needs_service: false,
             asked: 0,
             notice: None,
             flashing: None,
@@ -118,8 +120,20 @@ impl Default for Shell {
 impl Shell {
     /// One question at a time: a second one means the first is no longer wanted.
     pub fn ask(&mut self, question: Question) {
+        let needs_service = !matches!(question.body, Body::Countdown);
+        self.ask_local(question);
+        self.needs_service = needs_service;
+    }
+
+    /// Local actions and cancelling a countdown stay available during a service restart.
+    pub fn ask_local(&mut self, question: Question) {
+        self.needs_service = false;
         self.question = Some(question);
         self.asked = self.asked.wrapping_add(1);
+    }
+
+    pub fn can_accept(&self, can_change: bool) -> bool {
+        (!self.needs_service || can_change) && self.question.as_ref().is_some_and(Question::can_accept)
     }
 
     pub fn question(&mut self) -> Option<&mut Question> {
@@ -155,7 +169,10 @@ impl Shell {
         let data = window.global::<ShellData>();
         let session = &core.session;
         data.set_page(self.page);
-        data.set_can_change(session.can_change());
+        // Linux monitoring still supports local tools and saved preferences.
+        let hardware_page = matches!(self.page, Page::Home | Page::Cooling | Page::Lighting | Page::Screen | Page::Devices | Page::Scenes);
+        let monitor = cfg!(target_os = "linux") && session.info().is_some_and(|info| info.read_only);
+        data.set_can_change(session.can_change() && !(hardware_page && monitor));
         data.set_attention(session.state().is_some_and(advice::needs_attention));
         let coolant = session.coolant();
         let limit = session.cooling().map_or(CoolingConfig::default().critical_coolant, |c| c.critical_coolant);
@@ -183,10 +200,16 @@ impl Shell {
             return;
         };
         data.set_title(question.title.as_str().into());
-        data.set_text(question.text.as_str().into());
+        data.set_asked(self.asked);
+        let text = if self.needs_service && !session.can_change() {
+            format!("Wait for the noCUE service to be ready before continuing.\n\n{}", question.text)
+        } else {
+            question.text.clone()
+        };
+        data.set_text(text);
         data.set_accept(question.accept.into());
         data.set_cancel(if matches!(question.body, Body::Countdown) { "" } else { "Cancel" }.into());
-        data.set_can_accept(question.can_accept());
+        data.set_can_accept(self.can_accept(session.can_change()));
         let (mut entry, mut plan, mut notes, mut keys) = (None, None, &[][..], None);
         match &question.body {
             Body::Nothing | Body::Countdown => {}
@@ -235,5 +258,43 @@ pub fn card(message: &Message) -> MessageCard {
         text: message.text.as_str().into(),
         fix: message.fix.label().into(),
         or: message.or.label().into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{demo::service::Case, tests::scene};
+    use nocue_window::CoolingData;
+
+    #[test]
+    fn a_question_keeps_its_entry_until_the_service_can_save_it() {
+        let demo = scene(Case::Normal);
+        demo.act(|app| app.go_to(Page::Cooling));
+        let q = demo.window.global::<QuestionData>();
+        demo.window.global::<CoolingData>().invoke_new();
+        q.invoke_entry_edited("Evening".into());
+        demo.service.connect(false);
+        demo.catch_up();
+        assert!(!q.get_can_accept() && q.get_text().contains("service"));
+        q.invoke_accepted();
+        assert!(q.get_open() && q.get_entry() == "Evening");
+        demo.service.connect(true);
+        demo.catch_up();
+        assert!(q.get_can_accept());
+        q.invoke_accepted();
+        demo.catch_up();
+        assert!(demo.service.config().cooling.profiles.iter().any(|profile| profile.name == "Evening"));
+    }
+
+    #[test]
+    fn local_questions_and_cancelling_an_action_stay_available() {
+        let mut shell = Shell::default();
+        shell.ask_local(Question::new("Local", "", "Save", |_| {}));
+        assert!(shell.can_accept(false));
+        let mut countdown = Question::new("High temperature", "", "Cancel action", |_| {});
+        countdown.body = Body::Countdown;
+        shell.ask(countdown);
+        assert!(shell.can_accept(false));
     }
 }

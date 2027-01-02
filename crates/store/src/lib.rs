@@ -16,6 +16,7 @@ mod log;
 mod media;
 mod private;
 mod settings;
+mod source;
 #[allow(unsafe_code)]
 #[cfg_attr(target_os = "linux", path = "unix.rs")]
 mod win;
@@ -30,6 +31,7 @@ pub use folder::DataFolder;
 pub use log::FileLog;
 pub use media::FileMedia;
 pub use settings::FileSettings;
+pub use source::FolderSource;
 
 /// What the locks here protect stays whole even if a thread panics while it holds one.
 fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {

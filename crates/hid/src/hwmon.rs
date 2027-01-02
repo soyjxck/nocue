@@ -85,6 +85,9 @@ impl LinuxDevices {
     }
 }
 impl Family<dyn MeterDevice> for LinuxDevices {
+    fn is_read_only(&self) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         "Corsair Linux hwmon"
     }

@@ -77,11 +77,11 @@ fn checked_restore_does_not_write_a_stale_preview_or_touch_the_previous_copy() {
     let current = place.read("config.json");
     let before = place.names();
     let change = |config: &mut NoCueConfig| config.lighting.brightness = 90;
-    assert_eq!(settings.update_if_unchanged(reviewed.as_bytes(), &change).unwrap_err(), nocue_core::ipc::RESTORE_CONFLICT);
+    assert_eq!(settings.update_if_unchanged(reviewed.as_bytes(), &|_| {}, &change).unwrap_err(), nocue_core::ipc::RESTORE_CONFLICT);
     assert_eq!(place.read("config.json"), current);
     assert_eq!(place.names(), before);
     assert_eq!(brightness(&settings.current()), 50);
-    assert_eq!(brightness(&settings.update_if_unchanged(current.as_bytes(), &change).unwrap()), 90);
+    assert_eq!(brightness(&settings.update_if_unchanged(current.as_bytes(), &|_| {}, &change).unwrap()), 90);
     assert_eq!(place.read("config.bak"), current);
 }
 
@@ -174,7 +174,16 @@ fn a_file_in_use_at_the_start_does_not_bring_old_settings_back() {
     let held = hold();
     let settings = FileSettings::with(Some(place.folder()), Arc::new(Rules::default()), no_log(), ms(400));
     assert!(settings.wait_ready(super::LONG));
-    assert_eq!((code(&settings).as_deref(), brightness(&settings.current())), (Some("config-backup"), 20));
+    assert_eq!((code(&settings).as_deref(), brightness(&settings.current())), (Some("config-busy"), 20));
+    drop(held);
+    until("latest settings after the lock is released", || code(&settings).is_none());
+    assert_eq!(brightness(&settings.current()), 99);
+
+    // A user save from the temporary backup wins over a scheduled retry.
+    let held = hold();
+    let settings = FileSettings::with(Some(place.folder()), Arc::new(Rules::default()), no_log(), ms(400));
+    assert!(settings.wait_ready(super::LONG));
+    assert_eq!(code(&settings).as_deref(), Some("config-busy"));
     drop(held);
     set(&settings, 30).unwrap();
     assert!(place.read("config.damaged").contains(r#""brightness":99"#));
@@ -292,4 +301,45 @@ fn no_change_is_lost_among_many_threads() {
     assert_eq!(now.cooling.profiles.len(), 30);
     assert_eq!(load(&place).current().config, now);
     until("the end of all saves", || place.names() == ["config.bak", "config.json"]);
+}
+
+#[test]
+fn a_late_data_folder_recovers_the_saved_settings_log_library_and_pause() {
+    use super::media::Loader;
+    use crate::{FileFirmware, FileLog, FileMedia, FolderSource};
+    use nocue_core::{
+        firmware::{FirmwareStore, FirmwareTarget},
+        limit::Stop,
+        store::{Log, MediaLibrary},
+    };
+    let place = Place::new();
+    set(&load(&place), 37).unwrap();
+    let target = FirmwareTarget { id: "mouse:AB12345".into(), pid: 0x1BAC, version: "1.6.26".into() };
+    FileFirmware::open(Some(place.folder())).save(&target).unwrap();
+    let picture =
+        FileMedia::open(Some(place.folder()), Arc::new(Loader::default()), no_log()).add("picture.png", vec![1, 7], &Stop::new()).unwrap();
+
+    let path = place.0.clone();
+    let source = FolderSource::retrying(move || DataFolder::at(&path));
+    let log = Arc::new(FileLog::open(source.clone()));
+    log.event("Before folder recovery.");
+    let media = FileMedia::open(source.clone(), Arc::new(Loader::default()), log.clone());
+    let pause = FileFirmware::open(source.clone());
+    let settings = FileSettings::open(source, Arc::new(Rules::default()), log.clone());
+    assert!(settings.wait_ready(super::LONG));
+    assert_eq!(code(&settings).as_deref(), Some("config-unavailable"));
+    assert!(set(&settings, 80).is_err());
+    assert!(media.list().is_err());
+    assert!(pause.load().is_err());
+
+    until("data folder reopens", || settings.current().usable);
+    assert_eq!(brightness(&settings.current()), 37);
+    assert_eq!(code(&settings), None);
+    assert_eq!(pause.load(), Ok(Some(target)));
+    until("media library reopens", || media.list().is_ok());
+    assert_eq!(media.list().unwrap(), [picture]);
+    log.finish(super::LONG);
+    assert!(place.read("service.log").contains("Before folder recovery."));
+    set(&settings, 90).unwrap();
+    assert_eq!(brightness(&load(&place).current()), 90);
 }

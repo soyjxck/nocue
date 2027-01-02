@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::load::{Loader, MAX_FILE};
 
-/// What such files are called: `Aurora.nocue`.
-pub const EXTENSION: &str = "nocue";
+/// Design files such as `Aurora.nocue-design` have their own extension. Backups use `.nocue`.
+pub const EXTENSION: &str = "nocue-design";
 
 const MAGIC: &[u8] = b"noCUE design\n";
 const VERSION: u32 = 1;
@@ -50,7 +50,7 @@ pub fn pack(design: &Design, picture: Option<&[u8]>) -> Result<Vec<u8>, String> 
 /// safe to use, and all of the picture has been looked at. Errors are for the user.
 pub fn unpack(file: &[u8], stop: &Stop) -> Result<(Design, Option<Vec<u8>>), String> {
     let Some(rest) = file.strip_prefix(MAGIC) else {
-        return Err("This is not a noCUE design. Choose a file that ends in .nocue.".into());
+        return Err(format!("This is not a noCUE design. Choose a file that ends in .{EXTENSION}."));
     };
     if file.len() > MAX_JSON + MAX_FILE {
         return Err("This design is too large to be one. Choose another file.".into());

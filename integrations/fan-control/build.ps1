@@ -4,7 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$FanControlApi,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidatePattern('^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$')][string]$Version = '0.5.1'
+    [ValidatePattern('^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$')][string]$Version = '0.6.0'
 )
 $ErrorActionPreference = 'Stop'
 $api = (Get-Item -LiteralPath $FanControlApi).FullName

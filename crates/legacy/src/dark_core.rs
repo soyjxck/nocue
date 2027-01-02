@@ -84,7 +84,9 @@ pub(super) fn managed(all: &[HidInfo], found: &Found, info: &HidInfo) -> Option<
         if !wire::control_reports(info) {
             return None;
         }
-        Some(companion(all, info, model)?)
+        // Keep a single battery connection while waiting for the button
+        // interface. The key job can attach it after the next scan.
+        companion(all, info, model)
     } else {
         None
     };

@@ -136,9 +136,9 @@ function fakeStream(audio = true) {
   const tracks = Array.from({length:audio ? 2 : 1}, () => ({stop() { this.stopped = true; }}));
   return {getTracks:() => tracks, getAudioTracks:() => tracks.slice(1)};
 }
-function harness() {
+function harness({background = false} = {}) {
   const ids = new Map(), listeners = {}, intervals = {};
-  const api = {current:inventory(), writes:[], requests:[], stream:fakeStream(), saved:""};
+  const api = {current:inventory(), writes:[], requests:[], stream:fakeStream(), saved:"", now:120, reads:0};
   const noop = () => {};
   const drawing = {
     canvas:{}, createImageData:() => ({data:data()}), getImageData:() => ({data:data().fill(0x33)}),
@@ -162,8 +162,8 @@ function harness() {
   const byId = id => { assert.ok(ids.has(id),"Missing "+id); return ids.get(id); };
   const globals = {
     AbortController,
-    performance:{now:()=>120},
-    document:{getElementById:byId,createElement:element},
+    performance:{now:()=>api.now},
+    document:{getElementById:byId,createElement:element,addEventListener:(what,handler)=>{listeners[what]=handler;}},
     window:{matchMedia:()=>({matches:false}),addEventListener:(what,handler)=>{listeners[what]=handler;}},
     navigator:{mediaDevices:{getDisplayMedia:opts=>{api.requests.push(opts);return api.stream;}}},
     AudioContext:class {
@@ -183,9 +183,27 @@ function harness() {
         if (api.reply) return api.reply;
         return {ok:true,json:async()=>({ok:true})};
       }
+      api.reads++;
       return {ok:!!api.current,json:async()=>api.current};
     }
   };
+  if (background) {
+    globals.Worker = class {
+      constructor(path) {
+        api.worker = this;
+        this.path = path;
+        this.scope = {postMessage:() => this.onmessage()};
+        vm.runInNewContext(asset("clock.js"),{self:this.scope,setInterval:(cb,ms)=>{this.fire=cb;this.ms=ms;}});
+      }
+      postMessage() { this.scope.onmessage(); }
+      terminate() { this.terminated = true; }
+    };
+    globals.navigator.locks = {async request(name,options,hold) {
+      api.locked = true;
+      await hold();
+      api.locked = false;
+    }};
+  }
   vm.runInNewContext(asset("core.js")+"\n"+asset("studio.js"),globals);
   const input = (id,value) => {
     const target = byId(id);
@@ -195,6 +213,93 @@ function harness() {
   };
   return {api,byId,input,click:id=>byId(id).onclick(),tick:intervals[84],poll:intervals[3500],listeners};
 }
+
+test("Live worker drives frames and inventory without page timers and releases its lock on stop", async () => {
+  const {api,byId,click,tick,poll} = harness({background:true});
+  await next();
+  assert.equal(api.worker,undefined);
+  click("live");
+  const worker = api.worker;
+  assert.equal(worker.path,"/studio/clock.js");
+  assert.equal(worker.ms,84);
+  assert.equal(api.locked,true);
+  tick();
+  await poll();
+  assert.equal(api.writes.length,0);
+  assert.equal(api.reads,1);
+  // No page intervals run in the background.
+  for (let i=0; i<5; i++) {
+    api.now += 1000;
+    worker.fire();
+    await next();
+  }
+  assert.equal(api.writes.length,4);
+  assert.equal(api.reads,2);
+  assert.equal(byId("state").textContent,"Live");
+  click("live");
+  await next();
+  assert.equal(api.locked,false);
+  assert.equal(worker.terminated,true);
+  worker.fire();
+  assert.equal(api.writes.length,4);
+});
+
+test("A worker loading error falls back to page timers without competing with a late worker", async () => {
+  const {api,click,tick,listeners} = harness({background:true});
+  await next();
+  click("live");
+  const worker = api.worker;
+  worker.onerror();
+  assert.equal(worker.terminated,true);
+  worker.fire();
+  assert.equal(api.writes.length,0);
+  tick();
+  await next();
+  assert.equal(api.writes.length,1);
+  listeners.pagehide();
+  await next();
+  assert.equal(api.locked,false);
+});
+
+test("Expired output stays stopped when a hidden tab returns or a delayed tick arrives", async () => {
+  for (const action of ["visibility","worker","fallback"]) {
+    const {api,byId,click,tick,listeners} = harness({background:action !== "fallback"});
+    await next();
+    click("live");
+    const fire = api.worker?.fire ?? tick;
+    fire();
+    await next();
+    assert.equal(api.writes.length,1);
+    api.now += 60000;
+    if (action === "visibility") listeners.visibilitychange();
+    else fire();
+    assert.equal(byId("state").textContent,"Preview");
+    assert.match(byId("notice").textContent,/interrupted/);
+    fire();
+    tick();
+    await next();
+    assert.equal(api.writes.length,1);
+    assert.ok(!api.locked);
+    click("live");
+    (api.worker?.fire ?? tick)();
+    await next();
+    assert.equal(api.writes.length,2);
+    listeners.pagehide();
+    await next();
+    assert.ok(!api.locked);
+  }
+});
+
+test("The live clock does not build a queue while the page is frozen", () => {
+  let fire, messages = 0;
+  const self = {postMessage:()=>messages++};
+  vm.runInNewContext(asset("clock.js"),{self,setInterval:cb=>{fire=cb;}});
+  for (let i=0; i<1000; i++) fire();
+  assert.equal(messages,1);
+  self.onmessage();
+  fire();
+  assert.equal(messages,2);
+});
 
 test("Preview, keyboard and pointer mapping, layer edits and source selection make no writes",async () => {
   const {api,byId,click,input,tick} = harness();

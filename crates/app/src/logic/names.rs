@@ -40,8 +40,19 @@ impl Names<'_> {
         match channels().find(|c| c.key == key) {
             Some(channel) => told_apart(&channel.name, channels().map(|c| (c.name.as_str(), c.key == key))),
             // A number says something about a fan that isn't there now. Anything else means nothing to anybody.
-            None if key.parse::<u8>().is_ok() => format!("Fan {key}"),
-            None => "A fan".into(),
+            None => {
+                let Ok(index) = key.parse::<u8>() else { return "A fan".into() };
+                // These two controllers share their id prefix with coolers whose channel zero is a pump.
+                let controller = self.hardware.and_then(|h| h.devices.iter().find(|d| d.id == device));
+                let zero_based = match controller {
+                    Some(d) => matches!(d.name.as_str(), "COMMANDER CORE XT" | "COMMANDER DUO"),
+                    None => {
+                        device.starts_with("commander-core:")
+                            && self.own(device).is_some_and(|d| d.options.contains_key(&format!("port{}.kind", u16::from(index) + 1)))
+                    }
+                };
+                format!("Fan {}", u16::from(index) + u16::from(zero_based))
+            }
         }
     }
 
@@ -224,6 +235,30 @@ mod tests {
         let zones = ["DIMM 2", "DIMM 4 · Vengeance RGB DDR5", "é"].map(|name| names.zone("a:1", &led_zone(name)));
         assert_eq!(zones, ["Memory 2", "Memory 4", "é"]);
         assert_eq!(["3", "9", "chain-7"].map(|key| names.channel("a:1", key)), ["Fan 3", "Fan 9", "A fan"]);
+    }
+
+    #[test]
+    fn missing_fans_use_the_printed_port_even_on_a_renamed_controller() {
+        let xt = "commander-core:XT";
+        let state = SystemState {
+            devices: vec![
+                found(xt, "COMMANDER CORE XT"),
+                found("commander-core:DUO", "COMMANDER DUO"),
+                found("commander-core:AIO", "H150i ELITE LCD"),
+                found("commander-pro:PRO", "COMMANDER PRO"),
+            ],
+            ..Default::default()
+        };
+        let mut config = DeviceConfig { name: Some("Case".into()), parts: [("0".into(), "Front".into())].into(), ..Default::default() };
+        config.options.insert("port3.kind".into(), nocue_core::option::OptionValue::Choice("fan".into()));
+        let own = [(xt.to_string(), config)].into();
+        let names = Names { own: Some(&own), hardware: Some(&state) };
+        assert_eq!(names.channel(xt, "2"), "Fan 3");
+        assert_eq!(names.channel(xt, "0"), "Front");
+        assert_eq!(names.channel("commander-core:DUO", "0"), "Fan 1");
+        assert_eq!(names.channel("commander-core:AIO", "2"), "Fan 2");
+        assert_eq!(names.channel("commander-pro:PRO", "2"), "Fan 2");
+        assert_eq!(Names { hardware: None, ..names }.channel(xt, "2"), "Fan 3");
     }
 
     #[test]

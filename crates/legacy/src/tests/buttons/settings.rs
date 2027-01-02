@@ -106,6 +106,42 @@ impl Mouse {
 }
 
 #[test]
+fn se_button_recovery_keeps_the_battery_port_and_requires_a_verified_mouse() {
+    for present in [false, true] {
+        let world = Arc::new(World::new());
+        let device = world.plug(
+            HidInfo { feature_len: 65, ..descriptor(WIRED) },
+            DarkCore { board: Board::new(WIRED), request: None, linked: true, wrong_pid: false, queries: vec![] },
+        );
+        let busy = Arc::new(BusyInput { world: world.clone(), busy: AtomicBool::new(true) });
+        let family = LegacyFamily::new(busy.clone());
+        let buttons = present.then(|| world.plug(input(WIRED), Buttons));
+        let id = format!("dark-core-se:{WIRED:04X}:mock");
+        let saved = Options::from([("software".into(), Switch(true))]);
+        let meter = Family::<dyn MeterDevice>::open(&family, &id, &saved, &limit()).unwrap().unwrap();
+        assert_eq!(meter.read(&limit()).unwrap()[0].value, 75.);
+        assert!(meter.options().is_empty());
+        assert!(device.reports().is_empty());
+        let buttons = buttons.unwrap_or_else(|| world.plug(input(WIRED), Buttons));
+        let open_keys = || Family::<dyn KeyDevice>::open(&family, &id, &saved, &limit());
+        busy.busy.store(false, Ordering::Release);
+        lock(&device.firmware).wrong_pid = true;
+        assert_eq!(open_keys().err().unwrap().fault, Fault::BadReply);
+        assert!(device.reports().is_empty());
+        lock(&device.firmware).wrong_pid = false;
+        let keys = open_keys().unwrap().unwrap();
+        assert!(!keys.keys().is_empty());
+        assert_eq!((device.open_count(), buttons.open_count()), (1, 1));
+        assert!(device.reports().is_empty());
+        meter.read(&limit()).unwrap();
+        assert!(!lock(&device.firmware).board.own);
+        meter.close();
+        keys.close();
+        assert!(lock(&device.firmware).board.own);
+    }
+}
+
+#[test]
 fn se_jobs_share_one_port_and_software_dpi_is_opt_in() {
     for pid in [WIRED, RADIO] {
         let rig = Mouse::new(pid);

@@ -3,7 +3,7 @@
 
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc,
         mpsc::{Receiver, Sender, channel},
     },
     time::Duration,
@@ -206,65 +206,118 @@ fn a_click_on_the_test_says_that_it_came_back() {
     assert_eq!(told(&desk).len(), 2);
 }
 
-/// Windows takes as long as it likes. Nothing overtakes, and the app goes on.
 #[test]
-fn one_thing_is_said_after_the_other() {
-    struct Slow {
-        started: Sender<Order>,
-        may_end: Mutex<Receiver<()>>,
+fn a_refused_critical_warning_is_retried_after_a_minute() {
+    let refused = Arc::new(DemoDesk { refuses: true, ..Default::default() });
+    let s = scene_with(Case::Normal, refused.clone());
+    s.ui.close_window();
+    s.service.turn_to(Case::PumpStopped);
+    s.pass(5);
+    assert!(matches!(told(&refused).as_slice(), [Order::Show(m)] if m.code == "pump-stopped"));
+
+    let accepts = Arc::new(DemoDesk::default());
+    let desk = accepts.clone();
+    s.act(move |app| app.core.desk = desk);
+    s.pass(59);
+    assert!(told(&accepts).is_empty());
+    s.pass(2);
+    assert!(matches!(told(&accepts).as_slice(), [Order::Show(m)] if m.code == "pump-stopped"));
+    s.pass(90);
+    assert!(told(&accepts).is_empty());
+}
+
+#[test]
+fn a_tray_refusal_is_reported_and_kept_for_the_next_window() {
+    let (s, desk) = listen(Case::Normal);
+    s.ui.close_window();
+    s.service.refuse(Some("No space left."));
+    s.act(|app| app.choose_profile("max"));
+    assert_eq!(s.service.config().cooling.active_profile_id, "balanced");
+    assert!(matches!(told(&desk).as_slice(), [Order::Show(m)] if m.code == "tray"));
+    let next = s.ui.make_window().expect("reopen from the tray");
+    assert!(next.global::<ShellData>().get_notice().contains("No space left."));
+    assert!(next.global::<ShellData>().get_notice_is_problem());
+}
+
+struct Slow {
+    started: Sender<(Order, Sender<()>)>,
+}
+
+impl Desk for Slow {
+    fn starts_with_windows(&self) -> bool {
+        false
     }
-    impl Desk for Slow {
-        fn starts_with_windows(&self) -> bool {
-            false
-        }
-        fn set_starts_with_windows(&self, _: bool) -> bool {
-            false
-        }
-        fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Result<Vec<std::path::PathBuf>, String> {
-            Ok(Vec::new())
-        }
-        fn copy(&self, _: &str) -> bool {
-            false
-        }
-        fn open_licence(&self) -> bool {
-            false
-        }
-        fn notify(&self, order: &Order) -> bool {
-            let _ = self.started.send(order.clone());
-            self.may_end.lock().expect("nobody panics here").recv().is_ok()
-        }
-        fn notifications(&self) -> Notifications {
-            Notifications::On
-        }
+    fn set_starts_with_windows(&self, _: bool) -> bool {
+        false
+    }
+    fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Result<Vec<std::path::PathBuf>, String> {
+        Ok(Vec::new())
+    }
+    fn copy(&self, _: &str) -> bool {
+        false
+    }
+    fn open_licence(&self) -> bool {
+        false
+    }
+    fn notify(&self, order: &Order) -> bool {
+        let (end, may_end) = channel();
+        let _ = self.started.send((order.clone(), end));
+        may_end.recv().is_ok()
+    }
+    fn notifications(&self) -> Notifications {
+        Notifications::On
+    }
+}
+
+struct Calls {
+    started: Receiver<(Order, Sender<()>)>,
+    wake: Receiver<()>,
+}
+
+impl Calls {
+    fn next(&self) -> (Order, Sender<()>) {
+        self.started.recv_timeout(Duration::from_secs(20)).expect("a notification")
     }
 
+    fn finish(&self, s: &Scene, end: Sender<()>) {
+        end.send(()).expect("it waits");
+        self.wake.recv_timeout(Duration::from_secs(20)).expect("it says when it is done");
+        s.ui.settle();
+    }
+}
+
+fn slow_notifications() -> (Scene, Calls) {
     let s = scene(Case::Normal);
     let (started, has_started) = channel();
-    let (end, may_end) = channel();
     let (mail, wake) = channel();
-    let desk = Slow { started, may_end: Mutex::new(may_end) };
     s.act(move |app| {
-        app.core.desk = Arc::new(desk);
-        let wake = Mutex::new(mail);
+        app.core.desk = Arc::new(Slow { started });
         app.core.mail = Mail::new(move || {
-            let _ = wake.lock().expect("nobody panics here").send(());
+            let _ = mail.send(());
         });
     });
+    (s, Calls { started: has_started, wake })
+}
+
+fn report(s: &Scene, case: Case, samples: usize) {
     // The service of the scene still posts to the old mail, so here the reports come in by hand.
-    let report = |case: Case, seconds: usize| {
-        s.service.turn_to(case);
-        for _ in 0..seconds {
-            headless::pass(Duration::from_secs(1));
-            let state = s.service.state();
-            s.ui.act(move |app: &mut App| app.on_event(nocue_core::ipc::ServiceEvent::State(state)));
-        }
-    };
-    let long = Duration::from_secs(20);
-    report(Case::PumpStopped, 10);
-    let next = || has_started.recv_timeout(long).expect("something is said");
-    assert!(matches!(next(), Order::Show(_)));
-    report(Case::Normal, 70);
-    report(Case::PumpStopped, 10);
+    s.service.turn_to(case);
+    for _ in 0..samples {
+        headless::pass(Duration::from_millis(100));
+        let state = s.service.state();
+        s.ui.act(move |app: &mut App| app.on_event(nocue_core::ipc::ServiceEvent::State(state)));
+    }
+}
+
+#[test]
+fn one_thing_is_said_after_the_other() {
+    let (s, calls) = slow_notifications();
+    report(&s, Case::PumpStopped, 10);
+    let (order, end) = calls.next();
+    assert!(matches!(order, Order::Show(_)));
+    // Many reports, but still inside the 15-second timeout.
+    report(&s, Case::Normal, 70);
+    report(&s, Case::TooHot, 10);
     // A test has to wait like everything else, and meanwhile there is no second one.
     s.open(Page::Settings);
     let settings = s.data::<SettingsData>();
@@ -272,18 +325,62 @@ fn one_thing_is_said_after_the_other() {
     settings.invoke_test_warning();
     s.catch_up();
     assert_eq!((settings.get_test_result().as_str(), settings.get_can_test()), ("Asking Windows…", false));
-    assert!(has_started.try_recv().is_err(), "Windows is still busy");
-    end.send(()).expect("it waits");
-    wake.recv_timeout(long).expect("it says when it is done");
-    s.ui.settle();
-    assert!(matches!(next(), Order::Replace(_)));
-    end.send(()).expect("it waits");
-    assert!(matches!(next(), Order::Show(message) if message.code == "pump-stopped"));
-    end.send(()).expect("it waits");
-    assert!(matches!(next(), Order::Show(message) if message.code == advice::TEST));
-    end.send(()).expect("it waits");
-    wake.recv_timeout(long).expect("it says when it is done");
-    s.ui.settle();
+    assert!(calls.started.try_recv().is_err(), "Windows is still busy");
+    calls.finish(&s, end);
+    let (order, end) = calls.next();
+    assert!(matches!(order, Order::Replace(_)));
+    calls.finish(&s, end);
+    let (order, end) = calls.next();
+    assert!(matches!(order, Order::Show(message) if message.code == "coolant-critical"));
+    calls.finish(&s, end);
+    let (order, end) = calls.next();
+    assert!(matches!(order, Order::Show(message) if message.code == advice::TEST));
+    calls.finish(&s, end);
     assert_eq!(settings.get_test_result(), Notifications::On.about_test());
-    assert!(has_started.try_recv().is_err(), "that was all");
+    assert!(calls.started.try_recv().is_err(), "that was all");
+}
+
+#[test]
+fn a_stalled_notification_cannot_block_a_pump_warning_or_release_its_worker_late() {
+    let (s, calls) = slow_notifications();
+    s.open(Page::Settings);
+    let settings = s.data::<SettingsData>();
+    settings.invoke_test_warning();
+    let (_, first) = calls.next();
+    report(&s, Case::PumpStopped, 5);
+    assert!(calls.started.try_recv().is_err());
+    headless::pass(Duration::from_secs(15));
+    let (warning, pump) = calls.next();
+    assert!(matches!(warning, Order::Show(m) if m.code == "pump-stopped"));
+    assert_eq!(settings.get_test_result(), Notifications::Refused.about_test());
+    settings.invoke_test_warning();
+    calls.finish(&s, first);
+    assert!(calls.started.try_recv().is_err(), "a late answer must not release the next call");
+    assert!(!settings.get_can_test());
+    calls.finish(&s, pump);
+    let (test, end) = calls.next();
+    assert!(matches!(test, Order::Show(m) if m.code == advice::TEST));
+    calls.finish(&s, end);
+    assert_eq!(settings.get_test_result(), Notifications::On.about_test());
+}
+
+#[test]
+fn stuck_notification_workers_are_bounded_and_can_recover() {
+    let (s, calls) = slow_notifications();
+    s.ui.act(|app| app.is_watched = true);
+    let mut lost = Vec::new();
+    for _ in 0..3 {
+        s.ui.act(|app| app.core.test_warning());
+        lost.push(calls.next().1);
+        headless::pass(Duration::from_secs(16));
+    }
+    s.ui.act(|app| app.core.test_warning());
+    assert!(calls.started.try_recv().is_err());
+    for end in lost {
+        calls.finish(&s, end);
+    }
+    s.ui.act(|app| app.core.test_warning());
+    let (test, end) = calls.next();
+    assert!(matches!(test, Order::Show(m) if m.code == advice::TEST));
+    calls.finish(&s, end);
 }

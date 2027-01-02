@@ -40,7 +40,6 @@ impl Mood {
 pub enum Fix {
     #[default]
     None,
-    CloseIcue,
     OpenCooling,
     OpenScreen,
     SaveAgain,
@@ -55,7 +54,6 @@ impl Fix {
     pub fn label(&self) -> &'static str {
         match self {
             Fix::None => "",
-            Fix::CloseIcue => "Close iCUE…",
             Fix::OpenCooling => "Open Cooling",
             Fix::OpenScreen => "Choose another picture",
             Fix::SaveAgain => "Save the current settings",
@@ -94,7 +92,7 @@ impl Message {
 
     /// Says in front whose it is, when that isn't clear.
     fn of(mut self, device: Option<&str>, names: Names<'_>) -> Self {
-        self.whose = device.filter(|id| is_one_of_several(id, names)).map(|id| names.device(id));
+        self.whose = device.filter(|id| self.code == "handback-pending" || is_one_of_several(id, names)).map(|id| names.device(id));
         self.device = device.map(Into::into);
         self.title = with_name(self.whose.as_deref(), &self.title);
         self
@@ -211,10 +209,15 @@ pub fn headline(situation: Situation<'_>) -> Message {
     let Some(state) = state else {
         return Message::new(Mood::Busy, "Waiting for readings…", "The noCUE service is connected but hasn't sent anything yet.");
     };
-    // Of several coolers, the one that is worst off, and otherwise the warmest.
+    // The service may run every cooler at full speed for a single hot loop.
+    let tripped = state.alerts.iter().find(|a| a.code == "coolant-critical").and_then(|a| a.device_id.as_deref());
     let worst_off = state.devices.iter().find(|d| state.cooling != CoolingStatus::Normal && d.cooling == Some(state.cooling));
-    let cooler = worst_off.map(|d| d.id.as_str()).or_else(|| hardware::warmest(state, None));
-    let coolant = cooler.map_or(ids::COOLANT.into(), |device| hardware::sensor_for(state, device, ids::COOLANT));
+    let cooler = tripped.or_else(|| worst_off.map(|d| d.id.as_str())).or_else(|| hardware::warmest(state, None));
+    let coolant = match tripped {
+        // The shared reading may belong to a different cooler if this one's sensor disappeared.
+        Some(id) if hardware::with_coolant(state).next().is_some() => hardware::coolant_id(id).into(),
+        _ => cooler.map_or(ids::COOLANT.into(), |device| hardware::sensor_for(state, device, ids::COOLANT)),
+    };
     let coolant = state.values.get(&*coolant).copied();
     let is_many = hardware::with_coolant(state).count() > 1;
     let limit = cooling.map_or(CoolingConfig::default().critical_coolant, |c| c.critical_coolant);
@@ -230,9 +233,9 @@ pub fn headline(situation: Situation<'_>) -> Message {
             Some(_) => Message::new(
                 Mood::Warning,
                 "iCUE is controlling your cooler",
-                "noCUE stays out of its way. Close iCUE and noCUE takes over within a few seconds.",
+                "Right-click the iCUE tray icon and choose Quit. This lets iCUE return control to your devices.",
             )
-            .about("icue-running", Fix::CloseIcue),
+            .about("icue-running", Fix::None),
             None => Message::new(
                 Mood::Warning,
                 "Another program is controlling your cooler",
@@ -272,6 +275,12 @@ pub fn headline(situation: Situation<'_>) -> Message {
                         "Read-only monitoring",
                         "Open Sensors for Linux kernel readings. noCUE does not control cooling.",
                     ),
+                    #[cfg(target_os = "linux")]
+                    None if !state.strangers.is_empty() && !hardware::has_cooler(state) => Message::new(
+                        Mood::Notice,
+                        "No cooler found",
+                        "Linux monitoring is read-only. Open Devices to see what noCUE found.",
+                    ),
                     // Not everybody has one.
                     None if !hardware::has_cooler(state) && state.devices.iter().any(|d| d.connected) => Message::new(
                         Mood::Notice,
@@ -304,10 +313,16 @@ pub fn headline(situation: Situation<'_>) -> Message {
                 ),
             )
             .about("coolant-critical", Fix::None)
-            .of(alert("coolant-critical").and_then(|a| a.device_id.as_deref()), names)
+            .of(tripped, names)
         }
         CoolingStatus::Failsafe => {
+            if let Some(reason) = alert("cooling-failsafe") {
+                return explain(reason, names);
+            }
             let (text, fix) = match coolant {
+                None if !state.sensors.iter().any(|s| hardware::is_coolant(&s.id)) => {
+                    ("Check the fan speeds and the sensors used by your profile.", Fix::OpenCooling)
+                }
                 None => ("The cooler isn't reporting the coolant temperature. Speeds go back to normal as soon as it does.", Fix::None),
                 Some(_) => ("noCUE can't follow the current profile. Choose another one, or check its temperatures.", Fix::OpenCooling),
             };
@@ -319,6 +334,9 @@ pub fn headline(situation: Situation<'_>) -> Message {
             let worst = state.alerts.iter().rev().filter(|a| a.level != AlertLevel::Info).max_by_key(|a| a.level);
             match (worst, coolant) {
                 (Some(alert), _) => explain(alert, names),
+                (None, None) if !state.sensors.iter().any(|s| hardware::is_coolant(&s.id)) => {
+                    Message::new(Mood::Good, "Everything's fine", "The fans are following your profile.")
+                }
                 (None, None) => {
                     Message::new(Mood::Notice, "Running, without a coolant reading", "The cooler isn't reporting the coolant temperature.")
                 }
@@ -404,19 +422,21 @@ pub fn explain(alert: &Alert, names: Names<'_>) -> Message {
         AlertLevel::Info => Mood::Notice,
     };
     let (title, fix) = match (alert.code.as_str(), mood) {
-        ("icue-running", _) => ("iCUE is running", Fix::CloseIcue),
+        ("icue-running", _) => ("iCUE is running", Fix::None),
         ("duty-conflict", _) => ("Something else is changing the fan speeds", Fix::None),
         ("coolant-critical", _) => ("The coolant is too hot", Fix::None),
         ("coolant-elsewhere", _) => ("Another cooler is too hot", Fix::None),
         ("pump-stopped", _) => ("The pump may have stopped", Fix::None),
         ("pump-silent", _) => ("The pump's speed is unknown", Fix::None),
         ("cooling-failsafe", _) => ("Everything is at full speed, to be safe", Fix::OpenCooling),
-        ("sensor-fallback", _) => ("A temperature is missing", Fix::OpenCooling),
+        ("sensor-fallback", _) => ("A reading is missing", Fix::OpenCooling),
         ("sensor-failed", _) => ("Some sensors aren't answering", Fix::None),
         ("media-error", _) => ("The screen can't show its picture", Fix::OpenScreen),
         ("config-backup" | "config-invalid", _) => ("The settings file was damaged", Fix::SaveAgain),
         ("config-unavailable", _) => ("Settings can't be read", Fix::None),
         ("cooler-ignored", _) => ("The cooler doesn't follow noCUE", Fix::None),
+        ("handback-pending", _) => ("Check the missing cooler", alert.device_id.clone().map_or(Fix::None, Fix::OpenDevice)),
+        ("config-busy", _) => ("Settings are busy", Fix::None),
         ("release-failed", _) => ("Check the cooler", Fix::None),
         ("other-cooler", _) => ("Check the other cooler", Fix::None),
         (_, Mood::Critical) => ("Needs attention now", Fix::None),
@@ -581,7 +601,7 @@ mod tests {
         let fine = two([CoolingStatus::Normal; 2], [30.0, 33.0], vec![]);
         assert_eq!(say(&fine).text, "The warmest coolant is 22° below its limit of 55 °C.");
 
-        let hot = two([CoolingStatus::Normal, CoolingStatus::Critical], [30.0, 56.0], vec![about("coolant-critical", "hub:2")]);
+        let hot = two([CoolingStatus::Critical; 2], [30.0, 56.0], vec![about("coolant-critical", "hub:2")]);
         let message = say(&hot);
         assert_eq!(message.title, "Hub 2: The coolant is too hot");
         assert!(message.text.starts_with("It's at 56 °C.") && others(situation(&hot), &message).is_empty());
@@ -674,10 +694,10 @@ mod tests {
     }
 
     #[test]
-    fn icue_gets_a_button_and_is_said_only_once() {
+    fn icue_has_quit_instructions_and_no_force_close_button() {
         let state = state(CoolingStatus::Blocked, None, &[("icue-running", AlertLevel::Warning, "Close it.")]);
         let message = say(&state);
-        assert_eq!(message.fix, Fix::CloseIcue);
+        assert_eq!(message.fix, Fix::None);
         assert!(others(situation(&state), &message).is_empty());
     }
 
@@ -809,6 +829,28 @@ mod tests {
 
     #[test]
     fn no_coolant_reading_is_never_called_fine() {
-        assert_eq!(say(&state(CoolingStatus::Normal, None, &[])).mood, Mood::Notice);
+        let mut air = state(CoolingStatus::Normal, None, &[]);
+        assert_eq!(say(&air).mood, Mood::Good);
+        air.sensors.push(SensorInfo::new(ids::COOLANT, "Coolant", SensorKind::Temperature));
+        assert_eq!(say(&air).mood, Mood::Notice);
+    }
+
+    #[test]
+    fn pending_handback_links_to_the_missing_device() {
+        let mut offline = state(CoolingStatus::Disconnected, None, &[]);
+        offline.alerts.push(about("handback-pending", "commander-pro:0123"));
+        let message = say(&offline);
+        assert_eq!(message.fix, Fix::OpenDevice("commander-pro:0123".into()));
+        assert!(!message.title.contains("0123"));
+        assert!(message.whose.is_some());
+    }
+
+    #[test]
+    fn missing_speed_on_an_air_cooled_pc_keeps_the_reason_from_the_service() {
+        let text = "Check the fan speed signal.";
+        let failure = state(CoolingStatus::Failsafe, None, &[("cooling-failsafe", AlertLevel::Warning, text)]);
+        assert_eq!(say(&failure).text, text);
+        let fallback = state(CoolingStatus::Normal, None, &[("sensor-fallback", AlertLevel::Warning, text)]);
+        assert_eq!(say(&fallback).title, "A reading is missing");
     }
 }

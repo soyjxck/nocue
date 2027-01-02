@@ -164,14 +164,40 @@ fn stop_and_unplug_at_each_packet_including_setup_and_handback() {
                     During::Leave => dev().set_mode(DeviceMode::Onboard, &here),
                 };
                 assert_eq!(result.unwrap_err().fault, if unplug { Fault::ConnectionLost } else { Fault::Stopped });
+                let mut writes = n;
                 if let Some(device) = device {
-                    assert_eq!(device.set_mode(DeviceMode::Onboard, &limit()).unwrap_err().fault, Fault::ConnectionLost);
+                    let handback = device.set_mode(DeviceMode::Onboard, &here.cleanup(Duration::from_secs(2)));
+                    if unplug {
+                        assert_eq!(handback.unwrap_err().fault, Fault::ConnectionLost);
+                    } else {
+                        handback.unwrap();
+                        if matches!(action, During::Frame | During::Leave) {
+                            writes += 4;
+                            assert!(rig.sends()[n..].iter().map(|p| p[1] & 7).eq([2, 3, 4, 1]));
+                            assert!(!rig.device.state.lock().unwrap().lights);
+                        }
+                    }
                     device.close();
                 }
-                no_rescue(&rig, n);
+                no_rescue(&rig, writes);
             }
         }
     }
+}
+
+#[test]
+fn yielding_during_a_colour_packet_still_revokes_the_handle_even_for_cleanup() {
+    let rig = Rig::new(0x0c18);
+    let dev = rig.open().unwrap();
+    let lights = dev.clone().lights().unwrap();
+    let stop = Stop::new();
+    let here = Limit::new(Duration::from_secs(2), &stop);
+    rig.clear();
+    rig.device.intercept(move |_, _, _| stop.yield_control());
+    assert_eq!(lights.show(&[Rgb::WHITE; 24], &here).unwrap_err().fault, Fault::Stopped);
+    assert!(dev.set_mode(DeviceMode::Onboard, &here.cleanup(Duration::from_secs(1))).is_err());
+    assert_eq!(dev.mode(&limit()).unwrap_err().fault, Fault::ConnectionLost);
+    no_rescue(&rig, 1);
 }
 
 #[test]

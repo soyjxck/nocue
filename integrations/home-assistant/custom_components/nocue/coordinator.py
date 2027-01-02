@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Share one poll and serialize calls to the single dashboard listener."""
+"""Share one poll and serialize calls to the dashboard."""
 
 import asyncio
 from datetime import timedelta
@@ -50,8 +50,13 @@ class NoCueCoordinator(DataUpdateCoordinator[Snapshot]):
                 await self.client.async_change(self.data, key, value)
             except NoCueError as err:
                 raise HomeAssistantError(str(err)) from err
-        # The POST acknowledges the request. Only a service report confirms state.
-        await self.async_request_refresh()
+        # Active scenes and the effective profile arrive on successive service
+        # reports. Wait outside the lock, then refresh even during HA's cooldown.
+        if key in ("scene", "profile"):
+            await asyncio.sleep(2.5)
+            await self.async_refresh()
+        else:
+            await self.async_request_refresh()
 
 
 NoCueConfigEntry = ConfigEntry[NoCueCoordinator]

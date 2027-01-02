@@ -88,6 +88,7 @@ static class Program
             devices.Add(new { id = "coolit:old", kind = "accessory", connected = true });
             devices.Add(new { id = "psu-axi:1C11@1", kind = "powerSupply", connected = true });
             devices.Add(new { id = "link-hub:A", kind = "cooler", connected = true });
+            devices.Add(new { id = "lcd:block", kind = "screen", connected = true });
             void Add(string id, string name, double value)
             {
                 state["sensors"]!.AsArray().Add(new { id, name, kind = "temperature" });
@@ -100,6 +101,7 @@ static class Program
             Add("link-hub:A/link-abcdef0011223344-temperature", "HX1500i temperature", 65);
             Add("link-hub:A/link-xyz-temperature", "HX1500i temperature", 92);
             Add("link-hub:A/coolant", "Coolant", 39);
+            Add("lcd:block/coolant", "Coolant", 33);
         });
         Equal(sources.Read(several), new Temperatures(41, 74));
         var changed = JsonNode.Parse(several)!;
@@ -112,6 +114,24 @@ static class Program
         Equal(sources.Read(Sample()), default); // Do not switch to the survivors.
         Equal(sources.Read(several), new Temperatures(41, 74));
         Equal(new Sources().Read(Sample()), new Temperatures(32.25f, 51.75f)); // Deliberate refresh.
+
+        static byte[] Block(string kind, string cooling, Action<JsonNode>? edit = null) => Sample(state =>
+        {
+            state["cooling"] = cooling;
+            state["devices"]![0]!["id"] = "lcd:block";
+            state["devices"]![0]!["kind"] = kind;
+            state["sensors"]![0]!["id"] = "lcd:block/coolant";
+            state["values"]!["lcd:block/coolant"] = 33;
+            edit?.Invoke(state);
+        });
+        var block = new Sources();
+        foreach (string cooling in new[] { "normal", "disconnected" })
+            foreach (string kind in new[] { "screen", "lights" })
+                Equal(block.Read(Block(kind, cooling)).Coolant, 33f);
+        Equal(block.Read(Block("screen", "disconnected", x => x["devices"]![0]!["connected"] = false)).Coolant, null);
+        Equal(block.Read(Block("lights", "normal", x => x["devices"]![0]!["needsConsent"] = true)).Coolant, null);
+        Equal(block.Read(Block("screen", "normal", x => x["sensors"]![0]!["kind"] = "speed")).Coolant, null);
+        Equal(block.Read(Block("lights", "disconnected", x => x["values"]!["lcd:block/coolant"] = 101)).Coolant, null);
     }
 
     private static byte[] Fans(Action<JsonNode>? edit = null) => Sample(state =>

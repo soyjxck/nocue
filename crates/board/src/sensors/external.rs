@@ -64,7 +64,7 @@ impl Feed {
         }
         // A stalled or adjusted wall clock cannot extend the lifetime of a report.
         match self.seen {
-            Some((stamp, _)) if stamp > report.stamp => return,
+            Some((stamp, expires)) if stamp > report.stamp && now < expires => return,
             Some((stamp, expires)) if stamp == report.stamp => {
                 if now >= expires {
                     return;
@@ -147,6 +147,20 @@ mod tests {
         let names = (0..16).map(|n| format!(" x{n}=40")).collect::<String>();
         assert!(parse(&format!("v1 123{names}")).is_some());
         assert!(parse(&format!("v1 123{names} extra=30")).is_none());
+    }
+
+    #[test]
+    fn a_clock_correction_is_accepted_only_after_the_previous_sample_expires() {
+        let mut feed = Feed::default();
+        let mut values = Values::new();
+        let start = Instant::now();
+        let corrected = UNIX_EPOCH + Duration::from_secs(4);
+        feed.read_at(&mut values, Some("v1 18004000 x=70"), corrected + Duration::from_secs(18_000), start);
+        assert_eq!(values["external.x.temperature"], 70.0);
+        feed.read_at(&mut values, Some("v1 4000 x=30"), corrected, start + Duration::from_secs(1));
+        assert!(values.is_empty());
+        feed.read_at(&mut values, Some("v1 6000 x=32"), corrected + Duration::from_secs(2), start + MAX_AGE);
+        assert_eq!(values["external.x.temperature"], 32.0);
     }
 
     #[test]

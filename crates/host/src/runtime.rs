@@ -23,13 +23,14 @@ use crate::{
     options::Changed,
     peripheral::{self, Screens},
     platform, spawn,
-    supervisor::{Patience, Reason, Supervisor},
+    supervisor::{Job, Patience, Reason, Supervisor},
     telemetry::Hub,
     time::Clock,
 };
 use nocue_core::{
     config::NoCueConfig,
     ipc::Handler,
+    state::{Alert, AlertLevel},
     store::{Log, SettingsStore},
 };
 
@@ -98,12 +99,51 @@ fn panic_log(log: Arc<dyn Log>) {
     }));
 }
 
+pub(crate) enum Worker {
+    Waiting(Job),
+    Running(thread::JoinHandle<()>),
+}
+
+impl Worker {
+    fn launch(job: Job, hub: &Hub) -> Self {
+        let mut worker = Self::Waiting(job);
+        worker.try_start(hub);
+        worker
+    }
+
+    fn try_start(&mut self, hub: &Hub) {
+        let Self::Waiting(job) = self else { return };
+        let name = job.name();
+        match job.start() {
+            Ok(thread) => {
+                *self = Self::Running(thread);
+                hub.alert(name, None);
+            }
+            Err(e) => {
+                hub.log.problem(&format!("Could not start {name}. Retrying. {e}"));
+                hub.alert(
+                    name,
+                    Some(Alert::new(
+                        "worker-unavailable",
+                        AlertLevel::Warning,
+                        format!("noCUE could not start the {name} worker. It will try again."),
+                    )),
+                );
+            }
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self, Self::Running(thread) if !thread.is_finished())
+    }
+}
+
 // The store never waits on disk in current(). Keep a separate publisher anyway:
 // neither a stuck first load nor a panicking update may block cooling.
-pub(crate) fn settings(host: Arc<Supervisor>, store: Arc<dyn SettingsStore>) {
+pub(crate) fn settings(host: Arc<Supervisor>, store: Arc<dyn SettingsStore>) -> Worker {
     let (tx, rx) = sync_channel(1);
-    let log = host.hub.log.clone();
-    let started = spawn("settings", move || {
+    let hub = host.hub.clone();
+    let job = Job::new("settings publisher", move || {
         let mut ready = Some(tx);
         let mut loaded = attempt(|| store.wait_ready(ms(1500))).unwrap_or(true);
         while !host.done.is_requested() {
@@ -123,19 +163,27 @@ pub(crate) fn settings(host: Arc<Supervisor>, store: Arc<dyn SettingsStore>) {
             }
         }
     });
-    if started.is_err() || rx.recv_timeout(ms(1500)).is_err() {
-        log.event("Settings unavailable after 1.5 seconds. Starting at full speed.");
+    let worker = Worker::launch(job, &hub);
+    if !worker.is_running() || rx.recv_timeout(ms(1500)).is_err() {
+        hub.log.event("Settings unavailable after 1.5 seconds. Starting at full speed.");
     }
+    worker
 }
 
 /// What the user has changed at a device itself is a setting like any other.
 fn keep_changes(host: &Supervisor, store: &dyn SettingsStore) {
+    let Some(current) = attempt(|| store.current()) else { return };
+    if current.loading() {
+        return;
+    }
     let changed = std::mem::take(&mut *lock(&host.hub.changed));
     if changed.is_empty() {
         return;
     }
     let on = lock(&host.hub.scenes).clone();
+    let prepare = host.hub.consent.before_save(current);
     let change = |config: &mut NoCueConfig| {
+        prepare(config);
         for Changed { device_id, option, value } in &changed {
             // The value may have come from a scene.
             let on = if host.hub.is_passing(device_id, option) { &on[..] } else { &[] };
@@ -149,14 +197,14 @@ fn keep_changes(host: &Supervisor, store: &dyn SettingsStore) {
 
 #[cfg(windows)]
 pub fn start(factory: Factory, folder: Option<&Path>, console: bool, ready: impl FnOnce() -> Result<(), String>) -> Result<i32, String> {
-    start_beside(|clock| Arc::new(crate::monitor::Icue::new(clock)), factory, |_| Ok(()), folder, console, ready)
+    start_beside(|clock| Arc::new(crate::monitor::Icue::new(clock)), factory, |_, _| Ok(()), folder, console, ready)
 }
 
 /// `clients`: who knows whether iCUE runs. `allow` may refuse what the factory has made, before any of it is used.
 pub(crate) fn start_beside(
     clients: impl FnOnce(Clock) -> Arc<dyn Clients>,
     factory: Factory,
-    allow: fn(&Parts) -> Result<(), String>,
+    allow: fn(&Parts, &Hub) -> Result<(), String>,
     folder: Option<&Path>,
     console: bool,
     ready: impl FnOnce() -> Result<(), String>,
@@ -192,7 +240,7 @@ pub(crate) fn start_beside(
         instance = take_lock(&host, factory, folder, console)?;
         let parts = (factory.parts)(folder)?;
         log.set(parts.log.clone());
-        allow(&parts)?;
+        allow(&parts, &host.hub)?;
         drive(&host, coolers, parts, console, ready)
     });
     if !host.done.is_requested() {
@@ -253,7 +301,7 @@ pub(crate) fn drive(
         });
     }
 
-    settings(host.clone(), parts.settings.clone());
+    let mut workers = vec![settings(host.clone(), parts.settings.clone())];
     if host.done.is_requested() {
         return Ok(i32::from(host.failed.load(SeqCst)));
     }
@@ -265,9 +313,9 @@ pub(crate) fn drive(
         profiles: parts.profiles,
         known: Default::default(),
     })?;
-    let mut workers = vec![];
+    let mut jobs = vec![];
     let mut lights = Lights { hub: hub.clone(), families: parts.lights, effects: parts.effects, threads: Default::default() };
-    workers.push(host.worker("lighting", move |run| lights.work(run)));
+    jobs.push(host.configured_job("lighting", move |run| lights.work(run)));
     let mut screens = Screens {
         hub: hub.clone(),
         families: parts.screens,
@@ -276,15 +324,15 @@ pub(crate) fn drive(
         renderer: parts.renderer,
         threads: Default::default(),
     };
-    workers.push(host.worker("screens", move |run| screens.work(run)));
+    jobs.push(host.configured_job("screens", move |run| screens.work(run)));
     let sensors = hub.clone();
-    workers.push(host.worker("sensors", move |run| peripheral::sensors(&sensors, parts.sensors, run)));
+    jobs.push(host.job("sensors", move |run| peripheral::sensors(&sensors, parts.sensors, run)));
     let meters = hub.clone();
-    workers.push(host.worker("meters", move |run| peripheral::meters(&meters, &parts.meters, run)));
+    jobs.push(host.configured_job("meters", move |run| peripheral::meters(&meters, &parts.meters, run)));
     let mut keys = Keys { hub: hub.clone(), families: parts.keys, threads: Default::default(), session: keys::session };
-    workers.push(host.worker("keys", move |run| keys.work(run)));
+    jobs.push(host.configured_job("keys", move |run| keys.work(run)));
     let strangers = hub.clone();
-    workers.push(host.worker("strangers", move |run| {
+    jobs.push(host.job("strangers", move |run| {
         while !run.stop.is_requested() {
             *lock(&strangers.strangers) = (parts.strangers)();
             run.stop.wait(ms(5000));
@@ -305,20 +353,22 @@ pub(crate) fn drive(
     #[cfg(windows)]
     let log = hub.log.clone();
     #[cfg(windows)]
-    workers.push(spawn("pipe", move || {
+    jobs.push(Job::new("pipe", move || {
         let _ = attempt(|| match (parts.serve)(api as Arc<dyn Handler>) {
             Ok(_server) => while !done.wait(SECOND) {},
             Err(e) => log.problem(&format!("Pipe server failed. {e}")),
         });
     }));
-    for e in workers.iter().filter_map(|w| w.as_ref().err()) {
-        hub.log.problem(e);
-    }
+    workers.extend(jobs.into_iter().map(|job| Worker::launch(job, hub)));
     ready()?;
-    while !host.done.wait(SECOND) {}
+    while !host.done.wait(SECOND) {
+        for worker in &mut workers {
+            worker.try_start(hub);
+        }
+    }
     // No worker, including a stuck screen or pipe client, may delay Windows shutdown.
     let start = Instant::now();
-    while workers.iter().flatten().any(|t| !t.is_finished()) && start.elapsed() < ms(180) {
+    while start.elapsed() < ms(180) && (workers.iter().any(Worker::is_running) || Arc::strong_count(&hub.devices_running) > 1) {
         thread::sleep(ms(5));
     }
     Ok(i32::from(host.failed.load(SeqCst)))

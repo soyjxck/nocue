@@ -7,9 +7,11 @@ use nocue_core::{
     key::{Hands, KeyJobs},
     scene::{Chosen, Scene},
     state::SystemState,
-    store::{MediaLibrary, SettingsStore, is_media_id},
+    store::{MediaLibrary, Settings, SettingsStore, is_media_id},
 };
 use std::{collections::BTreeMap, sync::Arc};
+
+const READING: &str = "noCUE is still reading its settings. Try again in a moment.";
 
 pub(crate) struct Api {
     pub host: Arc<Supervisor>,
@@ -28,7 +30,7 @@ enum Handoff {
 
 impl Api {
     fn handoff(&self, session: Option<u32>, target: FirmwareTarget, action: Handoff) -> Result<Response, String> {
-        const UNAVAILABLE: &str = "Close iCUE and wait for the noCUE service to be ready, then try again.";
+        const UNAVAILABLE: &str = "Quit iCUE from its tray icon and wait for the noCUE service to be ready, then try again.";
         let Some(driver) = self.firmware.as_ref().filter(|_| target.valid()) else {
             return Err("This device cannot be released for a firmware update.".into());
         };
@@ -57,7 +59,7 @@ impl Api {
                 state.paused.as_ref() == Some(&target) && state.problem.is_none()
             };
             if !ready {
-                return Err("The handoff could not be confirmed. Close iCUE and resume the device in Devices.".into());
+                return Err("The handoff could not be confirmed. Quit iCUE from its tray icon and resume the device in Devices.".into());
             }
             Ok(Response::Done)
         } else if action == Handoff::Resume {
@@ -68,8 +70,17 @@ impl Api {
         }
     }
 
+    fn loaded(&self) -> Result<Settings, &'static str> {
+        let settings = self.settings.current();
+        (!settings.loading()).then_some(settings).ok_or(READING)
+    }
+
     fn update(&self, change: impl Fn(&mut NoCueConfig)) -> Result<Response, String> {
-        let updated = self.settings.update(&change)?;
+        let prepare = self.host.hub.consent.before_save(self.loaded()?);
+        let updated = self.settings.update(&|config| {
+            prepare(config);
+            change(config);
+        })?;
         self.host.refresh(&*self.settings);
         Ok(Response::Config((*updated.config).clone()))
     }
@@ -79,11 +90,16 @@ impl Api {
         if file.is_some() && !matches!(request, Request::AddMedia { .. } | Request::RestoreIfUnchanged(_)) {
             return Err("Unexpected file.".into());
         }
+        if matches!(request, Request::DeleteMedia { .. } | Request::DiscardMedia { .. } | Request::Adjust(_) | Request::ChooseScene(_)) {
+            self.loaded()?;
+        }
         let reply = match request {
-            Request::Info => {
-                Response::Info(ServiceInfo { version: env!("CARGO_PKG_VERSION").into(), memory_driver_installed: (self.memory)() })
-            }
-            Request::Config => Response::Config((*self.config()).clone()),
+            Request::Info => Response::Info(ServiceInfo {
+                version: env!("CARGO_PKG_VERSION").into(),
+                memory_driver_installed: (self.memory)(),
+                read_only: hub.read_only.load(std::sync::atomic::Ordering::SeqCst),
+            }),
+            Request::Config => Response::Config((*self.ready_config().ok_or(READING)?).clone()),
             Request::SetCooling(c) => self.update(|v| v.cooling.clone_from(&c))?,
             Request::CalibrateFan { fan } => {
                 if fan.is_some() && self.host.active().is_none() {
@@ -127,7 +143,8 @@ impl Api {
                     .as_deref()
                     .filter(|v| (1..=nocue_core::ipc::MAX_MESSAGE_BYTES).contains(&v.len()))
                     .ok_or("The settings to compare are missing or too large.")?;
-                let updated = self.settings.update_if_unchanged(expected, &|v| restore(v, &config))?;
+                let prepare = hub.consent.before_save(self.loaded()?);
+                let updated = self.settings.update_if_unchanged(expected, &prepare, &|v| restore(v, &config))?;
                 self.host.refresh(&*self.settings);
                 Response::Config((*updated.config).clone())
             }
@@ -178,9 +195,16 @@ impl Api {
                 *lock(&hub.flash) = Some((zone, hub.clock.now()));
                 Response::Done
             }
+            // Older clients can still send this. Only iCUE can give back coolers we may not touch.
             Request::CloseIcue => {
-                if !self.host.close_icue() {
-                    return Err("Could not finish closing iCUE safely. Check cooling and close iCUE in the tray.".into());
+                return Err("Right-click the iCUE tray icon and choose Quit so iCUE can return control to your devices.".into());
+            }
+            Request::ForgetAbsent(id) => {
+                if !session.is_some_and(|s| s != 0 && s != u32::MAX && s == (hub.session)()) {
+                    return Err("Use noCUE on the PC connected to the cooler.".into());
+                }
+                if id.is_empty() || !self.host.forget_absent(&id) {
+                    return Err("Could not confirm that this cooler has been removed. Check Devices and try again.".into());
                 }
                 Response::Done
             }
@@ -278,7 +302,15 @@ impl Handler for Api {
         hub.stage.ask(app, scenes, (hub.moment)().now);
         self.host.refresh(&*self.settings);
     }
+    fn cued_since(&self, app: Arc<dyn Hands>, scenes: Vec<nocue_core::scene::Cued>) {
+        let hub = &self.host.hub;
+        hub.stage.ask_since(app, scenes, (hub.moment)().now);
+        self.host.refresh(&*self.settings);
+    }
     fn config(&self) -> Arc<NoCueConfig> {
-        attempt(|| self.settings.current().config).unwrap_or_else(|| lock(&self.host.hub.settings).config.clone())
+        self.ready_config().unwrap_or_else(|| lock(&self.host.hub.settings).config.clone())
+    }
+    fn ready_config(&self) -> Option<Arc<NoCueConfig>> {
+        attempt(|| self.loaded().map(|settings| self.host.hub.with_answers(settings).config).ok()).flatten()
     }
 }

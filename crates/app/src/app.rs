@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the running app consists of. All of it lives on the window's thread, and nothing in it ever waits.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use nocue_core::{
     ipc::{Request, Response, ServiceEvent},
@@ -32,7 +32,7 @@ use crate::{
     },
     parts::{AppParts, Desk},
     preview::{Preview, Stills},
-    shell::{Body, Question, Shell},
+    shell::{Body, Shell},
 };
 
 /// Where the time comes from. Tests and pictures have one that moves only when told to.
@@ -59,9 +59,12 @@ pub struct Core {
     pub clock: Clock,
     pub looks: Looks,
     alarms: Alarms,
-    /// What Windows has yet to be told, and whether it is being told something right now.
-    orders: Vec<Order>,
-    is_telling: bool,
+    /// Keep notification calls in order unless the desktop has stopped answering.
+    orders: VecDeque<Order>,
+    telling: Option<(Arc<Order>, Duration)>,
+    workers: usize,
+    /// The next window can explain what happened to a command from the tray.
+    pending_problem: Option<String>,
 }
 
 impl Core {
@@ -71,7 +74,30 @@ impl Core {
 
     /// Goes out the way a real warning does, only that nobody weighs whether it is worth a word.
     pub fn test_warning(&mut self) {
-        self.orders.push(Order::Show(advice::test()));
+        self.orders.push_back(Order::Show(advice::test()));
+    }
+
+    #[cfg(windows)]
+    pub fn has_pending_problem(&self) -> bool {
+        self.pending_problem.is_some()
+    }
+
+    pub fn thermal_notice(&mut self, message: Option<(&str, String)>) {
+        // Don't start a queued countdown notification after the action has already ended.
+        self.orders.retain(|order| match order {
+            Order::Show(m) | Order::Replace(m) => m.code != "thermal",
+            Order::Remove(tag) => tag != "thermal",
+        });
+        self.orders.push_back(match message {
+            Some((title, text)) => Order::Show(advice::Message {
+                mood: advice::Mood::Critical,
+                code: "thermal".into(),
+                title: title.into(),
+                text,
+                ..Default::default()
+            }),
+            None => Order::Remove("thermal".into()),
+        });
     }
 
     #[cfg(windows)]
@@ -81,7 +107,7 @@ impl Core {
         } else {
             "Open Settings to download and install it."
         };
-        self.orders.push(Order::Show(advice::Message {
+        self.orders.push_back(Order::Show(advice::Message {
             mood: advice::Mood::Notice,
             code: "update".into(),
             title: format!("noCUE {version} is available"),
@@ -150,7 +176,12 @@ pub struct App {
     pub is_watched: bool,
     /// Explicit Quit can come from the tray even when no window exists.
     quit_by: Option<Duration>,
+    quit_after_backup: bool,
 }
+
+const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(15);
+/// A stuck OS call cannot be killed safely. Bound the number of abandoned threads.
+const MAX_NOTIFICATION_WORKERS: usize = 3;
 
 /// Setup and Windows sign-out allow only a short time to finish saving.
 pub(crate) const LAST_WORDS: Duration = Duration::from_millis(1200);
@@ -186,12 +217,15 @@ impl App {
                 looks,
                 alarms,
                 keys: keys::Assignments::default(),
-                orders: Vec::new(),
-                is_telling: false,
+                orders: VecDeque::new(),
+                telling: None,
+                workers: 0,
+                pending_problem: None,
             },
             open: None,
             is_watched: false,
             quit_by: None,
+            quit_after_backup: false,
         }
     }
 
@@ -231,9 +265,15 @@ impl App {
 
     /// `plan` is where the window looks for the places of the labels in the plot.
     pub fn opened(&mut self, window: MainWindow, plan: Rc<RefCell<Plan>>) {
+        // Home always controls the running profile, even after closing a scene editor.
+        self.core.session.set_whose(Whose::Now);
+        let mut shell = Shell::default();
+        if let Some(problem) = self.core.pending_problem.take() {
+            shell.complain(problem);
+        }
         self.open = Some(Open {
             window,
-            shell: Shell::default(),
+            shell,
             preview: Preview::default(),
             stills: Stills::default(),
             home: HomePage::default(),
@@ -306,22 +346,6 @@ impl App {
                     open.shell.tell("Settings saved.", now);
                 }
             }
-            Fix::CloseIcue => {
-                let Some(open) = &mut self.open else { return };
-                open.shell.ask(Question::new(
-                    "Close iCUE?",
-                    "iCUE and noCUE can't both control the cooler. Once iCUE is closed, noCUE takes over the fans, lights and screen.\n\n\
-                     iCUE may start again the next time you sign in. To stop that, turn it off in Task Manager, under Startup apps.",
-                    "Close iCUE",
-                    |app| {
-                        app.call(Request::CloseIcue, |app, answer| {
-                            if answer.is_err() {
-                                app.complain("iCUE couldn't be closed. Right-click its tray icon and choose Quit, then come back here.");
-                            }
-                        });
-                    },
-                ));
-            }
         }
     }
 
@@ -370,12 +394,14 @@ impl App {
     pub fn complain(&mut self, text: impl Into<String>) {
         if let Some(open) = &mut self.open {
             open.shell.complain(text);
+        } else {
+            self.core.pending_problem = Some(text.into());
         }
     }
 
     pub fn accept_question(&mut self) {
         let Some(open) = &mut self.open else { return };
-        if open.shell.question().is_some_and(|q| q.can_accept())
+        if open.shell.can_accept(self.core.session.can_change())
             && let Some(question) = open.shell.answered()
         {
             (question.then)(self, question.body);
@@ -400,7 +426,8 @@ impl App {
             Page::Lighting => self.core.session.undo_lighting(now),
             Page::Screen => self.core.session.undo_screen(now),
             Page::Devices if open.devices.grouping => self.core.session.undo_groups(now),
-            Page::Devices if open.devices.pairing.open => {}
+            Page::Devices
+                if open.devices.pairing.open || open.devices.opened().is_some_and(|id| !self.core.session.can_undo_device(id)) => {}
             Page::Devices => self.core.session.undo_devices(now),
             Page::Scenes => self.core.session.undo_scenes(now),
             Page::Home | Page::Sensors | Page::Settings => {}
@@ -409,6 +436,9 @@ impl App {
 
     /// Sends what is due. The answers come back by mail.
     pub fn send(&mut self) {
+        if self.quit_after_backup && !self.core.backups.busy() {
+            self.request_quit();
+        }
         crate::updates::Updates::poll(&mut self.core);
         self.devices(DevicesPage::send_held);
         self.devices(|page, cx| page.pairing.poll(cx.core));
@@ -424,28 +454,66 @@ impl App {
             );
         }
         let refusals = self.core.session.take_refusals();
-        if let (Some(refusal), Some(open)) = (refusals.into_iter().next_back(), &mut self.open) {
-            open.shell.complain(refusal);
+        if let Some(refusal) = refusals.into_iter().next_back() {
+            if self.open.is_none() {
+                self.notify_from_tray("noCUE couldn't apply the change", "Open noCUE for details.");
+            }
+            self.complain(refusal);
         }
         self.screen(ScreenPage::keep_library);
         self.settings(SettingsPage::follow_import);
+        self.cleanup_scene_keys();
         crate::thermal_actions::poll(self);
+    }
+
+    fn notify_from_tray(&mut self, title: &str, text: &str) {
+        self.core.orders.push_back(Order::Show(advice::Message {
+            mood: advice::Mood::Warning,
+            code: "tray".into(),
+            title: title.into(),
+            text: text.into(),
+            ..Default::default()
+        }));
     }
 
     /// Both Quit commands flush the same pending edits as Windows sign-out. Keep the
     /// event loop running until the service replies or the deadline expires.
     pub fn request_quit(&mut self) {
-        if self.core.backups.writing() {
-            self.complain("Wait for the backup to finish before quitting.");
+        if self.core.backups.busy() {
+            if self.open.is_none() && self.core.backups.writing() {
+                if !self.quit_after_backup {
+                    self.notify_from_tray("Backup in progress", "noCUE will quit when the backup finishes.");
+                    self.quit_after_backup = true;
+                }
+            } else {
+                let text = if self.core.backups.writing() {
+                    "Wait for the backup to finish before quitting."
+                } else {
+                    "Finish choosing the backup file before quitting."
+                };
+                if self.open.is_none() {
+                    self.notify_from_tray("Backup in progress", text);
+                }
+                self.complain(text);
+            }
         } else if self.quit_by.is_none() {
-            self.quit_by = Some(self.core.now() + LAST_WORDS);
+            self.quit_after_backup = false;
+            self.quit_by = Some(self.core.now().saturating_add(LAST_WORDS));
             self.core.updates.explicit_quit();
             self.finish();
         }
     }
 
+    pub fn backup_failed(&mut self, message: String) {
+        self.quit_after_backup = false;
+        if self.open.is_none() {
+            self.notify_from_tray("Check your backup", "Open noCUE for details.");
+        }
+        self.complain(message);
+    }
+
     pub fn ready_to_quit(&self) -> bool {
-        self.quit_by.is_some_and(|end| self.core.now() >= end || !self.is_saving())
+        !self.core.backups.busy() && self.quit_by.is_some_and(|end| self.core.now() >= end || !self.is_saving())
     }
 
     pub fn quitting(&self) -> bool {
@@ -456,6 +524,7 @@ impl App {
     pub fn finish(&mut self) {
         crate::thermal_actions::cancel(self);
         self.devices(DevicesPage::let_go);
+        self.core.session.expire_scene_undo();
         self.core.session.hurry();
     }
 
@@ -467,37 +536,58 @@ impl App {
             || self.open.as_ref().is_some_and(|open| open.screen.is_adding())
     }
 
+    /// Only a Show order counts as having told someone. Failed alarms keep their one-minute cooldown.
+    fn notification_result(&mut self, order: &Order, result: Notifications) {
+        let Order::Show(message) = order else { return };
+        if message.code == advice::TEST {
+            self.settings(|page, _| page.test_is_out(result));
+        } else if result == Notifications::Refused {
+            self.core.alarms.refused(&message.tag());
+        }
+    }
+
     /// Has Windows say what the user must know while nobody is looking at the window.
     pub fn speak_up(&mut self) {
+        let now = self.core.now();
+        if let Some((order, _)) = self.core.telling.take_if(|(_, end)| now >= *end) {
+            #[cfg(windows)]
+            crate::troubles::note("Windows did not answer a notification within 15 seconds.".into());
+            self.notification_result(&order, Notifications::Refused);
+        }
         let is_watched = self.is_watched && self.open.is_some();
         let core = &mut self.core;
-        let now = core.now();
         core.orders.extend(core.alarms.look(now, core.session.link(), core.session.report(), core.session.names(), is_watched));
-        // Only one thread at a time, or something could be taken back before it is there. If Windows hangs, only that one does.
-        if core.is_telling || core.orders.is_empty() {
+        if core.telling.is_some() {
             return;
         }
-        core.is_telling = true;
-        let (orders, desk) = (std::mem::take(&mut core.orders), core.desk.clone());
+        if core.workers >= MAX_NOTIFICATION_WORKERS {
+            // Never build up a backlog of obsolete messages if every worker is stuck.
+            for order in std::mem::take(&mut core.orders) {
+                self.notification_result(&order, Notifications::Refused);
+            }
+            return;
+        }
+        let Some(order) = core.orders.pop_front().map(Arc::new) else { return };
+        let (work, desk) = (order.clone(), core.desk.clone());
+        core.workers += 1;
+        core.telling = Some((order.clone(), now.saturating_add(NOTIFICATION_TIMEOUT)));
         core.mail.run(
             move || {
-                let mut test = None;
-                for order in &orders {
-                    let is_taken = desk.notify(order);
-                    if matches!(order, Order::Show(message) if message.code == advice::TEST) {
-                        // It also refuses when it is turned off, and that says more.
-                        test = Some(match desk.notifications() {
-                            Notifications::On if !is_taken => Notifications::Refused,
-                            state => state,
-                        });
-                    }
+                let is_taken = desk.notify(&work);
+                if matches!(&*work, Order::Show(message) if message.code == advice::TEST) {
+                    // It also refuses when it is turned off, and that says more.
+                    return Ok(match desk.notifications() {
+                        Notifications::On if !is_taken => Notifications::Refused,
+                        state => state,
+                    });
                 }
-                Ok(test)
+                Ok(if is_taken { Notifications::On } else { Notifications::Refused })
             },
-            |app, test| {
-                app.core.is_telling = false;
-                if let Some(outcome) = test.unwrap_or(Some(Notifications::Refused)) {
-                    app.settings(|page, _| page.test_is_out(outcome));
+            move |app, result| {
+                app.core.workers = app.core.workers.saturating_sub(1);
+                // An overdue answer must never acknowledge a newer alert or release its worker.
+                if app.core.telling.take_if(|(current, _)| Arc::ptr_eq(current, &order)).is_some() {
+                    app.notification_result(&order, result.unwrap_or(Notifications::Refused));
                 }
             },
         );
@@ -523,6 +613,7 @@ impl App {
         [
             self.core.session.next_wake(),
             self.core.alarms.next_wake(),
+            self.core.telling.as_ref().map(|(_, end)| *end),
             shell,
             held,
             watch,
@@ -602,5 +693,58 @@ fn dress(window: &MainWindow, looks: &Looks) {
         system.set_highlight(to_color(highlight));
         system.set_highlight_text(to_color(highlight_text));
         system.set_gray_text(to_color(gray_text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        demo::{data, service::Case},
+        tests::scene,
+    };
+    use nocue_window::HomeData;
+
+    #[test]
+    fn a_reopened_home_follows_the_active_scene_after_editing_usual_settings() {
+        let s = scene(Case::Normal);
+        s.service.set_config(|config| config.scenes = data::scenes());
+        s.catch_up();
+        s.act(|app| app.core.session.choose_scene(Some("game")));
+        s.pass(1);
+        s.act(|app| {
+            app.go_to(Page::Cooling);
+            app.core.session.set_whose(Whose::Usual);
+        });
+        s.ui.close_window();
+        let window = s.ui.make_window().expect("reopen from tray");
+        let home = window.global::<HomeData>();
+        assert_eq!(home.get_profile_of(), "Game");
+        home.invoke_choose_profile("max".into());
+        s.pass(1);
+        let config = s.service.config();
+        assert_eq!(config.cooling.active_profile_id, "balanced");
+        let game = config.scenes.iter().find(|s| s.id == "game").unwrap();
+        assert_eq!(game.profile_id.as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn a_reopened_home_controls_the_running_profile_after_editing_an_inactive_scene() {
+        let s = scene(Case::Normal);
+        s.service.set_config(|config| config.scenes = data::scenes());
+        s.act(|app| {
+            app.go_to(Page::Lighting);
+            app.core.session.set_whose(Whose::Scene("night".into()));
+        });
+        s.ui.close_window();
+        let window = s.ui.make_window().expect("reopen from tray");
+        let home = window.global::<HomeData>();
+        assert_eq!(home.get_profile_of(), "");
+        home.invoke_choose_profile("max".into());
+        s.pass(1);
+        let config = s.service.config();
+        assert_eq!(config.cooling.active_profile_id, "max");
+        let night = config.scenes.iter().find(|s| s.id == "night").unwrap();
+        assert_eq!(night.profile_id.as_deref(), Some("quiet"));
     }
 }

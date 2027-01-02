@@ -5,7 +5,7 @@
 //! That keeps the window's thread free, and lets tests play through a whole afternoon in a moment.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -65,7 +65,7 @@ enum Edit {
     Cooling(u64),
     Lighting(u64),
     Screen(u64),
-    Devices(u64),
+    Devices(u64, String),
     General(u64),
     Groups(u64),
     Scenes(u64),
@@ -107,6 +107,16 @@ impl Screens {
     }
 }
 
+impl Section<Screens> {
+    fn queue(&mut self, config: &NoCueConfig, requests: &mut VecDeque<(Edit, Request)>, now: Duration) {
+        if let Some((edit, screens)) = self.take(now) {
+            let wanted = screens.requests(config);
+            self.expect(edit, wanted.len(), now);
+            requests.extend(wanted.into_iter().map(|request| (Edit::Screen(edit), request)));
+        }
+    }
+}
+
 /// The entries that differ from what is stored. `None` for one that is to go.
 fn changed<T: Clone + PartialEq>(new: &BTreeMap<String, T>, stored: &BTreeMap<String, T>) -> impl Iterator<Item = (String, Option<T>)> {
     let gone = stored.keys().filter(|id| !new.contains_key(*id)).map(|id| (id.clone(), None));
@@ -116,6 +126,58 @@ fn changed<T: Clone + PartialEq>(new: &BTreeMap<String, T>, stored: &BTreeMap<St
 /// What a scene has for this screen: something of its own, or what all of them show then. `None` if it leaves the screen alone.
 fn shown_in<'a>(scene: &'a Scene, device: Option<&str>) -> Option<&'a ScreenConfig> {
     device.and_then(|id| scene.screens.get(id)).or(scene.screen.as_ref())
+}
+
+fn swap_picture(screen: &mut ScreenConfig, id: &str, next: &Option<String>) {
+    for media in [&mut screen.media_id, &mut screen.design.background.media_id] {
+        if media.as_deref() == Some(id) {
+            media.clone_from(next);
+        }
+    }
+    for slide in &mut screen.slides {
+        swap_picture(&mut slide.screen, id, next);
+    }
+}
+
+fn swap_in_scenes(scenes: &mut [Scene], id: &str, next: &Option<String>) {
+    for scene in scenes {
+        for screen in scene.screens.values_mut().chain(&mut scene.screen) {
+            swap_picture(screen, id, next);
+        }
+    }
+}
+
+/// A scene edit may also appear on one of the pages that changes just one part of it.
+#[derive(Clone, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    Section,
+    Device(String),
+    Lights(String),
+    Screen(String),
+    Profile(String),
+    /// Adding or removing a profile and changing scene references is one user action.
+    Linked,
+}
+
+#[derive(Clone)]
+struct Step<T> {
+    before: T,
+    scope: Scope,
+    /// Ordering across sections, even if several clicks share one clock reading.
+    order: u64,
+}
+
+#[derive(PartialEq, Eq)]
+enum SliderPage {
+    Lighting,
+    Screen(Option<String>),
+}
+
+struct Slider {
+    page: SliderPage,
+    scene: Option<String>,
+    last: Duration,
 }
 
 /// One part of the settings. A change shows at once as a draft, is sent when the dragging pauses, and is then replaced by what the
@@ -132,7 +194,10 @@ struct Section<T> {
     last_edit: Duration,
     hurry: bool,
     is_drag: bool,
-    undo: Vec<T>,
+    // A save and a later click can overlap. Share the snapshots between the three lists.
+    undo: Vec<Arc<Step<T>>>,
+    sent: Vec<Arc<Step<T>>>,
+    accepted: Vec<Arc<Step<T>>>,
 }
 
 impl<T> Default for Section<T> {
@@ -148,32 +213,59 @@ impl<T> Default for Section<T> {
             hurry: false,
             is_drag: false,
             undo: Vec::new(),
+            sent: Vec::new(),
+            accepted: Vec::new(),
         }
     }
 }
 
 impl<T: Clone + PartialEq> Section<T> {
     fn change(&mut self, stored: &T, pace: Pace, now: Duration, change: impl FnOnce(&mut T)) {
-        let before = self.draft.clone().unwrap_or_else(|| stored.clone());
-        let mut after = before.clone();
+        let mut after = self.draft.as_ref().unwrap_or(stored).clone();
         change(&mut after);
-        if after == before {
+        self.record(stored, after, pace, now, Scope::Section, 0);
+    }
+
+    fn record(&mut self, stored: &T, after: T, pace: Pace, now: Duration, scope: Scope, order: u64) {
+        let before = self.draft.as_ref().unwrap_or(stored);
+        if &after == before {
             return;
         }
-        if pace == Pace::Click || !self.is_drag || now.saturating_sub(self.last_edit) > ONE_STEP {
+        if pace == Pace::Click
+            || !self.is_drag
+            || now.saturating_sub(self.last_edit) > ONE_STEP
+            || self.undo.last().is_none_or(|step| step.scope != scope)
+        {
             if self.undo.len() == MOST_STEPS {
                 self.undo.remove(0);
             }
-            self.undo.push(before);
+            self.undo.push(Arc::new(Step { before: before.clone(), scope, order }));
         }
         self.is_drag = pace == Pace::Drag;
         self.show(after, pace, now);
     }
 
     fn step_back(&mut self, now: Duration) {
-        if let Some(before) = self.undo.pop() {
+        if let Some(step) = self.undo.pop() {
             self.is_drag = false;
-            self.show(before, Pace::Click, now);
+            self.show(Arc::unwrap_or_clone(step).before, Pace::Click, now);
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.is_drag = false;
+        self.undo.clear();
+        self.sent.clear();
+        self.accepted.clear();
+    }
+
+    /// Apply a change from outside the editor to the pending draft and every undo checkpoint.
+    fn update_all(&mut self, mut update: impl FnMut(&mut T)) {
+        if let Some(draft) = &mut self.draft {
+            update(draft);
+        }
+        for step in self.undo.iter_mut().chain(&mut self.sent).chain(&mut self.accepted) {
+            update(&mut Arc::make_mut(step).before);
         }
     }
 
@@ -204,6 +296,7 @@ impl<T: Clone + PartialEq> Section<T> {
         }
         self.hurry = false;
         self.on_its_way = Some(self.edits);
+        self.sent.clone_from(&self.undo);
         self.answers = 1;
         self.is_refused = false;
         Some((self.edits, self.draft.clone()?))
@@ -213,11 +306,11 @@ impl<T: Clone + PartialEq> Section<T> {
     fn expect(&mut self, edit: u64, answers: usize, now: Duration) {
         self.answers = answers;
         if answers == 0 {
-            self.answered(edit, None, false, now);
+            self.answered(edit, false, now);
         }
     }
 
-    fn answered(&mut self, edit: u64, stored: Option<&T>, refused: bool, now: Duration) {
+    fn answered(&mut self, edit: u64, refused: bool, now: Duration) {
         if self.on_its_way != Some(edit) {
             return;
         }
@@ -228,14 +321,19 @@ impl<T: Clone + PartialEq> Section<T> {
         }
         let refused = self.is_refused;
         self.on_its_way = None;
+        if refused {
+            self.sent.clear();
+        } else {
+            self.accepted = std::mem::take(&mut self.sent);
+        }
         if self.edits != edit {
             self.waiting_since = now;
             return;
         }
         self.draft = None;
-        // A refused change is nothing to undo.
-        if refused && self.undo.last().zip(stored).is_some_and(|(step, stored)| step == stored) {
-            self.undo.pop();
+        // Also restore an undo step that was popped for a refused save.
+        if refused {
+            self.undo.clone_from(&self.accepted);
             self.is_drag = false;
         }
     }
@@ -264,6 +362,12 @@ pub struct Session {
     general: Section<GeneralConfig>,
     groups: Section<Vec<FanGroup>>,
     scenes: Section<Vec<Scene>>,
+    /// Only explicit deletions made with healthy settings can retire a key layer.
+    deleted_scenes: BTreeSet<String>,
+    cleaning_keys: bool,
+    order: u64,
+    /// A slider stays with the scene (or usual settings) at the start of the drag.
+    slider: Option<Slider>,
     whose: Whose,
     /// Choices of a scene that haven't been sent yet.
     choices: Vec<Option<String>>,
@@ -323,6 +427,10 @@ impl Session {
             general: Section::default(),
             groups: Section::default(),
             scenes: Section::default(),
+            deleted_scenes: BTreeSet::new(),
+            cleaning_keys: false,
+            order: 0,
+            slider: None,
             whose: Whose::Now,
             choices: Vec::new(),
             greeting: 0,
@@ -333,15 +441,90 @@ impl Session {
         }
     }
 
-    section!(cooling, change_cooling, cooling, CoolingConfig);
     section!(usual_lighting, change_usual_lighting, lighting, LightingConfig);
     section!(general, change_general, general, GeneralConfig);
-    undo!(can_undo_cooling, undo_cooling, cooling);
     undo!(can_undo_usual_lighting, undo_usual_lighting, lighting);
     undo!(can_undo_usual_screen, undo_usual_screen, screens);
-    undo!(can_undo_devices, undo_devices, devices);
-    undo!(can_undo_scenes, undo_scenes, scenes);
     undo!(can_undo_groups, undo_groups, groups);
+
+    pub fn cooling(&self) -> Option<&CoolingConfig> {
+        self.cooling.draft.as_ref().or_else(|| self.stored().map(|c| &c.cooling))
+    }
+
+    pub fn change_cooling(&mut self, pace: Pace, now: Duration, change: impl FnOnce(&mut CoolingConfig)) {
+        let Some(config) = self.config.as_ref().filter(|_| self.can_change()) else { return };
+        let mut cooling = self.cooling.draft.as_ref().unwrap_or(&config.cooling).clone();
+        change(&mut cooling);
+        self.order += 1;
+        self.cooling.record(&config.cooling, cooling, pace, now, Scope::Section, self.order);
+    }
+
+    /// Edits that create or remove a profile can also reassign several scenes. Keep both
+    /// halves together, with cooling saved first so restored references resolve.
+    pub fn change_profiles(&mut self, now: Duration, change: impl FnOnce(&mut CoolingConfig, &mut [Scene])) {
+        let Some(config) = self.config.as_ref().filter(|_| self.can_change()) else { return };
+        let before = self.cooling.draft.as_ref().unwrap_or(&config.cooling);
+        let (mut cooling, mut scenes) = (before.clone(), self.scenes().to_vec());
+        change(&mut cooling, &mut scenes);
+        if &cooling == before {
+            return;
+        }
+        self.order += 1;
+        let linked = scenes != self.scenes();
+        let scope = if linked { Scope::Linked } else { Scope::Section };
+        self.cooling.record(&config.cooling, cooling, Pace::Click, now, scope, self.order);
+        if linked {
+            self.scenes.record(&config.scenes, scenes, Pace::Click, now, Scope::Linked, self.order);
+        }
+    }
+
+    fn linked_step(&self) -> bool {
+        self.cooling
+            .undo
+            .last()
+            .zip(self.scenes.undo.last())
+            .is_some_and(|(c, s)| c.scope == Scope::Linked && s.scope == Scope::Linked && c.order == s.order)
+    }
+
+    fn profile_step(&self) -> bool {
+        let Some(scene) = self.profile_scene() else { return false };
+        self.scenes.undo.last().is_some_and(|s| {
+            matches!(&s.scope, Scope::Profile(id) if *id == scene.id) && self.cooling.undo.last().is_none_or(|c| c.order < s.order)
+        })
+    }
+
+    pub fn can_undo_cooling(&self) -> bool {
+        self.can_change()
+            && (self.profile_step() || self.cooling.undo.last().is_some_and(|c| c.scope != Scope::Linked || self.linked_step()))
+    }
+
+    pub fn undo_cooling(&mut self, now: Duration) {
+        if !self.can_undo_cooling() {
+            return;
+        }
+        if self.profile_step() {
+            self.scenes.step_back(now);
+            return;
+        }
+        if self.linked_step() {
+            self.scenes.step_back(now);
+        }
+        self.cooling.step_back(now);
+    }
+
+    pub fn can_undo_scenes(&self) -> bool {
+        self.can_change() && self.scenes.undo.last().is_some_and(|s| s.scope != Scope::Linked || self.linked_step())
+    }
+
+    pub fn undo_scenes(&mut self, now: Duration) {
+        if self.can_undo_scenes() {
+            self.slider = None;
+            if self.linked_step() {
+                self.cooling.step_back(now);
+            }
+            self.scenes.step_back(now);
+        }
+    }
 
     // Where the fans are
 
@@ -365,6 +548,54 @@ impl Session {
 
     pub fn scene(&self, id: &str) -> Option<&Scene> {
         self.scenes().iter().find(|scene| scene.id == id)
+    }
+
+    fn settings_healthy(&self) -> bool {
+        self.can_change() && self.state().is_some_and(|s| !s.alerts.iter().any(|alert| alert.code.starts_with("config-")))
+    }
+
+    pub fn delete_scene(&mut self, id: &str, now: Duration) {
+        if self.settings_healthy() && self.stored().is_some_and(|c| c.scenes.iter().any(|s| s.id == id)) {
+            self.deleted_scenes.insert(id.into());
+        }
+        self.change_scenes(Pace::Click, now, |all| all.retain(|s| s.id != id));
+    }
+
+    pub fn expire_scene_undo(&mut self) {
+        self.scenes.clear_history();
+        // A linked profile change must never be undone without the scene references.
+        if self.cooling.undo.iter().any(|step| step.scope == Scope::Linked) {
+            self.cooling.clear_history();
+        }
+    }
+
+    pub fn scene_id_reserved(&self, id: &str) -> bool {
+        self.scenes.undo.iter().any(|step| step.before.iter().any(|s| s.id == id)) || self.deleted_scenes.contains(id)
+    }
+
+    /// The last write has been acknowledged and no remaining undo step could restore these scenes.
+    pub fn take_retired_scenes(&mut self) -> Vec<String> {
+        if self.deleted_scenes.is_empty() || !self.is_settled() || !self.settings_healthy() {
+            return Vec::new();
+        }
+        let Some(config) = &self.config else { return Vec::new() };
+        let mut retired = Vec::new();
+        self.deleted_scenes.retain(|id| {
+            if config.scenes.iter().any(|s| s.id == *id) {
+                return false;
+            }
+            if self.scenes.undo.iter().any(|step| step.before.iter().any(|s| s.id == *id)) {
+                return true;
+            }
+            retired.push(id.clone());
+            false
+        });
+        self.cleaning_keys = !retired.is_empty();
+        retired
+    }
+
+    pub fn scene_keys_finished(&mut self) {
+        self.cleaning_keys = false;
     }
 
     /// Those that are on now, the one on top first.
@@ -391,11 +622,22 @@ impl Session {
     }
 
     pub fn change_scene(&mut self, id: &str, pace: Pace, now: Duration, change: impl FnOnce(&mut Scene)) {
-        self.change_scenes(pace, now, |scenes| {
-            if let Some(scene) = scenes.iter_mut().find(|scene| scene.id == id) {
-                change(scene);
-            }
-        });
+        let Some(config) = self.config.as_ref().filter(|_| self.can_change()) else { return };
+        let Some(before) = self.scene(id) else { return };
+        let mut scenes = self.scenes().to_vec();
+        let Some(scene) = scenes.iter_mut().find(|s| s.id == id) else { return };
+        change(scene);
+        let scope = if before.profile_id != scene.profile_id {
+            Scope::Profile(id.into())
+        } else if before.lighting != scene.lighting {
+            Scope::Lights(id.into())
+        } else if before.screen != scene.screen || before.screens != scene.screens {
+            Scope::Screen(id.into())
+        } else {
+            Scope::Section
+        };
+        self.order += 1;
+        self.scenes.record(&config.scenes, scenes, pace, now, scope, self.order);
     }
 
     #[cfg(windows)]
@@ -404,7 +646,26 @@ impl Session {
     }
 
     pub fn set_whose(&mut self, whose: Whose) {
+        self.slider = None;
         self.whose = whose;
+    }
+
+    fn slider_scene(&mut self, page: SliderPage, pace: Pace, now: Duration) -> Option<String> {
+        if pace == Pace::Drag
+            && let Some(slider) = &mut self.slider
+            && slider.page == page
+            && now.saturating_sub(slider.last) <= ONE_STEP
+        {
+            slider.last = now;
+            return slider.scene.clone();
+        }
+        let scene = match page {
+            SliderPage::Lighting => self.lighting_scene(),
+            SliderPage::Screen(_) => self.screen_scene(),
+        }
+        .map(|scene| scene.id.clone());
+        self.slider = (pace == Pace::Drag).then(|| Slider { page, scene: scene.clone(), last: now });
+        scene
     }
 
     /// The scene whose settings are shown and changed, if it isn't what is usual. `has`: whether a scene that is on says anything about it.
@@ -442,7 +703,7 @@ impl Session {
 
     /// A scene that had none of its own starts out with the usual ones.
     pub fn change_lighting(&mut self, pace: Pace, now: Duration, change: impl FnOnce(&mut LightingConfig)) {
-        let Some(id) = self.lighting_scene().map(|scene| scene.id.clone()) else {
+        let Some(id) = self.slider_scene(SliderPage::Lighting, pace, now) else {
             return self.change_usual_lighting(pace, now, change);
         };
         let Some(usual) = self.usual_lighting().cloned() else { return };
@@ -450,10 +711,15 @@ impl Session {
     }
 
     pub fn can_undo_lighting(&self) -> bool {
-        if self.lighting_scene().is_some() { self.can_undo_scenes() } else { self.can_undo_usual_lighting() }
+        let Some(scene) = self.lighting_scene() else { return self.can_undo_usual_lighting() };
+        self.can_change() && self.scenes.undo.last().is_some_and(|step| matches!(&step.scope, Scope::Lights(id) if *id == scene.id))
     }
 
     pub fn undo_lighting(&mut self, now: Duration) {
+        if !self.can_undo_lighting() {
+            return;
+        }
+        self.slider = None;
         if self.lighting_scene().is_some() { self.undo_scenes(now) } else { self.undo_usual_lighting(now) }
     }
 
@@ -471,10 +737,15 @@ impl Session {
     }
 
     pub fn can_undo_screen(&self) -> bool {
-        if self.screen_scene().is_some() { self.can_undo_scenes() } else { self.can_undo_usual_screen() }
+        let Some(scene) = self.screen_scene() else { return self.can_undo_usual_screen() };
+        self.can_change() && self.scenes.undo.last().is_some_and(|step| matches!(&step.scope, Scope::Screen(id) if *id == scene.id))
     }
 
     pub fn undo_screen(&mut self, now: Duration) {
+        if !self.can_undo_screen() {
+            return;
+        }
+        self.slider = None;
         if self.screen_scene().is_some() { self.undo_scenes(now) } else { self.undo_usual_screen(now) }
     }
 
@@ -490,16 +761,35 @@ impl Session {
 
     /// The devices of the screens that go their own way.
     pub fn own_screens(&self) -> impl Iterator<Item = &String> {
-        let usual = || self.screens.draft.as_ref().map(|draft| &draft.own).or(self.config.as_ref().map(|config| &config.screens));
-        let own = self.screen_scene().map(|scene| &scene.screens).or_else(usual);
-        own.into_iter().flat_map(BTreeMap::keys)
+        self.screen_scene().map(|scene| &scene.screens).or_else(|| self.usual_screen_map()).into_iter().flat_map(BTreeMap::keys)
+    }
+
+    fn usual_screen_map(&self) -> Option<&BTreeMap<String, ScreenConfig>> {
+        self.screens.draft.as_ref().map(|draft| &draft.own).or_else(|| self.stored().map(|config| &config.screens))
+    }
+
+    pub fn usual_screens(&self) -> impl Iterator<Item = &String> {
+        self.usual_screen_map().into_iter().flat_map(BTreeMap::keys)
     }
 
     /// A screen that is changed for itself starts out with what all others show, and a scene with what is usual.
     pub fn change_screen(&mut self, device: Option<&str>, pace: Pace, now: Duration, change: impl FnOnce(&mut ScreenConfig)) {
-        if let Some(id) = self.screen_scene().map(|scene| scene.id.clone()) {
-            let Some(before) = self.screen_of(device).cloned() else { return };
-            return self.change_scene(&id, pace, now, |scene| match device {
+        let scene = self.slider_scene(SliderPage::Screen(device.map(Into::into)), pace, now);
+        self.change_screen_for(scene.as_deref(), device, pace, now, change);
+    }
+
+    pub fn change_screen_for(
+        &mut self,
+        scene: Option<&str>,
+        device: Option<&str>,
+        pace: Pace,
+        now: Duration,
+        change: impl FnOnce(&mut ScreenConfig),
+    ) {
+        if let Some(id) = scene {
+            let Some(scene) = self.scene(id) else { return };
+            let Some(before) = shown_in(scene, device).or_else(|| self.usual_screen_of(device)).cloned() else { return };
+            return self.change_scene(id, pace, now, |scene| match device {
                 None => change(scene.screen.get_or_insert(before)),
                 Some(device) => change(scene.screens.entry(device.into()).or_insert(before)),
             });
@@ -519,10 +809,56 @@ impl Session {
                 scene.screens.remove(device);
             });
         }
+        self.forget_usual_screen(device, now);
+    }
+
+    pub fn forget_usual_screen(&mut self, device: &str, now: Duration) {
         if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
             self.screens.change(&Screens::of(config), Pace::Click, now, |screens| {
                 screens.own.remove(device);
             });
+        }
+    }
+
+    /// DeleteMedia is irreversible. Replace real references, including old undo
+    /// snapshots, without turning an inherited screen into a scene override.
+    pub fn replace_picture(&mut self, id: &str, next: Option<String>, now: Duration) {
+        let Some(config) = &self.config else { return };
+        let mut screens = self.screens.draft.clone().unwrap_or_else(|| Screens::of(config));
+        let mut scenes = self.scenes().to_vec();
+        let replace = |screens: &mut Screens| {
+            for screen in screens.own.values_mut().chain([&mut screens.common]) {
+                swap_picture(screen, id, &next);
+            }
+        };
+        replace(&mut screens);
+        swap_in_scenes(&mut scenes, id, &next);
+        if self.can_change() {
+            if self.screens.draft.as_ref().map_or_else(|| screens != Screens::of(config), |draft| *draft != screens) {
+                self.screens.show(screens, Pace::Click, now);
+                // Compute the affected devices while the old references are still known.
+                self.screens.queue(config, &mut self.queued, now);
+            }
+            if scenes != self.scenes() {
+                self.scenes.show(scenes, Pace::Click, now);
+            }
+        }
+        self.screens.update_all(replace);
+        self.scenes.update_all(|scenes| swap_in_scenes(scenes, id, &next));
+        // DeleteMedia already cleared the references at the service. If applying a
+        // replacement fails, falling back to the stored state must also be safe.
+        if let Some(config) = self.config.as_mut().map(Arc::make_mut) {
+            for screen in config.screens.values_mut().chain([&mut config.screen]) {
+                swap_picture(screen, id, &None);
+            }
+            swap_in_scenes(&mut config.scenes, id, &None);
+        }
+        for (_, request) in &mut self.queued {
+            match request {
+                Request::SetScreen(s) | Request::SetScreenOf { config: Some(s), .. } => swap_picture(s, id, &next),
+                Request::SetScenes(scenes) => swap_in_scenes(scenes, id, &next),
+                _ => {}
+            }
         }
     }
 
@@ -533,12 +869,37 @@ impl Session {
 
     pub fn change_device(&mut self, device: &str, pace: Pace, now: Duration, change: impl FnOnce(&mut DeviceConfig)) {
         if let Some(config) = self.config.as_ref().filter(|_| self.can_change()) {
-            self.devices.change(&config.devices, pace, now, |devices| {
-                change(devices.entry(device.into()).or_default());
-                // Nothing is left behind of a device that is back to normal.
-                devices.retain(|_, config| *config != DeviceConfig::default());
-            });
+            let mut devices = self.devices.draft.as_ref().unwrap_or(&config.devices).clone();
+            let entry = devices.entry(device.into()).or_default();
+            change(entry);
+            if *entry == DeviceConfig::default() {
+                devices.remove(device);
+            }
+            self.devices.record(&config.devices, devices, pace, now, Scope::Device(device.into()), 0);
         }
+    }
+
+    pub fn can_undo_device(&self, id: &str) -> bool {
+        self.can_change() && self.devices.undo.last().is_some_and(|step| matches!(&step.scope, Scope::Device(device) if device == id))
+    }
+
+    pub fn can_undo_devices(&self) -> bool {
+        self.can_change() && !self.devices.undo.is_empty()
+    }
+
+    pub fn undo_devices(&mut self, now: Duration) {
+        if !self.can_undo_devices() {
+            return;
+        }
+        let Some(step) = self.devices.undo.pop() else { return };
+        let Scope::Device(id) = &step.scope else { return };
+        let Some(mut devices) = self.devices().cloned() else { return };
+        match step.before.get(id) {
+            Some(old) => devices.insert(id.clone(), old.clone()),
+            None => devices.remove(id),
+        };
+        self.devices.is_drag = false;
+        self.devices.show(devices, Pace::Click, now);
     }
 
     pub fn names(&self) -> Names<'_> {
@@ -551,6 +912,11 @@ impl Session {
 
     pub fn link(&self) -> Link {
         self.link
+    }
+
+    /// Identifies the service connection a background request belongs to.
+    pub fn connection(&self) -> u64 {
+        self.greeting
     }
 
     pub fn info(&self) -> Option<&ServiceInfo> {
@@ -610,6 +976,8 @@ impl Session {
         self.general = Section::default();
         self.groups = Section::default();
         self.scenes = Section::default();
+        self.deleted_scenes.clear();
+        self.slider = None;
         self.choices.clear();
         self.queued.clear();
         self.saving = None;
@@ -681,9 +1049,100 @@ impl Session {
                 }
                 self.state = Some(state);
             }
-            ServiceEvent::Config(config) if self.link != Link::WrongVersion => self.config = Some(config),
+            ServiceEvent::Config(config) if self.link != Link::WrongVersion => self.receive(config),
             // Keys have nothing to do with the settings. `App::on_event` takes them.
             ServiceEvent::State(_) | ServiceEvent::Config(_) | ServiceEvent::Key(_) => {}
+        }
+    }
+
+    /// A reconnect, another client's push, and even the full reply to an unrelated
+    /// save may contain changes made outside this window. Don't undo those changes.
+    fn receive(&mut self, config: Arc<NoCueConfig>) {
+        let Some(old) = self.config.replace(config.clone()) else { return };
+        let saving = self.saving.as_ref();
+        if old.cooling != config.cooling && !matches!(saving, Some(Edit::Cooling(_))) {
+            if old.cooling.profiles != config.cooling.profiles {
+                self.cooling.clear_history();
+            }
+            let rebase = |c: &mut CoolingConfig| {
+                if old.cooling.active_profile_id != config.cooling.active_profile_id {
+                    c.active_profile_id.clone_from(&config.cooling.active_profile_id);
+                }
+                if old.cooling.critical_coolant != config.cooling.critical_coolant {
+                    c.critical_coolant = config.cooling.critical_coolant;
+                }
+                if old.cooling.profiles != config.cooling.profiles {
+                    c.profiles.clone_from(&config.cooling.profiles);
+                }
+            };
+            self.cooling.update_all(rebase);
+            self.cooling.is_drag = false;
+            for (_, request) in &mut self.queued {
+                if let Request::SetCooling(c) = request {
+                    rebase(c);
+                }
+            }
+        }
+        if old.lighting != config.lighting && !matches!(saving, Some(Edit::Lighting(_))) {
+            self.lighting.clear_history();
+            // While an edit is pending, leave its own field alone.
+            let rebase = |l: &mut LightingConfig| {
+                if l.enabled == old.lighting.enabled {
+                    l.enabled = config.lighting.enabled;
+                }
+                if l.brightness == old.lighting.brightness {
+                    l.brightness = config.lighting.brightness;
+                }
+                if l.effect == old.lighting.effect {
+                    l.effect.clone_from(&config.lighting.effect);
+                }
+                if l.zone_overrides == old.lighting.zone_overrides {
+                    l.zone_overrides.clone_from(&config.lighting.zone_overrides);
+                }
+            };
+            self.lighting.update_all(rebase);
+            for (_, request) in &mut self.queued {
+                if let Request::SetLighting(l) = request {
+                    rebase(l);
+                }
+            }
+        }
+        if (old.screens != config.screens || old.screen != config.screen) && !matches!(saving, Some(Edit::Screen(_))) {
+            self.screens.clear_history();
+        }
+        if old.scenes != config.scenes && !matches!(saving, Some(Edit::Scenes(_)))
+            // Removing a profile also clears its links in the service's cooling reply.
+            && !(matches!(saving, Some(Edit::Cooling(_))) && self.scenes.draft.is_some())
+        {
+            self.scenes.clear_history();
+        }
+        if old.groups != config.groups && !matches!(saving, Some(Edit::Groups(_))) {
+            self.groups.clear_history();
+        }
+        if old.general != config.general && !matches!(saving, Some(Edit::General(_))) {
+            self.general.clear_history();
+        }
+        for (id, entry) in changed(&config.devices, &old.devices) {
+            if matches!(saving, Some(Edit::Devices(_, device)) if device == &id) {
+                continue;
+            }
+            let devices = &mut self.devices;
+            for history in [&mut devices.undo, &mut devices.sent, &mut devices.accepted] {
+                history.retain(|step| !matches!(&step.scope, Scope::Device(device) if *device == id));
+            }
+            if let Some(draft) = &mut devices.draft {
+                match &entry {
+                    Some(value) => draft.insert(id.clone(), value.clone()),
+                    None => draft.remove(&id),
+                };
+            }
+            for (_, request) in &mut self.queued {
+                if let Request::SetDevice { device_id, config } = request
+                    && *device_id == id
+                {
+                    config.clone_from(&entry);
+                }
+            }
         }
     }
 
@@ -712,7 +1171,8 @@ impl Session {
 
     /// True when every change has been answered.
     pub fn is_settled(&self) -> bool {
-        self.cooling.draft.is_none()
+        !self.cleaning_keys
+            && self.cooling.draft.is_none()
             && self.lighting.draft.is_none()
             && self.screens.draft.is_none()
             && self.devices.draft.is_none()
@@ -769,15 +1229,17 @@ impl Session {
             requests.extend(self.cooling.take(now).map(|(edit, v)| (Edit::Cooling(edit), Request::SetCooling(v))));
         }
         requests.extend(self.lighting.take(now).map(|(edit, v)| (Edit::Lighting(edit), Request::SetLighting(v))));
-        if let (Some((edit, screens)), Some(config)) = (self.screens.take(now), &self.config) {
-            let wanted = screens.requests(config);
-            self.screens.expect(edit, wanted.len(), now);
-            requests.extend(wanted.into_iter().map(|request| (Edit::Screen(edit), request)));
+        if let Some(config) = &self.config {
+            self.screens.queue(config, requests, now);
         }
         if let (Some((edit, devices)), Some(config)) = (self.devices.take(now), &self.config) {
             let wanted: Vec<_> = changed(&devices, &config.devices).collect();
             self.devices.expect(edit, wanted.len(), now);
-            requests.extend(wanted.into_iter().map(|(device_id, config)| (Edit::Devices(edit), Request::SetDevice { device_id, config })));
+            requests.extend(
+                wanted
+                    .into_iter()
+                    .map(|(device_id, config)| (Edit::Devices(edit, device_id.clone()), Request::SetDevice { device_id, config })),
+            );
         }
         requests.extend(self.general.take(now).map(|(edit, v)| (Edit::General(edit), Request::SetGeneral(v))));
         requests.extend(self.scenes.take(now).map(|(edit, v)| (Edit::Scenes(edit), Request::SetScenes(v))));
@@ -824,26 +1286,28 @@ impl Session {
             },
             Ticket::Config(greeting) if greeting == self.greeting => match answer {
                 Ok(Response::Config(config)) => {
-                    self.config = Some(Arc::new(config));
+                    self.receive(Arc::new(config));
                     self.link = Link::Connected;
                     self.give_up_at = None;
                 }
                 _ => self.ask_config_at = Some(now + ASK_AGAIN),
             },
             Ticket::Save(id) if id == self.save_id => {
-                let Some(edit) = self.saving.take() else { return };
+                if self.saving.is_none() {
+                    return;
+                }
                 let refusal = self.store(answer);
+                let Some(edit) = self.saving.take() else { return };
                 let refused = refusal.is_some();
                 self.refusals.extend(refusal);
-                let stored = self.config.as_deref();
                 match edit {
-                    Edit::Cooling(i) => self.cooling.answered(i, stored.map(|c| &c.cooling), refused, now),
-                    Edit::Lighting(i) => self.lighting.answered(i, stored.map(|c| &c.lighting), refused, now),
-                    Edit::Screen(i) => self.screens.answered(i, stored.map(Screens::of).as_ref(), refused, now),
-                    Edit::Devices(i) => self.devices.answered(i, stored.map(|c| &c.devices), refused, now),
-                    Edit::General(i) => self.general.answered(i, stored.map(|c| &c.general), refused, now),
-                    Edit::Groups(i) => self.groups.answered(i, stored.map(|c| &c.groups), refused, now),
-                    Edit::Scenes(i) => self.scenes.answered(i, stored.map(|c| &c.scenes), refused, now),
+                    Edit::Cooling(i) => self.cooling.answered(i, refused, now),
+                    Edit::Lighting(i) => self.lighting.answered(i, refused, now),
+                    Edit::Screen(i) => self.screens.answered(i, refused, now),
+                    Edit::Devices(i, _) => self.devices.answered(i, refused, now),
+                    Edit::General(i) => self.general.answered(i, refused, now),
+                    Edit::Groups(i) => self.groups.answered(i, refused, now),
+                    Edit::Scenes(i) => self.scenes.answered(i, refused, now),
                     Edit::Chosen => {}
                 }
             }
@@ -855,7 +1319,7 @@ impl Session {
     fn store(&mut self, answer: Result<Response, String>) -> Option<String> {
         let reason = match answer {
             Ok(Response::Config(config)) => {
-                self.config = Some(Arc::new(config));
+                self.receive(Arc::new(config));
                 return None;
             }
             Err(reason) => reason,
@@ -917,7 +1381,7 @@ mod tests {
                 return self.session.on_answer(ticket, Err(refusal), self.now);
             }
             let answer = match request {
-                Request::Info => Response::Info(ServiceInfo { version: "0.1.0".into(), memory_driver_installed: true }),
+                Request::Info => Response::Info(ServiceInfo { version: "0.1.0".into(), read_only: false, memory_driver_installed: true }),
                 Request::SetCooling(mut c) => {
                     c.critical_coolant = c.critical_coolant.clamp(45.0, 60.0);
                     self.stored.cooling = c;
@@ -1123,6 +1587,96 @@ mod tests {
         b.pass(300);
         b.session.undo_lighting(b.now);
         assert_eq!(b.brightness(), 100, "a refused drag cannot swallow the next undo step");
+    }
+
+    #[test]
+    fn two_refused_clicks_leave_no_undo_and_a_refused_undo_keeps_its_step() {
+        let mut b = Bench::new();
+        b.hold = true;
+        b.session.change_lighting(Pace::Click, b.now, |l| l.brightness = 10);
+        b.pass(0);
+        b.session.change_lighting(Pace::Click, b.now, |l| l.brightness = 20);
+        b.refusal = Some("No.".into());
+        b.release();
+        b.pass(0);
+        assert_eq!(b.session.take_refusals().len(), 2);
+        assert_eq!(b.brightness(), 100);
+        assert!(!b.session.can_undo_lighting());
+
+        b.refusal = None;
+        b.session.change_lighting(Pace::Click, b.now, |l| l.brightness = 30);
+        b.pass(0);
+        b.refusal = Some("No.".into());
+        b.session.undo_lighting(b.now);
+        b.pass(0);
+        assert!(b.session.can_undo_lighting());
+        assert_eq!(b.brightness(), 30);
+        b.refusal = None;
+        b.session.undo_lighting(b.now);
+        b.pass(0);
+        assert_eq!(b.brightness(), 100);
+    }
+
+    #[test]
+    fn a_later_refusal_keeps_only_the_steps_in_the_first_accepted_save() {
+        let mut b = Bench::new();
+        b.hold = true;
+        b.session.change_lighting(Pace::Click, b.now, |l| l.brightness = 10);
+        b.pass(0);
+        b.session.change_lighting(Pace::Click, b.now, |l| l.brightness = 20);
+        b.release();
+        b.refusal = Some("No.".into());
+        b.pass(0);
+        assert_eq!(b.brightness(), 10);
+        b.refusal = None;
+        b.session.undo_lighting(b.now);
+        b.pass(0);
+        assert_eq!(b.brightness(), 100);
+        assert!(!b.session.can_undo_lighting());
+    }
+
+    #[test]
+    fn undo_respects_an_external_profile_choice_and_a_reconnect() {
+        let mut b = Bench::new();
+        b.session.change_cooling(Pace::Click, b.now, |c| c.critical_coolant = 48.0);
+        b.drag_brightness(60);
+        b.pass(300);
+        b.stored.cooling.active_profile_id = "max".into();
+        b.session.on_event(ServiceEvent::Config(Arc::new(b.stored.clone())), b.now);
+        b.session.undo_cooling(b.now);
+        b.pass(0);
+        assert_eq!(b.stored.cooling.active_profile_id, "max");
+        assert_eq!(b.stored.cooling.critical_coolant, CoolingConfig::default().critical_coolant);
+        assert!(b.session.can_undo_lighting());
+        b.session.on_event(ServiceEvent::Disconnected, b.now);
+        b.stored.lighting.enabled = false;
+        b.session.on_event(ServiceEvent::Connected, b.now);
+        b.pass(0);
+        b.session.undo_lighting(b.now);
+        b.pass(0);
+        assert!(!b.stored.lighting.enabled && !b.session.can_undo_lighting());
+    }
+
+    #[test]
+    fn device_drafts_and_undo_preserve_other_devices_live_changes() {
+        let mut b = Bench::new();
+        b.session.change_device("cooler", Pace::Click, b.now, |d| d.control = Some(false));
+        b.pass(0);
+        b.session.change_device("keyboard", Pace::Drag, b.now, |d| d.name = Some("Desk".into()));
+        b.stored.devices.entry("mouse".into()).or_default().name = Some("Gaming".into());
+        b.session.on_event(ServiceEvent::Config(Arc::new(b.stored.clone())), b.now);
+        b.pass(300);
+        assert_eq!(b.stored.devices["mouse"].name.as_deref(), Some("Gaming"));
+        assert!(b.session.can_undo_device("keyboard") && !b.session.can_undo_device("cooler"));
+        b.stored.devices.entry("headset".into()).or_default().name = Some("Wireless".into());
+        b.session.on_event(ServiceEvent::Config(Arc::new(b.stored.clone())), b.now);
+        b.sent.clear();
+        b.session.undo_devices(b.now);
+        b.pass(0);
+        assert!(matches!(b.sent.as_slice(), [Request::SetDevice { device_id, config: None }] if device_id == "keyboard"));
+        assert_eq!(b.stored.devices["cooler"].control, Some(false));
+        assert!(!b.session.can_undo_device("keyboard"));
+        assert!(b.session.can_undo_device("cooler"));
     }
 
     #[test]
@@ -1411,6 +1965,155 @@ mod tests {
         bench.pass(0);
         bench.sent.clear();
         bench
+    }
+
+    #[test]
+    fn profile_selection_and_return_to_usual_undo_before_an_older_cooling_edit() {
+        let mut b = with_scenes(&[]);
+        b.session.set_whose(Whose::Scene("game".into()));
+        b.session.change_cooling(Pace::Click, b.now, |c| c.critical_coolant = 48.0);
+        b.session.change_scene("game", Pace::Click, b.now, |s| s.profile_id = Some("max".into()));
+        b.pass(0);
+        b.session.change_scene("game", Pace::Click, b.now, |s| s.profile_id = None);
+        b.pass(0);
+        b.session.undo_cooling(b.now);
+        b.pass(0);
+        assert_eq!(b.stored.scenes[1].profile_id.as_deref(), Some("max"));
+        b.session.undo_cooling(b.now);
+        b.pass(0);
+        assert_eq!(b.stored.scenes[1].profile_id, None);
+        assert_eq!(b.stored.cooling.critical_coolant, 48.0);
+    }
+
+    #[test]
+    fn a_copied_profile_and_all_scene_links_are_one_step_from_either_page() {
+        use nocue_core::config::CoolingProfile;
+        let mut b = with_scenes(&[]);
+        b.stored.scenes[1].profile_id = Some("performance".into());
+        b.session.on_event(ServiceEvent::Config(Arc::new(b.stored.clone())), b.now);
+        let original = b.stored.clone();
+        b.session.change_profiles(b.now, |cooling, scenes| {
+            cooling.profiles.push(CoolingProfile { id: "user-1".into(), ..Default::default() });
+            for scene in scenes {
+                scene.profile_id = Some("user-1".into());
+            }
+        });
+        b.pass(0);
+        let with_copy = b.stored.clone();
+        b.session.change_profiles(b.now, |cooling, scenes| {
+            cooling.profiles.clear();
+            for scene in scenes {
+                scene.profile_id = None;
+            }
+        });
+        b.pass(0);
+        b.sent.clear();
+        b.session.undo_scenes(b.now);
+        b.pass(0);
+        assert!(matches!(b.sent.as_slice(), [Request::SetCooling(_), Request::SetScenes(_)]));
+        assert_eq!(b.stored, with_copy);
+        b.session.undo_cooling(b.now);
+        b.pass(0);
+        assert_eq!(b.stored, original);
+        assert!(!b.session.can_undo_scenes() && !b.session.can_undo_cooling());
+    }
+
+    #[test]
+    fn undo_on_lighting_or_screen_never_changes_a_different_scene_or_its_conditions() {
+        let mut b = with_scenes(&[]);
+        b.session.set_whose(Whose::Scene("game".into()));
+        b.session.change_scene("game", Pace::Click, b.now, |s| s.require_all = true);
+        b.session.change_lighting(Pace::Drag, b.now, |l| l.brightness = 24);
+        b.session.change_screen(None, Pace::Drag, b.now, |s| s.rotation = 90);
+        b.pass(300);
+        assert!(b.session.can_undo_screen() && !b.session.can_undo_lighting());
+        b.session.undo_lighting(b.now);
+        b.session.set_whose(Whose::Scene("night".into()));
+        assert!(!b.session.can_undo_screen());
+        b.session.undo_screen(b.now);
+        b.session.set_whose(Whose::Scene("game".into()));
+        assert_eq!(b.session.screen_of(None).unwrap().rotation, 90);
+        b.session.undo_screen(b.now);
+        assert!(b.session.can_undo_lighting() && !b.session.can_undo_screen());
+        b.session.undo_lighting(b.now);
+        b.session.undo_lighting(b.now);
+        b.pass(0);
+        assert!(b.stored.scenes[1].require_all && b.session.can_undo_scenes());
+    }
+
+    #[test]
+    fn slider_edits_follow_the_original_target_until_a_pause() {
+        let mut b = with_scenes(&["night"]);
+        b.drag_brightness(15);
+        b.report();
+        b.drag_brightness(20);
+        b.pass(1100);
+        assert_eq!(b.stored.lighting.brightness, 100);
+        assert_eq!(b.stored.scenes[0].lighting.as_ref().unwrap().brightness, 20);
+        b.drag_brightness(30);
+        b.pass(300);
+        assert_eq!(b.stored.lighting.brightness, 30);
+    }
+
+    #[test]
+    fn a_deleted_picture_cannot_return_with_undo_or_give_a_scene_its_own_screen() {
+        let mut b = with_scenes(&[]);
+        let mut picture = ScreenConfig { media_id: Some("old".into()), ..Default::default() };
+        picture.design.background.media_id = Some("old".into());
+        b.stored.screen = picture.clone();
+        b.stored.screens.insert("block".into(), picture.clone());
+        b.stored.scenes[0].screen = Some(picture.clone());
+        b.stored.scenes[0].screens.insert("lcd".into(), picture);
+        b.session.on_event(ServiceEvent::Config(Arc::new(b.stored.clone())), b.now);
+        b.session.change_screen(None, Pace::Click, b.now, |s| s.brightness = 50);
+        b.session.change_scene("night", Pace::Click, b.now, |s| s.require_all = true);
+        b.pass(0);
+        b.session.set_whose(Whose::Scene("game".into()));
+        b.session.replace_picture("old", Some("new".into()), b.now);
+        b.pass(0);
+        b.session.set_whose(Whose::Usual);
+        b.session.undo_screen(b.now);
+        b.session.undo_scenes(b.now);
+        b.pass(0);
+        assert!(b.stored.scenes[1].screen.is_none());
+        let night = &b.stored.scenes[0];
+        assert!(!night.require_all);
+        for screen in [&b.stored.screen, &b.stored.screens["block"], night.screen.as_ref().unwrap(), &night.screens["lcd"]] {
+            assert_eq!(screen.media_id.as_deref(), Some("new"));
+            assert_eq!(screen.design.background.media_id.as_deref(), Some("new"));
+        }
+    }
+
+    #[test]
+    fn scene_keys_survive_undo_refusal_and_unhealthy_settings() {
+        let mut b = with_scenes(&[]);
+        b.session.delete_scene("game", b.now);
+        b.pass(0);
+        assert!(b.session.take_retired_scenes().is_empty());
+        assert!(b.session.scene_id_reserved("game"));
+        b.session.undo_scenes(b.now);
+        b.pass(0);
+        b.session.expire_scene_undo();
+        assert!(b.session.take_retired_scenes().is_empty());
+        b.refusal = Some("No.".into());
+        b.session.delete_scene("game", b.now);
+        b.session.expire_scene_undo();
+        b.pass(0);
+        assert!(b.session.take_retired_scenes().is_empty());
+        b.refusal = None;
+        b.session.delete_scene("game", b.now);
+        b.session.expire_scene_undo();
+        assert!(b.session.take_retired_scenes().is_empty());
+        b.pass(0);
+        let mut state = SystemState::default();
+        state.alerts.push(nocue_core::state::Alert::new("config-backup", nocue_core::state::AlertLevel::Warning, "Recovered."));
+        b.session.on_event(ServiceEvent::State(Arc::new(state)), b.now);
+        assert!(b.session.take_retired_scenes().is_empty());
+        b.report();
+        assert_eq!(b.session.take_retired_scenes(), ["game"]);
+        assert!(!b.session.is_settled());
+        b.session.scene_keys_finished();
+        assert!(b.session.is_settled());
     }
 
     #[test]

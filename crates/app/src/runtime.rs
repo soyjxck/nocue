@@ -9,9 +9,13 @@ use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+#[cfg(any(windows, test))]
+use crate::app::LAST_WORDS;
+#[cfg(any(windows, test))]
+use std::{thread, time::Instant};
 
 pub use crate::runner::Timer;
 #[cfg(any(test, feature = "demo"))]
@@ -23,7 +27,7 @@ use nocue_window::{
 };
 
 use crate::{
-    app::{App, LAST_WORDS},
+    app::App,
     backdrop::{self, Light},
     desktop::{self, WindowId},
     icons,
@@ -42,6 +46,7 @@ type Step = Box<dyn FnOnce(&mut App)>;
 
 /// Whoever hasn't touched the PC for longer may have left it, even with the window in front.
 const STILL_THERE: Duration = Duration::from_secs(60);
+const BACKGROUND_FRAME: Duration = Duration::from_secs(1);
 /// More failures than this within `RECENTLY` close the window instead of failing on and on.
 const MOST_FAILURES: usize = 5;
 const RECENTLY: Duration = Duration::from_secs(10);
@@ -54,6 +59,9 @@ pub struct Ui {
     alarm_at: Cell<Option<Duration>>,
     /// Draws the next frame of a preview.
     frames: Timer,
+    last_frame: Cell<Option<(Page, Duration)>>,
+    #[cfg(target_os = "linux")]
+    failed: Cell<bool>,
     #[cfg(windows)]
     tray: RefCell<Option<TrayIcon>>,
     failures: RefCell<VecDeque<Duration>>,
@@ -78,8 +86,16 @@ struct TrayIcon {
 pub struct Link(Weak<Ui>);
 
 impl Link {
+    fn request_quit(&self) {
+        if let Some(ui) = self.0.upgrade() {
+            ui.request_quit();
+        }
+    }
+
     pub fn act(&self, step: impl FnOnce(&mut App) + 'static) {
         if let Some(ui) = self.0.upgrade() {
+            #[cfg(target_os = "linux")]
+            mark_activity();
             ui.act(step);
         }
     }
@@ -87,6 +103,22 @@ impl Link {
 
 thread_local! {
     static UI: RefCell<Weak<Ui>> = const { RefCell::new(Weak::new()) };
+    #[cfg(target_os = "linux")]
+    static LAST_ACTIVITY: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+// Wayland does not generally expose the last input to other applications. At least
+// pause after a minute without interaction with this window or a fresh activation.
+#[cfg(target_os = "linux")]
+pub(crate) fn mark_activity() {
+    LAST_ACTIVITY.set(crate::now());
+}
+
+fn idle_time() -> Duration {
+    let idle = desktop::idle_time();
+    #[cfg(target_os = "linux")]
+    let idle = idle.max(crate::now().saturating_sub(LAST_ACTIVITY.get()));
+    idle
 }
 
 /// A temperature warning must be presented after the current step and only once the window is open.
@@ -120,6 +152,9 @@ impl Ui {
             alarm: Timer::default(),
             alarm_at: Cell::new(None),
             frames: Timer::default(),
+            last_frame: Cell::default(),
+            #[cfg(target_os = "linux")]
+            failed: Cell::default(),
             #[cfg(windows)]
             tray: RefCell::new(None),
             failures: RefCell::default(),
@@ -156,13 +191,18 @@ impl Ui {
                 }
             }
         }
-        self.careful(&mut app, App::show);
-        #[cfg(windows)]
-        self.show_tray(&app);
         if let Some(is_watched) = is_watched(&app) {
             app.is_watched = is_watched;
         }
         self.careful(&mut app, App::speak_up);
+        self.careful(&mut app, App::show);
+        #[cfg(windows)]
+        self.show_tray(&app);
+        #[cfg(target_os = "linux")]
+        if self.failed.get() && !app.core.backups.busy() {
+            quit();
+            return;
+        }
         if app.ready_to_quit() {
             quit();
             return;
@@ -187,7 +227,8 @@ impl Ui {
                 self.alarm.stop();
             }
         }
-        self.draw_frame();
+        // Alerts, dialog changes and other UI updates must still paint while previews are paused.
+        self.draw_frame(true);
     }
 
     /// A mistake in the app must never take the tray icon with it. One that keeps coming back closes the window.
@@ -203,25 +244,57 @@ impl Ui {
             app.complain("Something went wrong in the app. Your cooling isn't affected.");
         } else {
             failures.clear();
+            crate::thermal_actions::unavailable(app);
             self.close_soon(app);
+            #[cfg(target_os = "linux")]
+            {
+                // There is no tray on Linux from which to recreate the window.
+                eprintln!("noCUE encountered repeated errors and will close. Your cooling is unaffected.");
+                self.failed.set(true);
+                if app.core.backups.busy() {
+                    runner::post(Event::Hide);
+                } else {
+                    quit();
+                }
+            }
         }
     }
 
-    /// Previews only run while they can be seen.
-    fn draw_frame(self: &Rc<Self>) {
+    /// Service reports can also ask for frames, so limiting the timer alone is insufficient.
+    fn draw_frame(self: &Rc<Self>, settled: bool) {
         self.frames.stop();
         let Ok(mut app) = self.app.try_borrow_mut() else { return };
-        if app.open.as_ref().is_none_or(|open| open.window.is_minimized()) {
+        let Some(open) = app.open.as_ref().filter(|open| open.window.is_visible() && !open.window.is_minimized()) else {
+            self.last_frame.set(None);
             return;
+        };
+        if settled {
+            runner::refresh();
         }
-        let mut next = None;
-        self.careful(&mut app, |app| next = app.draw());
-        runner::refresh();
+        let page = open.shell.page;
+        let now = app.core.now();
+        let front = foreground(&app);
+        let idle = if front.is_some() { idle_time() } else { Duration::ZERO };
+        let active = front.unwrap_or_else(|| open.window.is_active());
+        let last = self.last_frame.get().filter(|(on, _)| *on == page).map(|(_, at)| at);
+        let Some(wait) = preview_wait(now, last, active, idle) else {
+            self.last_frame.set(None);
+            return;
+        };
+        let mut next = Some(wait);
+        if wait.is_zero() {
+            next = None;
+            self.careful(&mut app, |app| next = app.draw());
+            self.last_frame.set(Some((page, now)));
+            if !settled {
+                runner::refresh();
+            }
+        }
         if let Some(next) = next {
             let link = self.link();
             self.frames.start(next, move || {
                 if let Some(ui) = link.0.upgrade() {
-                    ui.draw_frame();
+                    ui.draw_frame(false);
                 }
             });
         }
@@ -252,6 +325,7 @@ impl Ui {
     fn close_soon(&self, app: &mut App) {
         // What the user set last isn't lost.
         app.devices(DevicesPage::let_go);
+        app.core.session.expire_scene_undo();
         if app.core.thermal.warning() {
             crate::thermal_actions::cancel(app);
         }
@@ -261,18 +335,36 @@ impl Ui {
         }
         open.window.set_visible(false);
         self.frames.stop();
+        self.last_frame.set(None);
+    }
+
+    /// A number editor may enqueue its change through a nested callback. Queue the close
+    /// behind that change even when we are already inside a controller step.
+    fn after_edit(self: &Rc<Self>, step: impl FnOnce(&mut App) + 'static) {
+        let ui = self.clone();
+        self.act(move |app| {
+            if let Some(open) = &app.open {
+                open.window.commit_number();
+            }
+            ui.act(step);
+        });
     }
 
     pub fn close_window(self: &Rc<Self>) {
-        let link = self.clone();
-        self.act(move |app| link.close_soon(app));
+        let ui = self.clone();
+        self.after_edit(move |app| ui.close_soon(app));
+    }
+
+    pub fn request_quit(self: &Rc<Self>) {
+        self.after_edit(App::request_quit);
     }
 
     /// Windows wants the program to end: Setup is about to replace it, or the user signs out. What the user did last still reaches the
     /// service. That is waited for right here, because once this returns Windows may end the program at any moment. The tray icon goes
     /// together with the program: its menu may be open right now.
+    #[cfg(any(windows, test))]
     pub fn end(self: &Rc<Self>) {
-        self.act(App::finish);
+        self.after_edit(App::finish);
         let start = Instant::now();
         while self.app.try_borrow().map_or(true, |app| app.is_saving()) && start.elapsed() < LAST_WORDS {
             thread::sleep(Duration::from_millis(5));
@@ -296,7 +388,7 @@ impl Ui {
             let link = link.clone();
             move |id| link.act(move |app| app.core.session.choose_scene(Some(id.as_str()).filter(|id| !id.is_empty())))
         });
-        icon.on_quit(move || link.act(App::request_quit));
+        icon.on_quit(move || link.request_quit());
         let tray = TrayIcon { icon, profiles: Rows::default(), scenes: Rows::default(), shown: None };
         tray.icon.show()?;
         self.tray.replace(Some(tray));
@@ -316,7 +408,14 @@ impl Ui {
     fn show_tray(&self, app: &App) {
         let mut tray = self.tray.borrow_mut();
         let Some(tray) = tray.as_mut() else { return };
-        let view = tray::describe(&app.core);
+        let mut view = tray::describe(&app.core);
+        if app.core.thermal.armed() {
+            view.tip.push_str("\nHigh temperature action armed");
+        }
+        if app.core.has_pending_problem() {
+            view.is_alert = true;
+            view.tip.push_str("\nOpen noCUE to check a problem");
+        }
         let on_dark = app.core.looks.dark_taskbar;
         if tray.shown.as_ref().is_some_and(|(before, dark)| *before == view && *dark == on_dark) {
             return;
@@ -359,14 +458,39 @@ fn quit() {
     runner::post(Event::Quit);
 }
 
+/// None pauses until the next activation, input or service report.
+fn preview_wait(now: Duration, last: Option<Duration>, active: bool, idle: Duration) -> Option<Duration> {
+    if idle >= STILL_THERE {
+        None
+    } else if let Some(last) = last
+        && !active
+    {
+        Some(BACKGROUND_FRAME.saturating_sub(now.saturating_sub(last)))
+    } else {
+        Some(Duration::ZERO)
+    }
+}
+
 /// Whether somebody sees the window. `None` for one that exists only in memory.
 fn is_watched(app: &App) -> Option<bool> {
-    Some(foreground(app)? && desktop::idle_time() < STILL_THERE)
+    Some(foreground(app)? && idle_time() < STILL_THERE)
 }
 
 pub(crate) fn foreground(app: &App) -> Option<bool> {
     let window = &app.open.as_ref()?.window;
-    (window.hwnd() != 0).then(|| window.is_active() && !window.is_minimized())
+    let visible = window.is_visible() && !window.is_minimized();
+    #[cfg(windows)]
+    {
+        (window.hwnd() != 0).then(|| visible && WindowId(window.hwnd()).in_front())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(any(test, feature = "demo"))]
+        if !runner::running() {
+            return None;
+        }
+        Some(visible && window.is_active())
+    }
 }
 
 pub fn paint_title_bar(window: &MainWindow) {
@@ -477,7 +601,12 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     let curve = window.global::<CurveData>();
     wire!(curve, cooling:
         on_press(at) => |page, cx| page.press(cx, at);
-        on_move(at, _pressed) => |page, cx| page.moved(cx, at);
+        on_move(at, pressed) => |page, cx| {
+            if !pressed {
+                page.release();
+            }
+            page.moved(cx, at);
+        };
         on_release() => |page, _cx| page.release();
         on_leave() => |page, _cx| page.leave();
         on_focus(on) => |page, cx| page.focus(cx, on);
@@ -657,8 +786,9 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     on_app!(window.global::<WhoseData>(), on_choose(id) => |app| app.choose_whose(&id); on_follow() => |app| app.same_as_usual(););
 
     let settings = window.global::<SettingsData>();
+    let quit = link.clone();
+    settings.on_quit(move || quit.request_quit());
     on_app!(settings,
-        on_quit() => |app| app.request_quit();
         on_choose_thermal_source(id) => |app| app.core.thermal.choose(id.as_str());
         on_set_thermal_limit(value) => |app| app.core.thermal.limit(value, app.core.session.fahrenheit());
         on_arm_thermal(shutdown) => |app| { let window = owner(app); crate::thermal_actions::arm(app, window, shutdown) };
@@ -712,5 +842,61 @@ fn to_key(key: CurveKey) -> Key {
         CurveKey::Last => Key::Last,
         CurveKey::Add => Key::Add,
         CurveKey::Remove => Key::Remove,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{demo::service::Case, headless, tests::scene};
+
+    #[test]
+    fn previews_pause_on_idle_and_resume_immediately_in_front() {
+        let now = Duration::from_secs(9);
+        let last = Some(now - Duration::from_millis(10));
+        for active in [false, true] {
+            assert_eq!(preview_wait(now, last, active, STILL_THERE), None);
+            assert_eq!(preview_wait(now, None, active, STILL_THERE), None);
+        }
+        assert_eq!(preview_wait(now, last, false, Duration::ZERO), Some(Duration::from_millis(990)));
+        assert_eq!(preview_wait(now, last, true, Duration::ZERO), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn reports_cannot_speed_up_background_previews() {
+        let s = scene(Case::Normal);
+        s.ui.act(|app| app.go_to(Page::Lighting));
+        s.window.set_active(false);
+        let first = s.ui.last_frame.get();
+        assert!(matches!(first, Some((Page::Lighting, _))));
+        for _ in 0..9 {
+            headless::pass(Duration::from_millis(100));
+            s.ui.settle();
+            assert_eq!(s.ui.last_frame.get(), first);
+        }
+        headless::pass(Duration::from_millis(100));
+        s.ui.settle();
+        assert_ne!(s.ui.last_frame.get(), first);
+        s.window.set_minimized(true);
+        s.ui.settle();
+        assert_eq!(s.ui.last_frame.get(), None);
+        s.window.set_minimized(false);
+        s.window.set_active(true);
+        s.ui.settle();
+        assert_eq!(s.ui.last_frame.get(), Some((Page::Lighting, headless::now())));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn repeated_errors_retire_the_linux_window_and_request_exit() {
+        let s = scene(Case::Normal);
+        for _ in 1..MOST_FAILURES {
+            s.ui.act(|_| panic!("simulated page failure"));
+            assert!(!s.ui.failed.get());
+        }
+        s.ui.act(|_| panic!("simulated page failure"));
+        assert!(s.ui.failed.get());
+        assert!(!s.window.is_visible());
+        assert!(s.ui.with(|app| app.open.is_none()));
     }
 }

@@ -4,8 +4,8 @@
 // OpenLinkHub src/devices/{lnpro,cpro,lncore}/*.go (writeColor), Nikola Jurkovic, GPL-3.0-or-later.
 use std::{
     sync::{
-        Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicUsize, Ordering},
+        Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError, TryLockResult,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -27,7 +27,7 @@ pub(super) struct Node {
     identity: DeviceIdentity,
     layout: Layout,
     pub control: Option<Control>,
-    state: Mutex<State>,
+    state: RwLock<State>,
     waiting: AtomicUsize,
     frame: Mutex<()>,
 }
@@ -38,7 +38,7 @@ pub(super) struct State {
     // preference for the next one by the time we check the actual PWM outputs again.
     pub handed_back: Duties,
     generation: u64,
-    active: [bool; 2],
+    active: [AtomicBool; 2],
 }
 
 impl State {
@@ -50,15 +50,23 @@ impl State {
 
 impl Node {
     pub fn new(wire: Wire, identity: DeviceIdentity, layout: Layout, control: Option<Control>) -> Self {
-        let state = State { mode: Some(DeviceMode::Software), handed_back: Duties::new(), generation: 0, active: [false; 2] };
-        Self { wire, identity, layout, control, state: Mutex::new(state), waiting: AtomicUsize::new(0), frame: Mutex::new(()) }
+        let state = State { mode: Some(DeviceMode::Software), handed_back: Duties::new(), generation: 0, active: Default::default() };
+        Self { wire, identity, layout, control, state: RwLock::new(state), waiting: AtomicUsize::new(0), frame: Mutex::new(()) }
     }
 
     pub fn control(&self) -> DeviceResult<&Control> {
         self.control.as_ref().ok_or_else(|| DeviceError::not_allowed("This controller has no fan ports."))
     }
 
-    pub fn cooling(&self, limit: &Limit) -> DeviceResult<MutexGuard<'_, State>> {
+    pub fn cooling(&self, limit: &Limit) -> DeviceResult<RwLockWriteGuard<'_, State>> {
+        self.acquire(limit, || self.state.try_write())
+    }
+
+    pub fn sampling(&self, limit: &Limit) -> DeviceResult<RwLockReadGuard<'_, State>> {
+        self.acquire(limit, || self.state.try_read())
+    }
+
+    fn acquire<T>(&self, limit: &Limit, attempt: impl Fn() -> TryLockResult<T>) -> DeviceResult<T> {
         struct Waiting<'a>(&'a AtomicUsize);
         impl Drop for Waiting<'_> {
             fn drop(&mut self) {
@@ -69,7 +77,7 @@ impl Node {
         let _waiting = Waiting(&self.waiting);
         loop {
             self.wire.check(limit)?;
-            match self.state.try_lock() {
+            match attempt() {
                 Ok(state) => return Ok(state),
                 Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
                 Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(1).min(limit.remaining())),
@@ -81,6 +89,7 @@ impl Node {
         state.generation = state.generation.wrapping_add(1);
         let mut result = Ok(());
         for (port, active) in state.active.iter_mut().enumerate() {
+            let active = active.get_mut();
             if !*active {
                 continue;
             }
@@ -157,7 +166,7 @@ impl LightingDevice for Node {
                 return Ok(false);
             }
             // Never hold the local or Windows lock across two packets. A fan update can drop a frame.
-            let mut state = match self.state.try_lock() {
+            let state = match self.state.try_read() {
                 Ok(state) => state,
                 Err(TryLockError::Poisoned(e)) => e.into_inner(),
                 Err(TryLockError::WouldBlock) => return Ok(false),
@@ -171,7 +180,7 @@ impl LightingDevice for Node {
             {
                 // A missing ACK may mean the port changed mode. A dropped frame that
                 // never got the Windows mutex cannot require a handback.
-                state.active[port] = true;
+                state.active[port].store(true, Ordering::Relaxed);
             }
             sent
         };

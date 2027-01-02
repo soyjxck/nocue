@@ -9,7 +9,6 @@ mod look;
 #[allow(unsafe_code)]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod native;
-mod programs;
 mod record;
 mod stage;
 #[cfg(test)]
@@ -19,8 +18,6 @@ mod user;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use backup::{BACKUP_EXTENSION, BACKUP_NOTICE, Backup, Contents, Parts, Restored, Saved, is_backup};
-pub use cues::cue_for;
-pub use programs::{Icon, Program, programs};
 pub use record::{Column, EVERY, MAX_COLUMNS, Recording, RecordingState, recordings_folder};
 pub use user::User;
 

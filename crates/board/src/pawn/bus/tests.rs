@@ -25,7 +25,7 @@ impl BusMutex for FakeMutex {
         let mut state = self.0.state();
         state.waits += 1;
         assert!(!state.held);
-        if state.busy {
+        if state.busy || milliseconds < state.busy_for_ms {
             return Ok(Wait::Busy);
         }
         state.held = true;

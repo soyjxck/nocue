@@ -15,6 +15,7 @@ use crate::{Bindings, Job, Jobs, MAX_JOBS, job::valid_id};
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 fn document(bytes: &[u8]) -> Option<Value> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if let Ok(doc) = serde_json::from_slice(bytes) {
         return Some(doc);
     }
@@ -40,8 +41,12 @@ fn document(bytes: &[u8]) -> Option<Value> {
     serde_json::from_slice(&repaired).ok()
 }
 
-pub fn decode(bytes: &[u8]) -> Bindings {
-    let Some(mut doc) = document(bytes) else { return Bindings::default() };
+pub fn decode(bytes: &[u8]) -> Option<Bindings> {
+    let mut doc = document(bytes)?;
+    // A damaged envelope is not a new, empty set of assignments.
+    if !doc.is_object() || ["usual", "scenes"].iter().any(|name| doc.get(*name).is_some_and(|value| !value.is_object())) {
+        return None;
+    }
     let mut count = 0;
     let mut layer = |value: Value| {
         let mut jobs = Jobs::new();
@@ -80,10 +85,35 @@ pub fn decode(bytes: &[u8]) -> Bindings {
             }
         }
     }
-    bindings
+    Some(bindings)
 }
 
 pub fn read(folder: &Path) -> io::Result<Bindings> {
+    read_settings(|| read_once(folder))
+}
+
+/// Give sign-in scanners a moment to release settings. Corrupt data is a
+/// separate problem and must never be treated as a first run.
+pub fn read_settings<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for ms in [20, 40, 80, 160, 200] {
+        match read() {
+            Err(error) if busy(&error) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+            result => return result,
+        }
+    }
+    read()
+}
+
+fn busy(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        // ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION.
+        return true;
+    }
+    matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+}
+
+fn read_once(folder: &Path) -> io::Result<Bindings> {
     let file = match File::open(folder.join("keys.json")) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Bindings::default()),
@@ -94,7 +124,7 @@ pub fn read(folder: &Path) -> io::Result<Bindings> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "The keys file is larger than 1 MiB."));
     }
-    Ok(decode(&bytes))
+    decode(&bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The key settings could not be read. Check keys.json."))
 }
 
 fn layer(bytes: &mut Vec<u8>, indent: &str, jobs: &Jobs, count: &mut usize) -> io::Result<()> {
@@ -153,26 +183,32 @@ pub fn create_private(path: &Path) -> io::Result<File> {
 }
 
 pub fn write(folder: &Path, jobs: &Bindings) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let bytes = encode(jobs)?;
+    replace_private(&folder.join("keys.json"), &bytes)
+}
+
+/// Save a private preference file without opening an existing file for writing.
+pub fn replace_private(destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let folder = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
     // The new file and its destination are in the same folder. No existing
     // file is opened for writing, even after a crash in an earlier process.
     for _ in 0..16 {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = folder.join(format!(".keys-{}-{id}.tmp", std::process::id()));
+        let path = folder.join(format!(".settings-{}-{id}.tmp", std::process::id()));
         let mut file = match create_private(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         };
-        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+        let result = file.write_all(bytes).and_then(|_| file.sync_all());
         drop(file);
-        let result = result.and_then(|()| fs::rename(&path, folder.join("keys.json")));
+        let result = result.and_then(|()| fs::rename(&path, destination));
         if result.is_err() {
             let _ = fs::remove_file(path);
         }
         return result;
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Could not create a new keys file."))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Could not create a new settings file."))
 }

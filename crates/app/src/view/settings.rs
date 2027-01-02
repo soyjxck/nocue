@@ -99,7 +99,9 @@ fn thermal(d: &SettingsData) -> Node {
                 number("Temperature limit", d.get_thermal_limit(), editable, edit(d, SettingsData::invoke_set_thermal_limit)),
             ]),
             label(d.get_thermal_reading()),
-            note("After 10 seconds at or above the limit, noCUE shows a 30-second countdown. You can cancel it."),
+            note(
+                "After 10 seconds at or above the limit, noCUE shows a 30-second countdown. You can cancel it. The warning must be in front when time runs out or the action is cancelled.",
+            ),
             heading("One action until you quit"),
             label(d.get_thermal_status()),
             actions,
@@ -117,17 +119,19 @@ fn updates(d: &SettingsData) -> Node {
         ]),
         label(d.get_update_text()),
     ];
+    let block = d.get_install_block();
     if d.get_has_update() {
-        let block = d.get_install_block();
         items.push(row(vec![
             label("Update the app and service"),
             primary(d.get_update_action(), enabled && block.is_empty(), action(d, SettingsData::invoke_install_update)),
         ]));
-        items.push(if block.is_empty() {
-            note("Setup will ask for administrator approval. Your settings and pictures stay in place.")
-        } else {
-            label(block)
-        });
+        if block.is_empty() {
+            items.push(note("Setup will ask for administrator approval. Your settings and pictures stay in place."));
+        }
+    }
+    // A newer app can lose contact with an older service even on the latest release.
+    if !block.is_empty() && (d.get_has_update() || enabled) {
+        items.push(label(block));
     }
     items.extend([
         row(vec![

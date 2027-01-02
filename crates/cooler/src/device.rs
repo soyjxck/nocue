@@ -24,6 +24,7 @@ use std::{
 struct State {
     software: bool,
     pending_fans: u8,
+    first_probe: Option<usize>,
 }
 
 impl State {
@@ -79,7 +80,7 @@ impl Commander {
         options: Vec<DeviceOption>,
     ) -> Self {
         let leds = zones.iter().map(|z| z.count).sum();
-        let state = State { software: true, pending_fans: 0 };
+        let state = State { software: true, pending_fans: 0, first_probe: None };
         let (state, waiting, last_frame) = (Mutex::new(state), AtomicUsize::new(0), Mutex::new(None));
         Self { wire, seat, identity, channels, zones, leds, state, waiting, last_frame, board, options }
     }
@@ -173,7 +174,8 @@ impl CoolingDevice for Commander {
 
     fn read(&self, limit: &Limit) -> DeviceResult<CoolingReading> {
         let mut state = self.cooling(limit)?;
-        data::sample(&mut self.wire.call(limit), &self.channels, &mut state.pending_fans, self.board)
+        let State { pending_fans, first_probe, .. } = &mut *state;
+        data::sample(&mut self.wire.call(limit), &self.channels, pending_fans, first_probe, self.board)
     }
 
     fn set_duties(&self, duties: &Duties, limit: &Limit) -> DeviceResult<Duties> {

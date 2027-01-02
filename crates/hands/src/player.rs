@@ -11,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nocue_core::key::{KeyChange, KeyJobs, KeyNews};
+use nocue_core::ipc::Adjustment;
+use nocue_core::key::{KeyChange, KeyJobs, KeyNews, Press};
 
 use crate::{
     Bindings, Job, Jobs, Play, SceneAction, Step,
@@ -20,6 +21,8 @@ use crate::{
 };
 
 const WATCH: Duration = Duration::from_millis(50);
+const VOLUME_DELAY: Duration = Duration::from_millis(500);
+const VOLUME_REPEAT: Duration = Duration::from_millis(100);
 const BETWEEN_PASSES: Duration = Duration::from_millis(20);
 const MAX_RUNNING: usize = 64;
 type Source = (String, String);
@@ -62,6 +65,7 @@ struct Player {
     until_up: BTreeSet<Source>,
     // Remember the actual downs, even if the job or 'usual' changes before Up.
     held: BTreeMap<Source, Held>,
+    repeating: BTreeMap<Source, (Press, Instant)>,
     playing: VecDeque<Macro>,
 }
 
@@ -114,6 +118,7 @@ impl Player {
     fn release(&mut self) {
         self.keyboard.release_all();
         self.held.clear();
+        self.repeating.clear();
         self.playing.clear();
         for id in std::mem::take(&mut self.holds).into_values().collect::<BTreeSet<_>>() {
             let _ = self.actions.send(SceneAction::Hold { id, active: false });
@@ -136,6 +141,7 @@ impl Player {
     }
 
     fn up(&mut self, source: &Source, changed: bool) {
+        self.repeating.remove(source);
         if let Some(mut held) = self.held.remove(source) {
             self.keyboard.release_keys(&mut held);
         }
@@ -178,6 +184,9 @@ impl Player {
             .cloned()
             .or_else(|| news.usual.map(Job::Press))
             .unwrap_or(Job::Nothing);
+        if !clicked && let Job::Press(press @ (Press::VolumeUp | Press::VolumeDown)) = job {
+            self.repeating.insert(source.clone(), (press, Instant::now() + VOLUME_DELAY));
+        }
         if matches!(self.session, Session::Locked(_)) {
             // Only a single volume or mute action is useful on the lock screen.
             if let Job::Press(press) = job
@@ -201,8 +210,8 @@ impl Player {
             }
             Job::Text(value) => self.keyboard.text(&value),
             Job::Open(target) => self.work.open(&self.live, self.session, target),
-            Job::Profile(id) => self.work.send(&self.live, self.session, Task::Profile(id)),
-            Job::Lights(on) => self.work.send(&self.live, self.session, Task::Lights(on)),
+            Job::Profile(id) => self.work.send(&self.live, self.session, Task::Adjust(Adjustment::Profile(id), self.active.clone())),
+            Job::Lights(on) => self.work.send(&self.live, self.session, Task::Adjust(Adjustment::Lights(on), self.active.clone())),
             Job::Scene(id) => {
                 let _ = self.actions.send(SceneAction::Choose(id));
             }
@@ -261,6 +270,15 @@ impl Player {
 
     fn step(&mut self) {
         let now = Instant::now();
+        for (source, (press, due)) in &mut self.repeating {
+            if now >= *due
+                && let Some(held) = self.held.get(source)
+            {
+                self.keyboard.repeat_volume(held, *press);
+                // A delayed tick must never cause a burst of volume changes.
+                *due = now + VOLUME_REPEAT;
+            }
+        }
         self.playing.retain_mut(|m| {
             if m.expires.is_some_and(|end| now >= end) {
                 self.keyboard.release_keys(&mut m.held);
@@ -324,6 +342,7 @@ pub(crate) fn run(rx: Receiver<Event>, work: Work, desktop: Arc<dyn Desktop>, bi
         holds: BTreeMap::new(),
         until_up: BTreeSet::new(),
         held: BTreeMap::new(),
+        repeating: BTreeMap::new(),
         playing: VecDeque::new(),
     };
     loop {
@@ -374,7 +393,7 @@ pub(crate) fn run(rx: Receiver<Event>, work: Work, desktop: Arc<dyn Desktop>, bi
         if !player.connected() {
             player.release();
         }
-        if !player.playing.is_empty() || player.keyboard.waiting() || (!player.held.is_empty() && tick) {
+        if !player.playing.is_empty() || !player.repeating.is_empty() || player.keyboard.waiting() || (!player.held.is_empty() && tick) {
             player.refresh();
             if player.connected() {
                 player.step();

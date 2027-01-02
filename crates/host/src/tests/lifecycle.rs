@@ -817,101 +817,36 @@ fn an_icue_that_comes_and_goes_between_two_polls_leaves_no_frozen_cooler() {
 }
 
 #[test]
-fn close_icue_recovers_immediately_even_after_failed_service_stop() {
-    for error in [false, true] {
-        let mut r = blocked();
-        r.ready();
-        r.clients.service_error.store(error, SeqCst);
-        assert_eq!(kept(&r.host, || r.host.close_icue()), !error);
-        assert!(!r.hub.blocked.load(SeqCst));
-        // noCUE takes over at once.
-        until(|| r.trace.has("target"));
-        assert!(r.host.halt(Reason::Stop));
-        assert!(!r.is_left());
-    }
+fn after_the_owner_quits_icue_the_keeper_takes_over() {
+    let mut r = blocked();
+    r.ready();
+    icue_is_gone(&r);
+    r.host.poll();
+    assert!(!r.hub.blocked.load(SeqCst));
+    until(|| r.trace.has("target"));
+    assert!(r.host.halt(Reason::Stop));
+    assert!(!r.is_left());
 }
 #[test]
 fn failed_release_after_closing_icue_must_not_be_forgotten_by_stop() {
     let r = blocked();
     r.rescue.fails.store(true, SeqCst);
-    kept(&r.host, || r.host.close_icue());
+    icue_is_gone(&r);
     r.host.poll();
     assert!(r.owes() && r.has_alert("release-failed"));
     r.rescue.fails.store(false, SeqCst);
     assert!(r.host.halt(Reason::Suspend));
     assert!(!r.is_left());
 }
-/// It was not iCUE that was ended, so it still has the cooler.
 #[test]
-fn an_unverified_client_that_controls_the_cooler_keeps_it() {
+fn a_client_that_still_controls_the_cooler_keeps_it() {
     let r = blocked();
-    r.clients.untrusted.store(true, SeqCst);
-    assert!(!kept(&r.host, || r.host.close_icue()));
     r.host.poll();
     assert!(r.is_left() && !r.owes());
     assert!(r.host.halt(Reason::Stop));
     assert!(r.is_left());
     assert!(r.trace.all().iter().all(|s| s == "listen"));
 }
-#[test]
-fn closing_the_icue_that_drove_the_cooler_frees_it_even_if_another_one_lives() {
-    let r = blocked();
-    r.clients.untrusted.store(true, SeqCst);
-    r.rescue.heard.store(false, SeqCst);
-    assert!(!kept(&r.host, || r.host.close_icue()));
-    r.host.poll();
-    assert!(!r.is_left() && !r.owes());
-    assert!(!r.trace.has("rescue"), "somebody could still be there, so it was listened to first");
-    assert_eq!(r.state().cooling, CoolingStatus::Blocked);
-}
-#[test]
-fn slow_service_close_does_not_block_suspend_or_terminate_client_afterwards() {
-    let r = blocked();
-    let gate = Stop::new();
-    *lock(&r.clients.stop_gate) = Some(gate.clone());
-    let h = r.host.clone();
-    let close = thread::spawn(move || h.close_icue());
-    until(|| r.clients.trace.has("services"));
-    let start = Instant::now();
-    assert!(r.host.halt(Reason::Suspend));
-    gate.request();
-    assert!(close.join().is_ok_and(|ok| !ok));
-    r.host.resume();
-    assert!(start.elapsed() < SECOND);
-    assert!(!r.clients.trace.has("close") && r.is_left());
-    assert!(r.trace.all().iter().all(|s| s == "listen"));
-}
-/// The PC goes to sleep while iCUE is just being ended.
-#[test]
-fn a_sleep_waits_for_a_client_that_is_being_closed_and_then_frees_the_cooler() {
-    for _ in 0..20 {
-        let r = blocked();
-        r.rescue.heard.store(false, SeqCst);
-        let h = r.host.clone();
-        let close = thread::spawn(move || h.close_icue());
-        assert!(r.host.halt(Reason::Suspend));
-        if r.clients.trace.has("close") {
-            assert!(!r.is_left());
-        }
-        r.host.halt(Reason::Stop);
-        assert!(close.join().is_ok());
-    }
-}
-#[test]
-fn a_client_disappearing_during_service_stop_is_released() {
-    let r = blocked();
-    let gate = Stop::new();
-    *lock(&r.clients.stop_gate) = Some(gate.clone());
-    let h = r.host.clone();
-    let close = thread::spawn(move || h.close_icue());
-    until(|| r.clients.trace.has("services"));
-    icue_is_gone(&r);
-    r.host.poll();
-    assert!(!r.is_left());
-    gate.request();
-    assert!(kept(&r.host, || close.join()).is_ok_and(|ok| ok));
-}
-
 #[test]
 fn a_late_connect_cannot_reenter_software_while_the_watchdog_rescues() {
     let mut r = Rig::new();

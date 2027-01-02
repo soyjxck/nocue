@@ -45,7 +45,7 @@ pub struct FileSettings {
 }
 
 struct Shared {
-    folder: Option<Arc<DataFolder>>,
+    folder: crate::FolderSource,
     rules: Arc<dyn ConfigRules>,
     log: Arc<dyn Log>,
     /// Held only to copy or to replace what is in it. The cooling loop reads it.
@@ -68,14 +68,14 @@ struct Files {
 
 impl FileSettings {
     /// Returns at once and reads the files on a thread of its own. Without a folder nothing can be read or saved.
-    pub fn open(folder: Option<Arc<DataFolder>>, rules: Arc<dyn ConfigRules>, log: Arc<dyn Log>) -> Self {
+    pub fn open(folder: impl Into<crate::FolderSource>, rules: Arc<dyn ConfigRules>, log: Arc<dyn Log>) -> Self {
         Self::with(folder, rules, log, Duration::from_secs(10))
     }
 
-    pub(crate) fn with(folder: Option<Arc<DataFolder>>, rules: Arc<dyn ConfigRules>, log: Arc<dyn Log>, patience: Duration) -> Self {
+    pub(crate) fn with(folder: impl Into<crate::FolderSource>, rules: Arc<dyn ConfigRules>, log: Arc<dyn Log>, patience: Duration) -> Self {
         let current = Settings { config: Arc::default(), usable: false, problem: None };
         let shared = Arc::new(Shared {
-            folder,
+            folder: folder.into(),
             rules,
             log,
             current: Mutex::new(current),
@@ -85,7 +85,7 @@ impl FileSettings {
             read_time: patience / 4,
         });
         let loading = shared.clone();
-        if thread::Builder::new().name("noCUE settings".into()).spawn(move || loading.load()).is_err() {
+        if thread::Builder::new().name("noCUE settings".into()).spawn(move || Shared::load_and_retry(loading)).is_err() {
             shared.load();
         }
         Self { shared }
@@ -104,24 +104,35 @@ impl SettingsStore for FileSettings {
 
     /// One change at a time, so that none gets lost. `change` may be called more than once.
     fn update(&self, change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
-        self.apply(None, change)
+        self.apply(None, &|_| {}, change)
     }
 
-    fn update_if_unchanged(&self, expected: &[u8], change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
-        self.apply(Some(expected), change)
+    fn update_if_unchanged(
+        &self,
+        expected: &[u8],
+        prepare: &dyn Fn(&mut NoCueConfig),
+        change: &dyn Fn(&mut NoCueConfig),
+    ) -> Result<Settings, String> {
+        self.apply(Some(expected), prepare, change)
     }
 }
 
 impl FileSettings {
-    fn apply(&self, expected: Option<&[u8]>, change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
+    fn apply(
+        &self,
+        expected: Option<&[u8]>,
+        prepare: &dyn Fn(&mut NoCueConfig),
+        change: &dyn Fn(&mut NoCueConfig),
+    ) -> Result<Settings, String> {
         let shared = &*self.shared;
-        let folder = shared.folder.as_ref().ok_or(UNAVAILABLE)?;
+        let folder = shared.folder.get().ok_or(UNAVAILABLE)?;
         let turn = shared.turn()?;
         let before = self.current();
-        if expected.is_some_and(|json| json.is_empty() || json != shared.rules.to_json(&before.config).as_bytes()) {
+        let mut config = NoCueConfig::clone(&before.config);
+        prepare(&mut config);
+        if expected.is_some_and(|json| json.is_empty() || json != shared.rules.to_json(&config).as_bytes()) {
             return Err(nocue_core::ipc::RESTORE_CONFLICT.into());
         }
-        let mut config = NoCueConfig::clone(&before.config);
         change(&mut config);
         let config = shared.rules.normalize(config);
         if config.screen.media_id.as_deref().is_some_and(|id| !is_media_id(id)) {
@@ -163,12 +174,40 @@ impl Drop for Turn<'_> {
 }
 
 enum Found {
+    Busy,
     Settings(Box<NoCueConfig>),
     Nothing,
     Damage,
 }
 
 impl Shared {
+    fn load_and_retry(shared: Arc<Self>) {
+        shared.load();
+        let reader = Arc::downgrade(&shared);
+        drop(shared);
+        loop {
+            let Some(shared) = reader.upgrade() else { return };
+            let busy = lock(&shared.current).problem.as_ref().is_some_and(|alert| alert.code == "config-busy");
+            if !busy && !shared.folder.pending() {
+                return;
+            }
+            drop(shared);
+            thread::sleep(Duration::from_secs(if busy { 1 } else { 3 }));
+            let Some(shared) = reader.upgrade() else { return };
+            // Recheck after taking our turn. A successful save while we slept
+            // wins over any pending attempt to recover the old settings.
+            let Ok(_turn) = shared.turn() else { continue };
+            if lock(&shared.files).good {
+                return;
+            }
+            if let Err(problem) = shared.folder.retry() {
+                shared.log.problem(&problem);
+                continue;
+            }
+            shared.load();
+        }
+    }
+
     fn load(&self) {
         let (settings, good) = catch_unwind(AssertUnwindSafe(|| self.read_files())).unwrap_or_else(|_| (invalid(Arc::default()), false));
         *lock(&self.current) = settings;
@@ -182,8 +221,13 @@ impl Shared {
     fn read_files(&self) -> (Settings, bool) {
         let settings = |config, problem| Settings { config: Arc::new(config), usable: true, problem };
         let defaults = || self.rules.normalize(NoCueConfig::default());
-        let Some(folder) = &self.folder else {
-            let problem = Alert::new("config-unavailable", AlertLevel::Critical, "Settings are unavailable. Check the noCUE installation.");
+        let Some(folder) = self.folder.get() else {
+            let text = if self.folder.pending() {
+                "The noCUE data folder is unavailable. Fans will run at full speed while noCUE retries."
+            } else {
+                "Settings are unavailable. Check the noCUE installation."
+            };
+            let problem = Alert::new("config-unavailable", AlertLevel::Critical, text);
             return (Settings { config: Arc::new(defaults()), usable: false, problem: Some(problem) }, false);
         };
         let current = match self.read(folder, CURRENT) {
@@ -192,6 +236,15 @@ impl Shared {
         };
         let text = "Settings were damaged. The backup is in use. Save your settings again.";
         match (current, self.read(folder, BACKUP)) {
+            (Found::Busy, Found::Settings(config)) => {
+                let text = "The settings file is in use. noCUE is using the backup and will try again.";
+                (settings(*config, Some(Alert::new("config-busy", AlertLevel::Warning, text))), false)
+            }
+            (Found::Busy, _) | (_, Found::Busy) => {
+                let text = "The settings file is in use. Fans will run at full speed while noCUE retries.";
+                let problem = Alert::new("config-busy", AlertLevel::Critical, text);
+                (Settings { config: Arc::new(defaults()), usable: false, problem: Some(problem) }, false)
+            }
             (_, Found::Settings(config)) => (settings(*config, Some(Alert::new("config-backup", AlertLevel::Warning, text))), false),
             // The first start.
             (Found::Nothing, Found::Nothing) => (settings(defaults(), None), false),
@@ -211,6 +264,7 @@ impl Shared {
                 Err(_) => "internal error".into(),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Found::Nothing,
+            Err(error) if files::is_busy(&error) => return Found::Busy,
             Err(error) => error.to_string(),
         };
         self.log.problem(&format!("{name} cannot be used: {problem}"));

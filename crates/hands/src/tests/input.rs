@@ -158,6 +158,31 @@ fn volume_uses_windows_first_and_the_endpoint_only_when_necessary() {
 }
 
 #[test]
+fn only_held_volume_presses_repeat_and_release_once() {
+    for (session, elevated, endpoint) in
+        [(Session::Active(2), false, false), (Session::Locked(2), false, true), (Session::Active(2), true, true)]
+    {
+        let rig = Rig::new();
+        *lock(&rig.desk.session) = session;
+        rig.desk.elevated.store(elevated, Ordering::Release);
+        rig.set("g1", Job::Press(VolumeDown));
+        rig.connect();
+        rig.news("kb", "mute", Down, Some(Mute));
+        rig.key("g1", Down);
+        let step = if endpoint { Action::Volume(VolumeDown) } else { down(VolumeDown) };
+        until(|| lock(&rig.desk.actions).iter().filter(|a| **a == step).count() >= 3);
+        rig.key("g1", Up);
+        rig.key("mute", Up);
+        let actions = rig.actions();
+        let mute = if endpoint { Action::Volume(Mute) } else { down(Mute) };
+        assert_eq!(actions.iter().filter(|a| **a == mute).count(), 1);
+        assert_eq!(actions.iter().filter(|a| **a == up(VolumeDown)).count(), usize::from(!endpoint));
+        thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(rig.actions(), actions);
+    }
+}
+
+#[test]
 fn locked_allows_only_volume_and_a_different_console_gets_nothing() {
     let rig = Rig::new();
     rig.set("g1", Job::Press(VolumeDown));

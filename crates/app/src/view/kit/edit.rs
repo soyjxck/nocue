@@ -22,15 +22,27 @@ impl Binding {
     fn numeric(&self) -> Option<&Number> {
         if let Self::Numeric { number, .. } = self { Some(number) } else { None }
     }
+
+    fn apply(&self, text: Option<String>, by: i32) -> Option<String> {
+        let Self::Numeric { numbers, number, send, .. } = self else { return None };
+        let parsed = text.map_or(number.value, |text| numbers.invoke_read(text, number.clone()));
+        let value = parsed.saturating_add(number.step.max(1).saturating_mul(by)).clamp(number.least, number.most.max(number.least));
+        if value != number.value {
+            send(value);
+        }
+        Some(if number.is_clock { numbers.invoke_clock(value) } else { value.to_string() })
+    }
 }
 
 struct Editor {
+    main: crate::WeakWindow,
     focus: FocusHandle,
     _blur: Subscription,
     binding: Binding,
     enabled: bool,
     model: String,
     text: String,
+    committed: bool,
     // Selection endpoints are byte offsets on UTF-8 character boundaries.
     // Only the platform input interface uses UTF-16.
     anchor: usize,
@@ -44,16 +56,24 @@ struct Editor {
 }
 
 impl Editor {
-    fn new(binding: Binding, model: String, focus: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        main: crate::WeakWindow,
+        binding: Binding,
+        model: String,
+        focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let blur = cx.on_blur(&focus, window, |editor, window, cx| {
             editor.selecting = false;
             editor.menu = None;
-            if editor.enabled && editor.binding.numeric().is_some() && editor.text != editor.model {
+            if editor.pending() {
                 editor.step(0, window, cx);
             }
             cx.notify();
         });
         Self {
+            main,
             focus,
             _blur: blur,
             binding,
@@ -62,6 +82,7 @@ impl Editor {
             caret: model.len(),
             text: model.clone(),
             model,
+            committed: false,
             marked: None,
             menu: None,
             selecting: false,
@@ -77,11 +98,13 @@ impl Editor {
         if !enabled {
             self.menu = None;
         }
-        // Do not reset a caret or an uncommitted number on telemetry refreshes.
-        if self.model != value || !enabled {
+        // After Enter or blur, accept the page's answer even if it rejected the
+        // edit. While stepping, allow crossing e.g. the other end of a time range.
+        let committed = std::mem::take(&mut self.committed);
+        if committed || self.model != value || !enabled {
             if self.text != value {
                 self.caret = value.len();
-                self.anchor = self.caret;
+                self.anchor = if committed { 0 } else { self.caret };
                 self.marked = None;
                 self.layout = None;
                 self.text.clone_from(&value);
@@ -108,17 +131,37 @@ impl Editor {
         self.move_to(self.text.len(), true, window, cx);
     }
 
+    fn pending(&self) -> bool {
+        self.enabled && !self.committed && self.binding.numeric().is_some() && self.text != self.model
+    }
+
+    // The native close handler has no GPUI context. Keep just the text and
+    // binding, never a reference to the editor or its focus handle.
+    fn remember(&self, window: &Window) {
+        if !self.focus.is_focused(window) || self.binding.numeric().is_none() {
+            return;
+        }
+        if let Some(main) = self.main.upgrade() {
+            let commit = self.pending().then(|| {
+                let binding = self.binding.clone();
+                let text = self.text.clone();
+                Box::new(move || {
+                    let _ = binding.apply(Some(text), 0);
+                }) as Box<dyn FnOnce()>
+            });
+            main.set_pending_number(commit);
+        }
+    }
+
     fn step(&mut self, by: i32, window: &Window, cx: &mut Context<Self>) {
         if !self.enabled {
             return;
         }
-        let Binding::Numeric { numbers, number, send, .. } = &self.binding else { return };
-        let parsed = if self.text == self.model { number.value } else { numbers.invoke_read(self.text.clone(), number.clone()) };
-        let value = parsed.saturating_add(number.step.max(1).saturating_mul(by)).clamp(number.least, number.most.max(number.least));
-        if value != number.value {
-            send(value);
-        }
-        self.text = if number.is_clock { numbers.invoke_clock(value) } else { value.to_string() };
+        let text = (self.text != self.model).then(|| self.text.clone());
+        let Some(value) = self.binding.apply(text, by) else { return };
+        self.text = value;
+        self.committed = by == 0;
+        self.remember(window);
         self.marked = None;
         self.all(window, cx);
         window.notify_text_input_changed(&self.focus);
@@ -187,8 +230,9 @@ impl Editor {
                 self.step(if stroke.key == "up" { steps } else { -steps }, window, cx);
             }
             "enter" if numeric => self.step(0, window, cx),
-            "escape" if numeric && self.text != self.model => {
+            "escape" | "z" if (stroke.key == "escape" || (ctrl && !shift)) && self.pending() => {
                 self.text.clone_from(&self.model);
+                self.remember(window);
                 self.all(window, cx);
                 window.notify_text_input_changed(&self.focus);
             }
@@ -214,10 +258,14 @@ fn field(name: String, value: String, binding: Binding, enabled: bool, page: &mu
     let id = page.id(if number.is_some() { "number" } else { "input" }, &name);
     let state = window.use_keyed_state(id.clone(), cx, |window, cx| {
         let focus = page.previous.handles.remove(&id).unwrap_or_else(|| cx.focus_handle().tab_stop(true));
-        Editor::new(binding.clone(), value.clone(), focus, window, cx)
+        Editor::new(page.main.as_weak(), binding.clone(), value.clone(), focus, window, cx)
     });
     state.update(cx, |editor, _| editor.sync(binding, value, enabled));
+    if !enabled && state.read(cx).focus.is_focused(window) {
+        window.blur(cx);
+    }
     let editor = state.read(cx);
+    editor.remember(window);
     if enabled && number.is_none() && page.first_input.is_none() {
         page.first_input = Some(editor.focus.clone());
     }
@@ -332,6 +380,17 @@ fn field(name: String, value: String, binding: Binding, enabled: bool, page: &mu
         })
         .when(enabled && !focused, |el| el.hover(move |s| s.border_color(c.faint)));
     let width = if let Some(spec) = number {
+        // Capture before a graph press changes the point these fields edit.
+        // Blur arrives after the next frame. The stepper is part of the field.
+        if enabled {
+            let outside = state.clone();
+            line = line.on_mouse_down_out(move |_, window, cx| {
+                let editor = outside.read(cx);
+                if editor.menu.is_none() && editor.pending() {
+                    outside.update(cx, |editor, cx| editor.step(0, window, cx));
+                }
+            });
+        }
         let mut adjust = |by: i32, title: &str, mark: &'static str| {
             let key = format!("{title} {name}");
             let state = state.clone();
@@ -356,15 +415,13 @@ fn field(name: String, value: String, binding: Binding, enabled: bool, page: &mu
                 })
                 .child(symbol_for(mark, if enabled { c.soft } else { c.disabled }, 13.))
         };
-        // Inline fields share a fixed baseline on the curve. Standalone
-        // settings also show longer values such as RPM and time intervals.
+        // Reserve the stepper, padding and caret as well as the digits and
+        // unit. In particular, the inline RPM field needs all four digits.
         let size = if spec.is_clock {
             116.
-        } else if inline {
-            94.
         } else {
             let digits = spec.least.to_string().len().max(spec.most.to_string().len());
-            (48. + digits as f32 * 10. + spec.unit.chars().count() as f32 * 9.).clamp(94., 188.)
+            (50. + digits as f32 * 11. + spec.unit.chars().count() as f32 * 10.).clamp(94., 188.)
         };
         if !spec.unit.is_empty() {
             input = input.child(

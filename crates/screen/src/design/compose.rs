@@ -13,7 +13,7 @@ use super::{Bar, Graph, Hands, LOOP, Liquid, Number, Part, Ramp, Ring, Style, Wo
 use crate::{
     clock::{Clock, until_next_minute, until_next_second},
     dial::{Dial, HEAT_STEPS, STEPS, Scale},
-    glide::Glide,
+    glide::{Glide, Pace},
     palette::Palette,
 };
 
@@ -36,11 +36,11 @@ struct History(VecDeque<(Duration, Option<f64>)>);
 
 impl Memory {
     /// Takes note of a reading and returns what to show at this moment.
-    pub fn update(&mut self, id: &str, reading: Option<f64>, now: Duration) -> Option<f64> {
+    pub fn update(&mut self, id: &str, reading: Option<f64>, now: Duration, pace: Pace) -> Option<f64> {
         if !self.glides.contains_key(id) {
             self.glides.insert(id.into(), Glide::default());
         }
-        self.glides.get_mut(id)?.update(id, reading, now)
+        self.glides.get_mut(id)?.update(id, reading, now, pace)
     }
 
     pub fn glide(&self, id: &str) -> Option<&Glide> {
@@ -114,11 +114,11 @@ pub struct Composer<'a> {
 
 impl Composer<'_> {
     /// Takes note of all readings that these need, before `parts`.
-    pub fn update(&self, elements: &[Element], memory: &mut Memory) {
+    pub fn update(&self, elements: &[Element], memory: &mut Memory, pace: Pace) {
         for element in elements.iter().filter(|element| !element.sensor_id.is_empty()) {
             let id = &element.sensor_id;
             let reading = self.input.sensors.get(id).filter(|value| value.is_finite());
-            memory.update(id, reading, self.input.time);
+            memory.update(id, reading, self.input.time, pace);
         }
     }
 

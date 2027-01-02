@@ -82,12 +82,13 @@ impl Wire {
     }
     /// Reserve time to send the handback even if the device hears us but its answers are lost.
     pub fn release(&self, limit: &Limit, has_failed: bool, is_taken: impl FnOnce() -> bool) -> DeviceResult<bool> {
-        let mut call = Call { wire: self, limit, wait: Duration::from_millis(100) };
+        let mut call = self.call(limit);
+        call.wait = Duration::from_millis(100);
         let _guard = call.acquire()?;
         // A slow status request must not exhaust every subsequent attempt.
         if !has_failed {
-            let question = limit.at_most(limit.remaining() / 3);
-            if (Call { limit: &question, ..call }).confirms(1).unwrap_or(false) {
+            let question = call.limit.at_most(call.limit.remaining() / 3);
+            if self.call(&question).confirms(1).unwrap_or(false) {
                 self.note_mode(false, false);
                 return Ok(false);
             }
@@ -95,7 +96,7 @@ impl Wire {
         if is_taken() {
             return Err(DeviceError::stopped());
         }
-        call.switch(1)?;
+        call.switch(1, true)?;
         Ok(true)
     }
 }
@@ -132,7 +133,7 @@ impl Call<'_> {
     fn read_property<const N: usize>(&self, prop: Property<N>) -> DeviceResult<[u8; N]> {
         let [lo, hi] = prop.id.to_le_bytes();
         let check = if prop.id == 3 { Check::Mode } else { Check::One };
-        let reply = self.wire.exchange(&[2, lo, hi], false, true, check, self.limit)?;
+        let reply = self.wire.exchange(&[2, lo, hi], false, true, check, &self.limit)?;
         reply.get(..N).and_then(|p| p.try_into().ok()).ok_or_else(|| DeviceError::bad_reply("The device returned an incomplete property."))
     }
     pub fn property<const N: usize>(&mut self, prop: Property<N>) -> DeviceResult<[u8; N]> {
@@ -170,19 +171,27 @@ impl Call<'_> {
     }
     pub fn set_mode(&mut self, mode: DeviceMode) -> DeviceResult<()> {
         let _turn = self.acquire()?;
-        self.switch(match mode {
-            DeviceMode::Onboard => 1,
-            DeviceMode::Software => 2,
-        })
+        self.switch(
+            match mode {
+                DeviceMode::Onboard => 1,
+                DeviceMode::Software => 2,
+            },
+            true,
+        )
     }
     pub fn software(&mut self, mode: SoftwareMode) -> DeviceResult<()> {
         let _turn = self.acquire()?;
-        self.switch(mode as u8)
+        self.switch(mode as u8, true)
     }
-    fn switch(&self, value: u8) -> DeviceResult<()> {
+    /// Shared jobs budget their own attempts, including both confirmations.
+    pub(super) fn hand_back_once(&mut self) -> DeviceResult<()> {
+        let _turn = self.acquire()?;
+        self.switch(1, false)
+    }
+    fn switch(&self, value: u8, retry: bool) -> DeviceResult<()> {
         // Even a lost ack can mean the open files have been reset.
         self.wire.note_mode(false, true);
-        self.command(&[1, 3, 0, value])?;
+        self.wire.exchange(&[1, 3, 0, value], false, retry, Check::One, &self.limit)?;
         if !self.confirms(value)? {
             return Err(DeviceError::bad_reply("The device did not confirm the mode change."));
         }

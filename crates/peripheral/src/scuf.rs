@@ -52,6 +52,7 @@ struct Meter {
 struct State {
     sample: (Instant, Vec<Measured>),
     permit: String,
+    monitor_only: bool,
     settings: Option<Settings>,
     assignments: buttons::Assignments,
 }
@@ -148,6 +149,7 @@ impl Family<dyn MeterDevice> for ScufFamily {
         let state = State {
             sample: (Instant::now(), vec![]),
             permit: settings::permit(),
+            monitor_only: false,
             settings: None,
             assignments: buttons::Assignments::default(),
         };
@@ -176,6 +178,9 @@ impl Device for Meter {
 
     fn options(&self) -> Vec<DeviceOption> {
         let state = lock(&self.state);
+        if state.monitor_only {
+            return Vec::new();
+        }
         let mut options = vec![settings::consent(&state.permit, state.settings.is_some())];
         if let Some(settings) = &state.settings {
             options.extend(settings.options());
@@ -192,12 +197,16 @@ impl Device for Meter {
             if choice == LOCKED {
                 return self.revoke(&mut state, limit);
             }
-            if choice != &state.permit {
+            if state.monitor_only || choice != &state.permit {
                 return Err(denied());
             }
             if state.settings.is_none() {
                 match Settings::discover(&self.wire, limit) {
-                    Ok(settings) => state.settings = Some(settings),
+                    Ok(Some(settings)) => state.settings = Some(settings),
+                    Ok(None) => {
+                        state.monitor_only = true;
+                        return Err(DeviceError::not_allowed("This controller only supports battery monitoring in onboard mode."));
+                    }
                     Err(e) => {
                         state.permit = settings::permit();
                         return Err(e);
@@ -246,6 +255,13 @@ impl MeterDevice for Meter {
     fn read(&self, limit: &Limit) -> DeviceResult<Vec<Measured>> {
         let mut state = lock_within(&self.state, limit)?;
         self.wire.check(limit)?;
+        // A key session may have ended while the radio was silent. Keep the battery
+        // available and retry only our own outstanding handback.
+        if let Err(e) = state.assignments.retry(&self.wire, &limit.at_most(buttons::RELEASE))
+            && (e.is_lost() || e.fault == Fault::Stopped)
+        {
+            return Err(e);
+        }
         if Instant::now() >= state.sample.0 {
             let values = self.query(limit)?;
             if values.is_empty() && self.wire.child.is_some() && state.settings.is_some() {

@@ -104,12 +104,14 @@ fn show_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("noCUE.ShowWindow")) }
 }
 
-/// Lets Setup start the app again after an update, with these options. Not after a crash, and not when Windows starts, because what the user
-/// has set for that counts.
+/// Register the tray command for installers that ask Restart Manager to reopen the app after an update.
+/// Sign-in uses the user's separate preference.
 pub fn come_back_after_updates(options: &str) {
     let options = HSTRING::from(options);
     // SAFETY: the text ends in zero, and Windows copies it. If it says no, the app has to be started by hand after an update.
-    let _ = unsafe { RegisterApplicationRestart(&options, RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT) };
+    if let Err(error) = unsafe { RegisterApplicationRestart(&options, RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT) } {
+        crate::troubles::note(format!("Registering for restart after updates failed ({:#010X}).", error.code().0));
+    }
 }
 
 /// Asks the app that is already running to show its window. It may still be starting up, so this waits up to three seconds for it.
@@ -222,6 +224,24 @@ pub struct WindowId(pub isize);
 impl WindowId {
     fn handle(self) -> HWND {
         HWND(self.0 as *mut c_void)
+    }
+
+    /// Activation on the GPUI thread alone does not mean our window is in front of other apps.
+    pub fn in_front(self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+        let window = self.handle();
+        // SAFETY: these read window state without changing the handle or retaining our data.
+        unsafe { GetForegroundWindow() == window && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() }
+    }
+
+    pub fn flash_warning(self) {
+        use windows::Win32::UI::WindowsAndMessaging::{FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
+        let details =
+            FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: self.handle(), dwFlags: FLASHW_TRAY, uCount: 5, dwTimeout: 0 };
+        // SAFETY: Windows checks the window handle and reads this structure only during the call.
+        unsafe {
+            let _ = FlashWindowEx(&details);
+        }
     }
 
     /// A launcher can override the first ShowWindow with SW_HIDE. A later
@@ -641,11 +661,58 @@ pub fn open(file: &Path) -> bool {
     }
 }
 
+/// Start the verified installer while its file is locked. The caller releases
+/// that lock before waiting on the worker, or drops the wait when quitting.
+pub fn start_setup(file: &Path) -> Result<impl FnOnce() -> Result<(), String>, String> {
+    use windows::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{INFINITE, WaitForSingleObject},
+        UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+    };
+
+    let name = HSTRING::from(file.as_os_str());
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(name.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: the terminated strings and request outlive the synchronous call.
+    // Balance only our successful COM initialisation on this thread.
+    let started = unsafe {
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = ShellExecuteExW(&mut request);
+        if initialized {
+            CoUninitialize();
+        }
+        result
+    };
+    if started.is_err() || request.hProcess.is_invalid() {
+        return Err("Setup didn’t start. Check the Windows prompt or try again.".into());
+    }
+    // SAFETY: SEE_MASK_NOCLOSEPROCESS transfers the returned process handle to us.
+    let process = unsafe { Owned::new(request.hProcess) };
+    Ok(move || {
+        // SAFETY: the owned handle stays open for the whole wait.
+        if unsafe { WaitForSingleObject(*process, INFINITE) } == WAIT_OBJECT_0 {
+            Ok(())
+        } else {
+            Err("Windows couldn’t confirm that Setup closed. Check Setup before continuing.".into())
+        }
+    })
+}
+
 pub fn update_error(message: &str) {
+    show_error("noCUE update", message);
+}
+
+pub fn show_error(title: &str, message: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
     // SAFETY: the text and title remain alive for this synchronous Windows dialog.
     unsafe {
-        let _ = MessageBoxW(None, &HSTRING::from(message), w!("noCUE update"), MB_ICONWARNING | MB_OK);
+        let _ = MessageBoxW(None, &HSTRING::from(message), &HSTRING::from(title), MB_ICONWARNING | MB_OK);
     }
 }
 
@@ -910,7 +977,13 @@ mod tests {
     }
 
     #[test]
-    fn it_comes_back_after_an_update_and_never_after_a_crash() {
+    fn setup_requests_restart_of_registered_apps() {
+        let setup = include_str!("../../../installer/noCUE.iss");
+        assert!(setup.lines().any(|line| line.trim().eq_ignore_ascii_case("RestartApplications=yes")));
+    }
+
+    #[test]
+    fn registers_the_tray_command_only_for_an_update() {
         come_back_after_updates("--tray");
         let mut options = [0u16; 64];
         let (mut size, mut flags) = (options.len() as u32, 0);

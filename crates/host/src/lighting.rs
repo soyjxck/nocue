@@ -15,7 +15,6 @@ use nocue_core::{
     device::{DeviceError, DeviceResult, Family, Found, LightingDevice},
     lighting::LightingEngine,
     limit::Limit,
-    option::Options,
     sensor::SensorSnapshot,
     state::{DeviceKind, DeviceState},
 };
@@ -26,8 +25,23 @@ use std::{
     time::Duration,
 };
 
-/// How long to wait before looking again for something that hangs on a receiver and is switched off.
-pub(crate) const AWAY: Duration = ms(3000);
+#[cfg(test)]
+mod tests;
+
+/// A receiver may keep listing a sleeping child. An enumeration hint (such as a memory driver)
+/// can also outlive the hardware indefinitely. Only a previously connected wired device was unplugged.
+pub(crate) fn unplugged(retry: &mut Retry, now: Duration, wireless: bool, was_there: bool) -> bool {
+    if wireless {
+        retry.later(now, ms(3000));
+    } else if was_there {
+        return true;
+    } else {
+        retry.failed(now);
+    }
+    false
+}
+
+const SETTINGS: &str = "light-settings";
 
 /// Where the lights of one device come from.
 #[derive(Clone)]
@@ -48,7 +62,7 @@ pub(crate) struct Lamp {
     generation: Option<Arc<SharedLight>>,
     report: Option<DeviceState>,
     /// What the user has set for it, as it was when somebody last saw to it.
-    options: Options,
+    options: options::Tracker,
     /// When to look whether the user has changed something at the device itself.
     look: Duration,
     retry: Retry,
@@ -58,6 +72,7 @@ pub(crate) struct Lamp {
     last: Vec<Rgb>,
     /// Nobody has said yet that it is connected.
     is_new: bool,
+    was_there: bool,
     /// It was unplugged. Whoever looks for devices starts again with it when it is back.
     is_gone: bool,
 }
@@ -81,7 +96,7 @@ impl Lamp {
             device: None,
             generation: None,
             report: None,
-            options: Options::new(),
+            options: options::Tracker::default(),
             look: Duration::ZERO,
             retry: Retry::default(),
             due: Duration::ZERO,
@@ -89,6 +104,7 @@ impl Lamp {
             frame: vec![],
             last: vec![],
             is_new: true,
+            was_there: false,
             is_gone: false,
         }
     }
@@ -96,6 +112,7 @@ impl Lamp {
     fn close(&mut self, failed: bool, hub: &Hub) {
         // Only the cooling thread may close a shared handle.
         if matches!(self.source, Source::Family(_)) {
+            hub.alert_of(&self.id, SETTINGS, None);
             if let Some(dev) = self.device.take() {
                 let _ = attempt(|| {
                     let _ = dev.release(&Limit::time_only(ms(500)));
@@ -140,19 +157,25 @@ impl Lamp {
     fn open(&mut self, ctx: &Frame<'_>) -> DeviceResult<bool> {
         let Source::Family(family) = self.source.clone() else { return Ok(self.device.is_some()) };
         let wanted = lock(&ctx.hub.settings).config.devices.get(&self.id).map(|d| d.options.clone()).unwrap_or_default();
-        if let Some(dev) = self.device.clone().filter(|_| wanted != self.options) {
-            let change = options::follow(&*dev, &self.options, &wanted, &Limit::new(ms(1000), &ctx.run.stop));
-            for problem in change.problems {
-                ctx.hub.log.problem(&format!("{} - {problem}", self.name));
+        if let Some(dev) = self.device.clone() {
+            if (ctx.now >= self.look || self.options.due(&wanted, ctx.now))
+                && let Some(report) = &mut self.report
+            {
+                self.look = ctx.now.saturating_add(SECOND);
+                self.options.notice(ctx.hub, &self.id, SETTINGS, &mut report.options, dev.options());
             }
-            if change.reopens {
-                self.close(false, ctx.hub);
+            if let Some(change) = self.options.live(&*dev, wanted, ctx.hub, SETTINGS, &ctx.run.stop) {
+                if change.reopens {
+                    self.close(false, ctx.hub);
+                } else if let Some(report) = &mut self.report {
+                    report.options = dev.options();
+                }
             }
-            self.report = None;
+        } else {
+            self.options = options::Tracker::new(wanted);
         }
-        self.options = wanted;
         if self.device.is_none() {
-            self.device = family.open(&self.id, &self.options, &Limit::new(ms(3000), &ctx.run.stop))?;
+            self.device = family.open(&self.id, self.options.opening(), &Limit::new(ms(3000), &ctx.run.stop))?;
             self.is_new = true;
         }
         Ok(self.device.is_some())
@@ -167,8 +190,8 @@ impl Lamp {
         let is_there = self.open(ctx)?;
         let Some(dev) = self.device.clone().filter(|_| is_there) else {
             self.report = None;
-            self.is_gone = matches!(self.source, Source::Family(_)) && self.parent.is_none();
-            self.retry.later(now, AWAY);
+            self.is_gone =
+                matches!(self.source, Source::Family(_)) && unplugged(&mut self.retry, now, self.parent.is_some(), self.was_there);
             return Ok(());
         };
         if !self.report.as_ref().is_some_and(|r| r.connected) {
@@ -177,16 +200,9 @@ impl Lamp {
             let options = if matches!(self.source, Source::Cooler) { vec![] } else { dev.options() };
             let parent = self.parent.clone();
             self.report = Some(DeviceState { options, parent, ..hub.connected(self.kind, dev.identity(), dev.zones()) });
-            if std::mem::take(&mut self.is_new) {
-                hub.log.event(&format!("Lights connected: {}.", self.name));
-            }
+            self.was_there = true;
             self.due = now;
-        }
-        if now >= self.look && matches!(self.source, Source::Family(_)) {
             self.look = now.saturating_add(SECOND);
-            if let Some(report) = &mut self.report {
-                options::notice(hub, &self.id, &mut report.options, dev.options());
-            }
         }
         let count = dev.led_count();
         if count > 65536 {
@@ -227,6 +243,9 @@ impl Lamp {
                 g.lost.store(true, SeqCst);
             }
             return Err(e);
+        }
+        if std::mem::take(&mut self.is_new) {
+            hub.log.event(&format!("Lights connected: {}.", self.name));
         }
         self.retry.reset();
         self.due = next(self.due, period(dev.max_fps(), 30), hub.clock.now());
@@ -357,7 +376,10 @@ impl Lights {
                         vec![]
                     });
                     for found in found {
-                        self.hub.log.keep_out(&found.id);
+                        // The fixed id "memory" contains no serial or location and also occurs in ordinary log messages.
+                        if found.id.contains(':') {
+                            self.hub.log.keep_out(&found.id);
+                        }
                         self.light(run, found.id.clone(), || Lamp::of(family.clone(), found));
                     }
                 }
@@ -372,7 +394,11 @@ impl Lights {
             return;
         }
         let (mut lamp, hub, effects, run) = (lamp(), self.hub.clone(), self.effects.clone(), run.clone());
-        match spawn("lights", move || lamp.shine(&hub, &*effects, &run)) {
+        let running = self.hub.devices_running.clone();
+        match spawn("lights", move || {
+            let _running = running;
+            lamp.shine(&hub, &*effects, &run)
+        }) {
             Ok(thread) => _ = self.threads.insert(id, thread),
             Err(e) => self.hub.log.problem(&format!("Windows has no thread for some of the lights. {e}")),
         }

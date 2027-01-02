@@ -51,7 +51,7 @@ After SSH connects, open [the dashboard](http://127.0.0.1:6744/) on the viewing 
 | Default LCD face | When supported, reports the saved face with enabled state, brightness, rotation and 24-hour clock preference. |
 | Zone base effect | Reports each connected lighting zone's default effect. The `inherited` attribute indicates when the device or global setting applies. |
 
-New readings and scenes appear after polling. Removed entries become unavailable. Sensor IDs use the dashboard's public keys. Channels and devices have no public IDs, so the integration uses kind, name and occurrence. Renaming one may create a new entity. Identically named channels may trade places on reconnect.
+New readings and scenes appear after polling. After you activate or clear a scene or change the base cooling profile, the integration waits 2.5 seconds for noCUE to report the effective settings before refreshing. Removed entries become unavailable. Sensor IDs use the dashboard's public keys. Channels and devices have no public IDs, so the integration uses kind, name and occurrence. Renaming one may create a new entity. Identically named channels may trade places on reconnect.
 
 **Allow changes** adds a Home Assistant scene for each saved scene, **Clear scene**, **Base cooling profile**, **Lighting effect**, **Lights** and **Lighting brightness**. A scene's `active` attribute comes from noCUE. Home Assistant's scene state is an activation time. Clearing sends `{"id":null}`, and future automatic triggers can still apply. The selectors follow the current built-in and custom choices. Duplicate labels include the ID.
 

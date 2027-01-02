@@ -350,6 +350,30 @@ fn failed_or_unacknowledged_mode_and_partial_frames_are_released() {
 }
 
 #[test]
+fn a_frame_can_use_the_gap_between_sampling_questions_but_release_waits() {
+    use crate::{layout::Layout, lights::Node, models::product, protocol::Wire};
+    use nocue_core::{
+        device::{DeviceIdentity, LightingDevice},
+        hid::HidSystem,
+    };
+    use std::sync::Arc;
+
+    let rig = Rig::new(0x0c10);
+    let info = rig.hid.infos.lock().unwrap()[0].clone();
+    let wire = Wire::new(rig.hid.open(&info).unwrap(), Arc::new(SharedMutex::new(&rig.name))).unwrap();
+    let layout = Layout::new(product(&info).unwrap(), &options(1, "ll", 1));
+    let identity = DeviceIdentity { id: "test".into(), name: "Commander PRO".into(), firmware: None, is_tested: false };
+    let node = Node::new(wire, identity, layout, None);
+    let sample = node.sampling(&limit()).unwrap();
+    node.show(&[Rgb::WHITE; 16], &limit()).unwrap();
+    assert_eq!(rig.first().commands(), [0x38, 0x32, 0x32, 0x32, 0x33]);
+    assert_eq!(node.release(&Limit::time_only(Duration::from_millis(10))).unwrap_err().fault, Fault::Timeout);
+    drop(sample);
+    node.release(&limit()).unwrap();
+    assert_eq!(rig.first().sent().last().unwrap(), &[0x38, 0, 1]);
+}
+
+#[test]
 fn a_frame_dropped_before_the_first_packet_leaves_other_programs_alone() {
     let rig = Rig::new(0x0c0b);
     let lamp = rig.lamp(&options(1, "ll", 1));

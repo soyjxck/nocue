@@ -396,3 +396,43 @@ fn receiver_rechecks_presence_and_the_chosen_stage_before_a_write() {
     meter.set_option("dpi.step", &choice("3"), &soon()).unwrap();
     assert_eq!(plug.reports().iter().filter(|q| q[1] == 7).count(), 1);
 }
+
+#[test]
+fn delayed_discovery_restores_valid_saved_fields_once_and_rechecks_a_failed_request() {
+    for pid in [0x2B28, 0x2B2A] {
+        let world = World::new();
+        let [info, _] = infos(pid, "ABC123");
+        let plug = world.plug(info, Mouse::new(1, 90));
+        let family = family(&world, CALM);
+        let id = family.found_meters()[0].id.clone();
+        let saved = Options::from([
+            ("angle.snapping".into(), switch(true)),
+            ("dpi.2".into(), OptionValue::Number(1600)),
+            ("dpi.3".into(), OptionValue::Number(201)),
+            ("button.middle".into(), choice("forward")),
+        ]);
+        let meter = Family::<dyn MeterDevice>::open(&*family, &id, &saved, &soon()).unwrap().unwrap();
+        let poll = || {
+            meter.read(&soon()).unwrap();
+            if pid == 0x2B2A {
+                thread::sleep(Duration::from_millis(210));
+                meter.read(&soon()).unwrap();
+            }
+        };
+        poll();
+        let writes = || plug.reports().into_iter().filter(|q| q[1] == 7).map(|q| q[4]).collect::<Vec<_>>();
+        assert_eq!(writes(), [0xaf, 16]);
+        let value = |id| meter.options().into_iter().find(|o| o.id == id).unwrap().value;
+        assert_eq!(value("angle.snapping"), switch(true));
+        assert_eq!(value("dpi.2"), OptionValue::Number(1600));
+        if pid == 0x2B2A {
+            plug.firmware.lock().unwrap().online = 0;
+            assert!(meter.set_option("dpi.2", &OptionValue::Number(2200), &soon()).is_err());
+            plug.firmware.lock().unwrap().online = 1;
+            thread::sleep(Duration::from_millis(1010));
+            poll();
+            assert_eq!(writes(), [0xaf, 16, 16]);
+            assert_eq!(value("dpi.2"), OptionValue::Number(2200));
+        }
+    }
+}

@@ -80,19 +80,21 @@ enum Input {
 }
 
 impl Controls {
-    pub fn new(input: Box<dyn HidConnection>, model: Model, status: &Info, map: &Map, limit: &Limit) -> DeviceResult<Self> {
+    pub fn check_model(model: Model, status: &Info) -> DeviceResult<()> {
         // Early firmware on these boards has no report ID. The first byte of a
         // typing bitmap could look like report 03. Keep independent lighting only.
         if matches!(model.block, Block::OptionalKeyboard(_)) && status.revision < 0x0130 {
-            input.close();
             return Err(DeviceError::bad_reply("This keyboard uses an older button report."));
         }
         if let Some(kb) = model.keyboard()
             && (status.layout > 1 || (matches!(kb, Keyboard::K55 | Keyboard::Rapid) || model.pid == 0x1b33) && status.iso)
         {
-            input.close();
             return Err(DeviceError::bad_reply("This keyboard layout has no verified button map."));
         }
+        Ok(())
+    }
+
+    pub fn new(input: Box<dyn HidConnection>, model: Model, status: &Info, map: &Map, limit: &Limit) -> DeviceResult<Self> {
         let c = Self {
             bindings: Bindings::new(model, status.iso, map),
             dark_core: model.dark_core(),
@@ -164,7 +166,7 @@ impl Controls {
             .name("NXP buttons".into())
             .spawn(move || {
                 while let Some(dev) = device.upgrade() {
-                    let Some(c) = &dev.controls else { break };
+                    let Some(c) = dev.controls.get() else { break };
                     if c.stop.is_requested() {
                         break;
                     }
@@ -226,24 +228,24 @@ fn stage(model: Model, settings: &[DeviceOption]) -> DeviceResult<u8> {
 
 impl Peripheral {
     pub(crate) fn check_input(&self) -> DeviceResult<()> {
-        if self.controls.as_ref().is_some_and(|c| c.stop.is_requested()) {
+        if self.controls.get().is_some_and(|c| c.stop.is_requested()) {
             return Err(gone());
         }
         Ok(())
     }
     pub(crate) fn shutdown(&self) {
-        if let Some(c) = &self.controls {
+        if let Some(c) = self.controls.get() {
             c.stop.request();
         }
         self.link.close();
-        if let Some(c) = &self.controls {
+        if let Some(c) = self.controls.get() {
             lock(&c.input).close();
         }
     }
 
     pub(crate) fn give_back(&self, s: &mut Session<'_>, limit: &Limit) -> DeviceResult<()> {
         s.state.frame.clear();
-        if let Some(c) = &self.controls {
+        if let Some(c) = self.controls.get() {
             c.end();
             let keys = &mut s.state.keys;
             keys.sniper = false;
@@ -328,7 +330,7 @@ impl Peripheral {
     }
 
     pub(crate) fn resume_mouse(&self, s: &mut Session<'_>, limit: &Limit) -> DeviceResult<()> {
-        if let Some(c) = &self.controls
+        if let Some(c) = self.controls.get()
             && self.link.model.dark_core()
             && !s.state.active
         {
@@ -344,7 +346,7 @@ impl Peripheral {
     }
 
     pub(crate) fn frame(&self, s: &mut Session<'_>, frame: &[Rgb], limit: &Limit) -> DeviceResult<()> {
-        if let Some(c) = &self.controls {
+        if let Some(c) = self.controls.get() {
             self.expire(c, s, limit)?;
             if c.bindings.needs_hands() && s.state.keys.until.is_none() {
                 return Ok(());
@@ -355,7 +357,7 @@ impl Peripheral {
         let settings = lock(&self.settings).clone();
         // A colour request alone must not take the extra keys on boards with an
         // independent lighting path. Only a remap or the lock option needs that.
-        if let Some(c) = &self.controls
+        if let Some(c) = self.controls.get()
             && (!matches!(self.link.model.block, Block::OptionalKeyboard(_))
                 || c.generation.load(Ordering::Acquire) % 2 == 1
                 || s.state.keys.until.is_some() && !s.state.keys.wanted.is_empty()
@@ -377,7 +379,7 @@ impl Peripheral {
         if frame.is_empty() {
             return Ok(());
         }
-        if self.controls.as_ref().is_some_and(|c| c.generation.load(Ordering::Acquire) % 2 == 1)
+        if self.controls.get().is_some_and(|c| c.generation.load(Ordering::Acquire) % 2 == 1)
             && let Some(OptionValue::Switch(on)) = value(settings, "lock")
             && let Some(index) = self.map.slots.iter().position(|&slot| slot == 8)
         {
@@ -421,7 +423,7 @@ impl Peripheral {
             }
             return Ok(());
         }
-        if let Some(c) = &self.controls {
+        if let Some(c) = self.controls.get() {
             self.expire(c, s, limit)?;
             if self.link.model.dark_core() {
                 if item.id == "software" {
@@ -541,7 +543,7 @@ impl Peripheral {
         let id = match action {
             Action::Brightness(_) => brightness(&settings),
             Action::Lock => "lock",
-            Action::Profile => "profile",
+            Action::Profile | Action::ProfileDown => "profile",
             _ => stage_id(self.link.model, &settings),
         };
         let item = settings.iter_mut().find(|o| o.id == id).ok_or_else(options::invalid)?;
@@ -553,6 +555,8 @@ impl Peripheral {
                     Action::Brightness(_) => 0,
                     Action::Up => (*n + 1).min(*max),
                     Action::Down => (*n - 1).max(*min),
+                    Action::ProfileDown if *n == *min => *max,
+                    Action::ProfileDown => *n - 1,
                     _ if *n == *max => *min,
                     _ => *n + 1,
                 };
@@ -568,10 +572,10 @@ impl Peripheral {
 
 impl KeyDevice for Handle {
     fn keys(&self) -> &[KeyInfo] {
-        self.controls.as_ref().map_or(&[], |c| c.bindings.info.as_slice())
+        self.controls.get().map_or(&[], |c| c.bindings.info.as_slice())
     }
     fn needs_hands(&self) -> bool {
-        self.controls.as_ref().is_some_and(|c| c.bindings.needs_hands())
+        self.controls.get().is_some_and(|c| c.bindings.needs_hands())
     }
     fn take_keys(&self, ids: &BTreeSet<String>, limit: &Limit) -> DeviceResult<()> {
         let mut s = self.session(limit)?;
@@ -589,7 +593,7 @@ impl KeyDevice for Handle {
         Ok(())
     }
     fn next_key(&self, limit: &Limit) -> DeviceResult<Option<KeyEvent>> {
-        let c = self.controls.as_ref().ok_or_else(gone)?;
+        let c = self.controls.get().ok_or_else(gone)?;
         let mut start = true;
         loop {
             let mut s = match self.session(limit) {

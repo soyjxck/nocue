@@ -47,6 +47,10 @@ pub struct Target {
     pub silent: bool,
     pub allow_external_ports: bool,
     pub refuse_mode: bool,
+    /// Some devices acknowledge a redundant close. Others reject it with status 06.
+    pub strict_close: bool,
+    /// Opaque bytes before the little-endian size. None models a length-first reply.
+    pub file_info_prefix: Option<[u8; 2]>,
     pub commits: usize,
     last: Duration,
     handles: [Option<Open>; 3],
@@ -66,6 +70,8 @@ impl Default for Target {
             silent: false,
             allow_external_ports: false,
             refuse_mode: false,
+            strict_close: true,
+            file_info_prefix: Some([0xa4, 0x39]),
             commits: 0,
             last: Duration::ZERO,
             handles: Default::default(),
@@ -157,7 +163,9 @@ impl Target {
                 if self.mode == 1 && file != 0x24 && !self.files.contains_key(&0x24) {
                     return Err(3);
                 }
-                self.handles[usize::from(q[2])] = None;
+                if self.handles[usize::from(q[2])].take().is_none() && self.strict_close {
+                    return Err(6);
+                }
             }
             8 | 9 => {
                 let slot = self.handles[usize::from(q[1])].as_mut().ok_or(3)?;
@@ -167,7 +175,15 @@ impl Target {
                 }
                 padding(&q[4..]);
                 if q[0] == 9 {
-                    reply[..4].copy_from_slice(&(file.len() as u32).to_le_bytes());
+                    let size = u32::try_from(file.len()).map_err(|_| 3)?;
+                    let destination = if let Some(prefix) = self.file_info_prefix {
+                        let (header, rest) = reply.split_at_mut_checked(2).ok_or(3)?;
+                        header.copy_from_slice(&prefix);
+                        rest
+                    } else {
+                        reply
+                    };
+                    destination.first_chunk_mut::<4>().ok_or(3)?.copy_from_slice(&size.to_le_bytes());
                 } else {
                     let n = reply.len().min(file.len() - slot.cursor);
                     reply[..n].copy_from_slice(&file[slot.cursor..slot.cursor + n]);
@@ -247,6 +263,9 @@ impl Target {
 pub struct Bragi {
     format: Format,
     input_len: usize,
+    /// Select the echoed request flag instead of a cleared flag in LINK and session fixtures.
+    pub echo_request_flag: bool,
+    retained: Option<Vec<u8>>,
     pub targets: BTreeMap<u8, Target>,
     pub events: VecDeque<Vec<u8>>,
     pub before_reply: VecDeque<Vec<u8>>,
@@ -260,6 +279,8 @@ impl Bragi {
         Self {
             format,
             input_len,
+            echo_request_flag: false,
+            retained: None,
             targets: BTreeMap::from([(0, Target::default())]),
             events: VecDeque::new(),
             before_reply: VecDeque::new(),
@@ -272,6 +293,11 @@ impl Bragi {
     }
     pub fn main(&mut self) -> &mut Target {
         self.target(0)
+    }
+
+    /// Reuse the previous reply's payload beyond the bytes written by this command.
+    pub fn retain_reply_padding(&mut self) {
+        self.retained = Some(vec![0; self.input_len]);
     }
 }
 
@@ -289,7 +315,7 @@ impl Firmware for Bragi {
                 assert_eq!(bytes[0], 0);
                 assert_eq!(bytes[2], 1);
                 let n = bytes[1];
-                let mut prefix = vec![0, n, 1];
+                let mut prefix = vec![0, n, u8::from(self.echo_request_flag)];
                 if self.format == Format::Session {
                     assert!(bytes[3] <= 2);
                     prefix.push(bytes[3]);
@@ -303,14 +329,18 @@ impl Firmware for Bragi {
         }
         target.tick(now);
         target.last = now;
-        let mut reply = prefix;
-        reply.push(bytes[start]);
-        reply.resize(self.input_len, 0);
+        let mut reply = self.retained.clone().unwrap_or_else(|| vec![0; self.input_len]);
+        reply[..start].copy_from_slice(&prefix);
+        reply[start] = bytes[start];
+        reply[start + 1] = 0;
         self.commands += 1;
         if self.reject == Some(self.commands) {
             reply[start + 1] = 3;
         } else if let Err(status) = target.execute(&bytes[start..], &mut reply[start + 2..]) {
             reply[start + 1] = status;
+        }
+        if let Some(previous) = &mut self.retained {
+            previous.copy_from_slice(&reply);
         }
         let mut answers: Vec<_> = self.before_reply.drain(..).collect();
         answers.push(reply);

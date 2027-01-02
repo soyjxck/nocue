@@ -20,7 +20,7 @@ pub struct Bindings {
 impl Bindings {
     /// As they are in keys.json, or in a backup. Whatever is damaged, unknown or too much is left out.
     pub fn from_json(json: &[u8]) -> Self {
-        storage::decode(json)
+        storage::decode(json).unwrap_or_default()
     }
 
     /// Last scene on top. Usual cancels an inherited assignment completely,
@@ -33,7 +33,7 @@ impl Bindings {
             }
         }
         jobs.retain(|_, keys| {
-            keys.retain(|_, job| *job != Job::Usual);
+            keys.retain(|_, job| *job != Job::Usual && !matches!(job, Job::Open(path) if foreign_file(path)));
             !keys.is_empty()
         });
         let ids = jobs.iter().map(|(device, keys)| (device.clone(), keys.keys().cloned().collect())).collect();
@@ -131,6 +131,24 @@ pub(crate) enum Target<'a> {
     Web,
     Program,
     File(&'a str),
+}
+
+// Keep assignments from a backup intact on the other OS, but neither claim
+// their keys nor offer these paths to the local launcher.
+fn foreign_file(target: &str) -> bool {
+    if target.len() > MAX_TARGET_BYTES || target.chars().any(char::is_control) || target.contains('"') || target.ends_with(['.', ' ']) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let drive = matches!(target.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\' | b'/', ..]);
+        let unc = target.strip_prefix(r"\\").is_some_and(|path| path.split('\\').filter(|piece| !piece.is_empty()).count() >= 2);
+        (drive || unc) && !target.ends_with(['\\', '/'])
+    }
+    #[cfg(windows)]
+    {
+        target.starts_with('/') && !target.starts_with("//") && !target.ends_with('/')
+    }
 }
 
 pub(crate) fn target_kind(target: &str) -> Option<Target<'_>> {
@@ -247,6 +265,7 @@ impl Job {
             Job::Macro { steps: actions, play } => steps(actions, *play),
             Job::Profile(id) if valid_id(id) => Ok(()),
             Job::Profile(_) => Err("Choose a cooling profile."),
+            Job::Open(target) if foreign_file(target) => Ok(()),
             Job::Open(target) => target_kind(target).map(|_| ()).ok_or("Choose a full file path or an http or https address."),
             Job::Scene(id) | Job::HoldScene(id) if valid_id(id) => Ok(()),
             Job::CycleScenes(ids)

@@ -45,6 +45,8 @@ pub struct Controlled<'a> {
     pub channels: &'a [CoolingChannel],
     /// See `CoolingDevice::has_coolant`. Without, `ids::COOLANT` is that of another cooler in this PC, if there is one.
     pub has_coolant: bool,
+    /// The device can run its own curve even when noCUE is offline.
+    pub self_driving: bool,
 }
 
 /// Turns temperatures into duties. No I/O and no clock: time comes from the snapshot. Remembers smoothing and missing readings.

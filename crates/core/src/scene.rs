@@ -127,7 +127,7 @@ pub struct Chosen {
 }
 
 /// A scene that somebody else has brought up, and since when, in milliseconds since 1970.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cued {
     pub id: String,
     pub since: u64,
@@ -180,18 +180,24 @@ impl Cue {
 
 /// Runtime state only. A held reading should not undo a manual scene choice on each new sample.
 #[derive(Default)]
-pub struct Signals(HashMap<Cue, u64>);
+pub struct Signals {
+    active: HashMap<Cue, u64>,
+    // By alert severity, the original start and most recent observation.
+    // A cooling scene may itself remove the alert that started it.
+    cooling_alerts: HashMap<bool, (u64, u64)>,
+}
 
 impl Signals {
     /// Observe one fresh report. Missing or non-finite data releases the condition even inside its margin.
     pub fn observe(&mut self, scenes: &[Scene], now: u64, values: &Values, worst: Option<AlertLevel>) {
         let mut next = HashMap::new();
-        for cue in scenes.iter().flat_map(|scene| &scene.cues) {
+        let mut cooling_alerts = HashMap::new();
+        for (scene, cue) in scenes.iter().flat_map(|s| s.cues.iter().map(move |cue| (s, cue))) {
             let met = match cue {
                 Cue::Sensor { id, above, threshold, margin } => {
                     let Some(reading) = values.get(id).filter(|x| x.is_finite()) else { continue };
                     let delta = reading - f64::from(*threshold);
-                    let gap = if self.0.contains_key(cue) { f64::from(*margin) } else { 0.0 };
+                    let gap = if self.active.contains_key(cue) { f64::from(*margin) } else { 0.0 };
                     if *above { delta >= -gap } else { delta <= gap }
                 }
                 Cue::Alert { critical } => {
@@ -199,15 +205,32 @@ impl Signals {
                 }
                 _ => continue,
             };
+            if let Cue::Alert { critical } = cue
+                && scene.profile_id.is_some()
+            {
+                const HOLD_MS: u64 = 5 * 60 * 1000;
+                let (start, last) = self.cooling_alerts.get(critical).copied().unwrap_or((now, now));
+                if met {
+                    cooling_alerts.insert(*critical, (start.min(now), now));
+                } else if self.cooling_alerts.contains_key(critical) && now.checked_sub(last).is_some_and(|age| age < HOLD_MS) {
+                    cooling_alerts.insert(*critical, (start, last));
+                }
+            }
             if met {
-                next.insert(cue.clone(), self.0.get(cue).copied().unwrap_or(now).min(now));
+                next.insert(cue.clone(), self.active.get(cue).copied().unwrap_or(now).min(now));
             }
         }
-        self.0 = next;
+        self.active = next;
+        self.cooling_alerts = cooling_alerts;
     }
 
-    fn since(&self, cue: &Cue, moment: Moment) -> Option<u64> {
-        cue.daily_since(moment).or_else(|| self.0.get(cue).copied())
+    fn since(&self, scene: &Scene, cue: &Cue, moment: Moment) -> Option<u64> {
+        if let Cue::Alert { critical } = cue
+            && scene.profile_id.is_some()
+        {
+            return self.cooling_alerts.get(critical).map(|&(start, _)| start);
+        }
+        cue.daily_since(moment).or_else(|| self.active.get(cue).copied())
     }
 
     /// The desktop sends only complete matches for mixed "all" groups. The same request can still
@@ -215,7 +238,7 @@ impl Signals {
     pub fn desktop_match(&self, scene: &Scene, met: &[Cue], moment: Moment) -> bool {
         if scene.require_all {
             scene.cues.iter().any(Cue::desktop)
-                && scene.cues.iter().all(|cue| if cue.desktop() { met.contains(cue) } else { self.since(cue, moment).is_some() })
+                && scene.cues.iter().all(|cue| if cue.desktop() { met.contains(cue) } else { self.since(scene, cue, moment).is_some() })
         } else {
             scene.cues.iter().any(|cue| cue.desktop() && met.contains(cue))
         }
@@ -225,7 +248,7 @@ impl Signals {
         let mut latest = None;
         for cue in &scene.cues {
             // A desktop cue has no local start, so a mixed "all" group must come from desktop_match.
-            if let Some(start) = self.since(cue, moment) {
+            if let Some(start) = self.since(scene, cue, moment) {
                 latest = latest.max(Some(start));
             } else if scene.require_all {
                 return None;
@@ -548,6 +571,32 @@ mod tests {
             config.keep_option(&ids(on), "mouse", "dpi", OptionValue::Number(7));
             assert_eq!(config.devices["mouse"].options, dpi(7));
             config.devices.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod cooling_alert_tests {
+    use super::*;
+
+    #[test]
+    fn only_cooling_scenes_hold_their_alert_and_the_original_start_time() {
+        let cue = Cue::Alert { critical: false };
+        let ordinary = Scene { cues: vec![cue], ..Default::default() };
+        let cooler = Scene { profile_id: Some("max".into()), ..ordinary.clone() };
+        let scenes = [ordinary, cooler];
+        let mut signals = Signals::default();
+        for (now, alert, normal, cooling) in [
+            (100, Some(AlertLevel::Warning), Some(100), Some(100)),
+            (101, None, None, Some(100)),
+            (200, Some(AlertLevel::Critical), Some(200), Some(100)),
+            (300_199, None, None, Some(100)),
+            (300_200, None, None, None),
+        ] {
+            let moment = Moment { now, ..Default::default() };
+            signals.observe(&scenes, now, &Values::default(), alert);
+            assert_eq!(signals.automatic(&scenes[0], moment), normal);
+            assert_eq!(signals.automatic(&scenes[1], moment), cooling);
         }
     }
 }

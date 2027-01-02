@@ -132,7 +132,7 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    pub(super) fn discover(link: &Link, limit: &Limit) -> DeviceResult<Self> {
+    pub(super) fn discover(link: &Link, limit: &Limit) -> DeviceResult<Option<Self>> {
         link.onboard(limit)?;
         let mut items = Vec::new();
         for axis in AXES {
@@ -173,8 +173,14 @@ impl Settings {
             };
             items.push(Setting { field: Field::Color, option });
         }
-        let buttons = optional(link.read(&BUTTONS, limit), limit)? == Some([1; 32]);
+        let routes = optional(link.read(&BUTTONS, limit), limit)?;
         link.onboard(limit)?;
+        // Readable scalar properties alone do not establish support for changes in onboard mode.
+        // Never try a software-mode takeover or a test SET to find out.
+        if routes.is_none() && table.is_none() && !items.iter().any(|item| matches!(item.field, Field::Color)) {
+            return Ok(None);
+        }
+        let buttons = routes == Some([1; 32]);
         if items.is_empty() && !buttons {
             return Err(unconfirmed());
         }
@@ -182,7 +188,7 @@ impl Settings {
         if let Some(table) = &table {
             settings.refresh_points(table)?;
         }
-        Ok(settings)
+        Ok(Some(settings))
     }
 
     pub(super) fn options(&self) -> impl Iterator<Item = DeviceOption> + '_ {

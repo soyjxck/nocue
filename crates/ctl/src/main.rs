@@ -12,7 +12,7 @@ mod pairing;
 mod permission;
 #[cfg(target_os = "linux")]
 mod permission {
-    pub fn ask(_: &str) -> bool {
+    pub fn ask(_: &str, _: &crate::mcp::Cancellation) -> bool {
         false
     }
 }
@@ -64,10 +64,10 @@ fn run() -> Result<(), String> {
             "--demo" if !demo => demo = true,
             "--json" if !compact => compact = true,
             "-h" | "--help" => {
-                return writeln!(io::stdout(), "{HELP}").map_err(|e| e.to_string());
+                return written(writeln!(io::stdout(), "{HELP}"));
             }
             "--version" => {
-                return writeln!(io::stdout(), "nocuectl {}", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string());
+                return written(writeln!(io::stdout(), "nocuectl {}", env!("CARGO_PKG_VERSION")));
             }
             _ => break,
         }
@@ -97,7 +97,7 @@ fn run() -> Result<(), String> {
             [flag] if flag == "--allow-control" => Access::Confirm(permission::ask),
             _ => return Err("Usage: nocuectl mcp [--allow-control]".into()),
         };
-        return mcp::serve(backend, access).map_err(|e| e.to_string());
+        return written(mcp::serve(backend, access));
     }
     let result = if matches!(args.as_slice(), [action] if action == "community") {
         let report = nocue_engine::public::community::capture(&backend.snapshot()?.state, demo)?;
@@ -115,15 +115,29 @@ fn run() -> Result<(), String> {
 }
 
 fn output(result: serde_json::Value, compact: bool) -> Result<(), String> {
-    let mut out = io::stdout().lock();
-    (if compact { serde_json::to_writer(&mut out, &result) } else { serde_json::to_writer_pretty(&mut out, &result) })
-        .map_err(|e| e.to_string())?;
-    writeln!(out).map_err(|e| e.to_string())
+    written(write_json(io::stdout().lock(), &result, compact))
+}
+
+fn write_json(mut out: impl Write, result: &serde_json::Value, compact: bool) -> io::Result<()> {
+    if compact {
+        serde_json::to_writer(&mut out, result)?
+    } else {
+        serde_json::to_writer_pretty(&mut out, result)?
+    }
+    writeln!(out)?;
+    out.flush()
+}
+
+fn written(result: io::Result<()>) -> Result<(), String> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other.map_err(|error| error.to_string()),
+    }
 }
 
 fn main() -> ExitCode {
     if let Err(e) = run() {
-        eprintln!("noCUE: {e}");
+        let _ = writeln!(io::stderr(), "noCUE: {e}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

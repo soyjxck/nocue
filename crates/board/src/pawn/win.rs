@@ -120,7 +120,7 @@ impl Clock {
     }
 }
 
-pub(super) fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
     u32::try_from(bytes.len()).ok()?;
     let mut digest = [0u8; 32];
     // SAFETY: The Windows SHA-256 pseudo-handle accepts an unkeyed hash and a 32-byte output.

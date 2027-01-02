@@ -16,6 +16,7 @@ pub(super) struct Item {
     pub name: String,
     pub leds: u16,
     pub lcd: bool,
+    pub unidentified: bool,
 }
 
 pub(super) struct Chain {
@@ -64,7 +65,16 @@ impl Chain {
             if items.iter().any(|other| other.key == key) {
                 return Err(DeviceError::bad_reply("Two LINK devices have the same identifier."));
             }
-            items.push(Item { index, key, model, variant: head[3], name: model.name.into(), leds: model.leds, lcd: false });
+            items.push(Item {
+                index,
+                key,
+                model,
+                variant: head[3],
+                name: model.name.into(),
+                leds: model.leds,
+                lcd: false,
+                unidentified: false,
+            });
         }
         if items.is_empty() {
             return Err(invalid());
@@ -88,7 +98,7 @@ impl Chain {
     }
     pub fn port_options(&mut self, saved: &Options) -> Vec<DeviceOption> {
         let mut options = Vec::new();
-        for port in self.items.iter().filter(|i| i.model.role == Role::Duo) {
+        for port in self.items.iter_mut().filter(|i| i.model.role == Role::Duo) {
             let id = format!("{}.kind", port.key);
             let kind = OptionKind::Choice(
                 [("unknown", "Unsure (at least 50%)"), ("pump", "Pump"), ("fan", "Fan")]
@@ -97,6 +107,7 @@ impl Chain {
             );
             let usual = OptionValue::Choice("unknown".into());
             let value = saved.get(&id).filter(|v| kind.fits(v)).cloned().unwrap_or_else(|| usual.clone());
+            port.unidentified = value == usual;
             if let Some(channel) = self.channels.iter_mut().find(|c| c.index == port.index) {
                 if matches!(&value, OptionValue::Choice(v) if v == "fan") {
                     channel.kind = ChannelKind::Fan;
@@ -143,16 +154,17 @@ impl Chain {
             limit.check()?;
             if item.model.kind == 26 {
                 let addressed = wire.at(Wrapping::Link(item.index))?;
-                let bytes = addressed.call(limit).discover(File::MODEL)?;
-                (item.name, item.leds) = model_info(&bytes)?;
+                // The catalog already supplied the role, name and standard LED count.
+                let detail = addressed.call(limit).discover(File::MODEL).and_then(|bytes| model_info(&bytes));
+                if let Some((name, leds)) = crate::lighting::optional(detail)? {
+                    item.name = name;
+                    item.leds = leds;
+                }
             }
             if item.model.role == Role::Duo {
                 let &[a, b, lo, hi] = slots.get(usize::from(item.index)).filter(|_| item.index <= n).ok_or_else(invalid)?;
                 if [a, b] == [2, 0] {
-                    item.leds = u16::from_le_bytes([lo, hi]);
-                    if item.leds > 50 {
-                        return Err(invalid());
-                    }
+                    item.leds = u16::from_le_bytes([lo, hi]).min(50);
                 }
             }
             if covers > 0 && item.model.role == Role::Aio {

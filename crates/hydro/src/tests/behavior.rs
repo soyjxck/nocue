@@ -156,6 +156,31 @@ fn rejects_unrelated_collections_and_bad_lengths_before_open() {
 }
 
 #[test]
+fn a_failed_serial_read_keeps_the_controlled_identity_and_the_original_permission() {
+    let rig = Rig::new(0x0c18);
+    rig.hid.infos.lock().unwrap()[0].serial = Some("SER123".into());
+    let family = with_mutex(rig.hid.clone(), &rig.guard);
+    let id = "hydro-platinum:SER123";
+    family.permit(Some(&[(id.to_owned(), true)].into()));
+    let dev = family.open(id, &Options::new(), &limit()).unwrap().unwrap();
+    for serial in [None, Some(" ".into()), Some("SER123".into()), None] {
+        rig.hid.infos.lock().unwrap()[0].serial = serial;
+        let found = family.find().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, id);
+        assert_eq!(rig.opens(), 1);
+    }
+    dev.close();
+    let again = family.open(id, &Options::new(), &limit()).unwrap().unwrap();
+    assert_eq!(again.identity().id, id);
+    again.read(&limit()).unwrap();
+    again.close();
+    rig.hid.infos.lock().unwrap()[0].serial = Some("OTHER".into());
+    assert_eq!(family.find().unwrap()[0].id, "hydro-platinum:OTHER");
+    assert!(family.open(id, &Options::new(), &limit()).unwrap().is_none());
+}
+
+#[test]
 fn identical_serialless_coolers_keep_their_ids_across_enumerations_and_restarts() {
     let rig = Rig::new(0x0c20);
     let mut infos = rig.hid.infos.lock().unwrap();
@@ -165,6 +190,7 @@ fn identical_serialless_coolers_keep_their_ids_across_enumerations_and_restarts(
     drop(infos);
     let found = rig.family.find().unwrap();
     assert_ne!(found[0].id, found[1].id);
+    assert!(found[0].id.starts_with("hydro-platinum:0C20-"));
     assert!(found.iter().all(|f| f.id.len() < 50 && !f.id.contains(['/', '\\']) && !f.id.contains("private")));
     rig.hid.infos.lock().unwrap().reverse();
     let other = with_mutex(rig.hid.clone(), &rig.guard);
@@ -353,6 +379,24 @@ fn all_unsafe_or_incomplete_programs_and_duties_are_rejected_before_any_packet()
         assert_eq!(dev.set_duties(&request, &limit()).unwrap_err().fault, Fault::NotAllowed);
     }
     assert!(rig.sends().is_empty());
+}
+
+#[test]
+fn packet_counter_wrap_keeps_a_matching_program_but_cannot_hide_a_change() {
+    for changed in [false, true] {
+        let rig = Rig::new(0x0c37);
+        let dev = rig.open().unwrap();
+        dev.self_driving().unwrap().set_rules(&rules(3), &limit()).unwrap();
+        rig.device.state.lock().unwrap().count = u16::MAX - 2;
+        assert_eq!(dev.mode(&limit()).unwrap(), DeviceMode::Software);
+        dev.clone().lights().unwrap().show(&[Rgb::WHITE; 16], &limit()).unwrap();
+        if changed {
+            rig.device.state.lock().unwrap().pump = 0;
+        }
+        rig.clear();
+        assert_eq!(dev.mode(&limit()).unwrap(), if changed { DeviceMode::Onboard } else { DeviceMode::Software });
+        assert_eq!(rig.commands(), [(0, 255)]);
+    }
 }
 
 #[test]

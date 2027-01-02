@@ -14,7 +14,7 @@ use std::{
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_NOT_FOUND, GetLastError},
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_NOT_FOUND, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         Media::{
             Audio::{
                 AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED,
@@ -27,10 +27,15 @@ use windows::{
         },
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ},
-            Threading::CreateMutexW,
+            LibraryLoader::GetModuleHandleW,
+            Threading::{CreateMutexW, GetCurrentThreadId},
+        },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, RegisterClassW,
+            UnregisterClassW, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
-    core::{Error, w},
+    core::{Error, PCWSTR, w},
 };
 
 use crate::{Endpoint, Processor, processor::RATE};
@@ -43,31 +48,101 @@ type Frame = [f32; 2];
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static AUDITION: AtomicBool = AtomicBool::new(false);
 
-extern "system" fn interrupt(event: u32) -> windows::core::BOOL {
-    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
-    INTERRUPTED.store(true, Ordering::Release);
-    if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+fn cancel(wait: bool) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    if wait {
         // Windows may close the process as soon as the close handler returns.
         for _ in 0..160 {
-            if !AUDITION.load(Ordering::Acquire) {
+            if !AUDITION.load(Ordering::SeqCst) {
                 break;
             }
             thread::sleep(Duration::from_millis(25));
         }
     }
+}
+
+extern "system" fn interrupt(event: u32) -> windows::core::BOOL {
+    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    cancel(!matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT));
     true.into()
 }
 
-pub struct ConsoleGuard;
+// A console handler alone misses logoff and shutdown once COM loads USER32.
+// Keep the hidden top-level window on another thread so its callback can
+// wait for the COM owner to restore the original levels.
+fn session_message(message: u32, w: WPARAM, end: impl FnOnce()) -> Option<LRESULT> {
+    match message {
+        WM_QUERYENDSESSION => Some(LRESULT(1)),
+        WM_ENDSESSION | WM_CLOSE => {
+            if message == WM_CLOSE || w.0 != 0 {
+                end();
+            }
+            Some(LRESULT(0))
+        }
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn session_window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(result) = session_message(message, w, || cancel(true)) {
+        return result;
+    }
+    // SAFETY: Forward the original window and message parameters unchanged.
+    unsafe { DefWindowProcW(window, message, w, l) }
+}
+
+fn listen_for_shutdown(ready: std::sync::mpsc::Sender<u32>) {
+    let class = w!("noCUE Audio EQ session");
+    // SAFETY: The callback and class name are static. This thread creates,
+    // dispatches messages to and destroys its own window. No Rust pointer
+    // is passed to Windows or shared with the owner of the EQ session.
+    unsafe {
+        let Ok(module) = GetModuleHandleW(PCWSTR::null()) else { return };
+        let instance = HINSTANCE::from(module);
+        let details = WNDCLASSW { lpfnWndProc: Some(session_window), hInstance: instance, lpszClassName: class, ..Default::default() };
+        if RegisterClassW(&details) == 0 {
+            return;
+        }
+        if let Ok(window) = CreateWindowExW(WS_EX_TOOLWINDOW, class, PCWSTR::null(), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)
+        {
+            if ready.send(GetCurrentThreadId()).is_ok() {
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                    DispatchMessageW(&message);
+                }
+                // An unexpected end to the message loop also ends an audition.
+                cancel(false);
+            }
+            let _ = DestroyWindow(window);
+        }
+        let _ = UnregisterClassW(class, Some(instance));
+    }
+}
+
+pub struct ConsoleGuard {
+    thread_id: u32,
+    listener: Option<thread::JoinHandle<()>>,
+}
 
 impl ConsoleGuard {
     pub fn register() -> Result<Self, String> {
-        INTERRUPTED.store(false, Ordering::Release);
-        AUDITION.store(true, Ordering::Release);
+        INTERRUPTED.store(false, Ordering::SeqCst);
+        let (ready, started) = std::sync::mpsc::channel();
+        let listener =
+            thread::Builder::new().name("EQ session".into()).spawn(move || listen_for_shutdown(ready)).map_err(|e| e.to_string())?;
+        let thread_id = started.recv().map_err(|_| "Could not listen for Windows shutdown. The EQ was left unchanged.")?;
+        let guard = Self { thread_id, listener: Some(listener) };
         // SAFETY: A process-lifetime callback with only static atomic state.
         unsafe { windows::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), true) }
             .map_err(failed("listen for console cancellation"))?;
-        Ok(Self)
+        Ok(guard)
+    }
+
+    pub fn begin(&self) -> bool {
+        // Do not hold up a sign-out while the user is still at the prompt.
+        // Either the ending session sees an active audition, or we see its cancellation.
+        AUDITION.store(true, Ordering::SeqCst);
+        !INTERRUPTED.load(Ordering::SeqCst)
     }
 
     pub fn cancelled(&self) -> bool {
@@ -77,9 +152,16 @@ impl ConsoleGuard {
 
 impl Drop for ConsoleGuard {
     fn drop(&mut self) {
-        AUDITION.store(false, Ordering::Release);
+        AUDITION.store(false, Ordering::SeqCst);
         // SAFETY: Remove the same callback after driver restoration has finished.
         let _ = unsafe { windows::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), false) };
+        // SAFETY: The listener supplied its thread ID after creating its message queue.
+        // WM_QUIT contains no pointers. Never wait for a failed post.
+        if unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
+            && let Some(listener) = self.listener.take()
+        {
+            let _ = listener.join();
+        }
     }
 }
 const FORMAT: WAVEFORMATEX = WAVEFORMATEX {

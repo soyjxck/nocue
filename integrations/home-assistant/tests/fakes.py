@@ -76,6 +76,9 @@ class Coordinator:
         self.data = await self._async_update_data()
 
     async def async_request_refresh(self):
+        await self.async_refresh()
+
+    async def async_refresh(self):
         try:
             self.data = await self._async_update_data()
             self.last_update_success = True

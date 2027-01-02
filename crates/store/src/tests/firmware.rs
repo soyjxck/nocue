@@ -80,12 +80,24 @@ fn a_failed_commit_preserves_the_existing_pause() {
     let store = FileFirmware::open(Some(place.folder()));
     store.save(&target()).unwrap();
     #[cfg(windows)]
-    let held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path("firmware.pause")).unwrap();
-    // The pause can still be read, so this is the commit that fails.
+    {
+        let _held = fs::OpenOptions::new().read(true).share_mode(1).open(place.path("firmware.pause")).unwrap();
+        assert!(store.clear_if(&target()).is_err());
+    }
     #[cfg(target_os = "linux")]
-    let held = place.block("firmware.new");
-    assert!(store.clear_if(&target()).is_err());
-    drop(held);
+    {
+        // Linux permits rename over an open file. Fail the final replace only
+        // after verifying that the new record was written beside the old one.
+        let before = fs::read(place.path("firmware.pause")).unwrap();
+        let committed = std::cell::Cell::new(false);
+        let result = crate::firmware::publish_with(&place.folder(), b"replacement", |next, current| {
+            assert_eq!(fs::read(current).unwrap(), before);
+            assert!(fs::read(next).unwrap().starts_with(b"replacement"));
+            committed.set(true);
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(committed.get() && result.is_err());
+    }
     assert_eq!(store.load(), Ok(Some(target())));
     assert_eq!(place.names(), ["firmware.pause"]);
 }

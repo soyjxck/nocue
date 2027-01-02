@@ -147,6 +147,7 @@ impl HidSystem for FakeHid {
             unplugged: AtomicBool::new(false),
             is_last: AtomicBool::new(false),
             discards: AtomicUsize::new(0),
+            wait_for_timeout: AtomicBool::new(false),
             foreign: AtomicBool::new(false),
             writes: Mutex::default(),
             filter: Mutex::new(self.filter.lock().unwrap().clone()),
@@ -249,6 +250,7 @@ pub struct Handle {
     /// One more reply gets through, and then it is unplugged.
     pub is_last: AtomicBool,
     pub discards: AtomicUsize,
+    pub wait_for_timeout: AtomicBool,
     foreign: AtomicBool,
     pub writes: Mutex<Vec<u8>>,
     pub filter: Mutex<Option<Filter>>,
@@ -401,7 +403,13 @@ impl HidConnection for FakeCommanderCore {
     fn read(&self, report: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
         self.0.check()?;
         limit.check()?;
-        let reply = self.0.input.lock().unwrap().pop_front().ok_or_else(|| DeviceError::timeout("No reply."))?;
+        let reply = self.0.input.lock().unwrap().pop_front();
+        let Some(reply) = reply else {
+            if self.0.wait_for_timeout.load(Ordering::Acquire) {
+                std::thread::sleep(limit.remaining());
+            }
+            return Err(DeviceError::timeout("No reply."));
+        };
         report[..reply.len()].copy_from_slice(&reply);
         self.0.unplugged.fetch_or(self.0.is_last.load(Ordering::Acquire), Ordering::AcqRel);
         Ok(reply.len())

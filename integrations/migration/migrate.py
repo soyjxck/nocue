@@ -15,7 +15,7 @@ from typing import Sequence
 
 import cooling
 from actions import BUTTON, playback
-from backup import MAX_BACKUP, MIB, Backup, clean, decode, device_id, effect, encode, lighting, option, require
+from backup import MAX_BACKUP, MIB, Backup, decode, device_id, effect, encode, lighting, option, require, valid_name
 from icue import MAX_EXPORT, MAX_ITEMS, inspect_export
 
 FORMAT = "noCUE scene"
@@ -101,7 +101,7 @@ def _inventory(report):
 
 def _portable(scene, jobs, *, exporting=False):
     """Build a fresh allowlisted document. Never transfer original scene IDs or opaque jobs."""
-    require(isinstance(scene, dict) and clean(scene.get("name"), 60) and isinstance(jobs, dict),
+    require(isinstance(scene, dict) and valid_name(scene.get("name")) and isinstance(jobs, dict),
             "Invalid scene name or assignments.")
     safe = {"name": scene["name"]}
     result = {"format": FORMAT, "version": 1, "scene": safe, "assignments": {}}
@@ -219,6 +219,18 @@ def _mapping(value, prefix, items):
     return source, target, item
 
 
+def _scene_id(source, name, base):
+    # A deleted scene can leave keys behind. Never reactivate them, even if the
+    # user restores only scenes. Keep the original ID for all other conversions.
+    layers = base.keys["scenes"] if base is not None and base.keys is not None else {}
+    for counter in range(len(layers) + 1):
+        seed = [source, name, counter] if counter else [source, name]
+        sid = "icue-" + hashlib.sha256(encode(seed)).hexdigest()[:32]
+        if sid not in layers or base.has_scene(sid):
+            return sid  # Backup.add still refuses an existing scene.
+    raise ValueError("No free scene ID. Choose a different --name.")
+
+
 def _prepare(report, base, devices, request, use_targets, include_keys):
     name = request.name if request.name is not None else report["profile"]
     lights, keys, options = request.lights, request.keys, request.options
@@ -233,9 +245,9 @@ def _prepare(report, base, devices, request, use_targets, include_keys):
         keys = mappings("K") if include_keys else []
     require(lights or keys or options or request.cooling_link is not None,
             "Map at least one item per source. Portable keys require --include-keys.")
-    require(clean(name, 60), "Choose a single-line --name of 1 to 60 characters.")
+    require(valid_name(name), "Choose a single-line --name of 1 to 60 characters.")
     require(len(lights) <= 501 and len(keys) <= 512 and len(options) <= MAX_ITEMS, "Too many mappings.")
-    sid = "icue-" + hashlib.sha256(encode([report["source_sha256"], name])).hexdigest()[:32]
+    sid = _scene_id(report["source_sha256"], name, base)
     scene = {"id": sid, "name": name}
     assignments = {}
     selected = {"lighting": {}, "keys": {}, "options": {}}

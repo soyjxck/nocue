@@ -33,12 +33,14 @@ pub(super) struct Gate {
     store: Arc<dyn FirmwareStore>,
     /// Only pause and resume use this. Neither the publish loop nor USB waits for disk.
     change: Mutex<()>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 #[derive(Default)]
 struct State {
     disabled: bool,
+    // None while a retry is in flight or the reservation is already known.
+    retry: Option<Instant>,
     paused: Option<FirmwareTarget>,
     problem: Option<String>,
     /// First and latest successful observations, reset on uncertainty or a long gap.
@@ -55,6 +57,22 @@ struct Port {
 }
 
 impl State {
+    fn loaded(&mut self, record: Result<Option<FirmwareTarget>, String>) {
+        match record {
+            Ok(target) if target.as_ref().is_none_or(FirmwareTarget::valid) => {
+                self.disabled = false;
+                self.retry = None;
+                self.paused = target;
+                self.problem = self.paused.as_ref().map(|_| PENDING.into());
+            }
+            _ => {
+                self.disabled = true;
+                self.retry = Some(Instant::now() + Duration::from_secs(5));
+                self.problem = Some("Cannot read the saved firmware pause. noCUE will try again.".into());
+            }
+        }
+    }
+
     fn active(&self, pid: u16) -> bool {
         self.ports.iter().any(|p| p.info.product_id == pid && p.live.strong_count() > 0)
     }
@@ -176,20 +194,18 @@ impl PeripheralFamily {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn retry_firmware_now(&self) {
+        let mut state = lock(&self.firmware.as_ref().unwrap().state);
+        if state.retry.is_some() {
+            state.retry = Some(Instant::now());
+        }
+    }
+
     pub fn with_firmware_store(hid: Arc<dyn HidSystem>, store: Arc<dyn FirmwareStore>) -> Self {
         let mut state = State::default();
-        match store.load() {
-            Ok(None) => {}
-            Ok(Some(target)) if target.valid() => {
-                state.paused = Some(target);
-                state.problem = Some(PENDING.into());
-            }
-            _ => {
-                state.disabled = true;
-                state.problem = Some("Cannot read the saved firmware pause. Close the updater before restarting noCUE.".into());
-            }
-        }
-        let gate = Arc::new(Gate { hid, store, change: Mutex::new(()), state: Mutex::new(state) });
+        state.loaded(store.load());
+        let gate = Arc::new(Gate { hid, store, change: Mutex::new(()), state: Arc::new(Mutex::new(state)) });
         let mut family = Self::new(gate.clone());
         family.firmware = Some(gate);
         family
@@ -338,6 +354,30 @@ impl FirmwareControl for PeripheralFamily {
 }
 
 impl Gate {
+    fn retry_load(&self) {
+        {
+            let mut state = lock(&self.state);
+            if state.retry.is_none_or(|when| Instant::now() < when) {
+                return;
+            }
+            state.retry = None;
+        }
+        // No pause or resume is eligible while disabled. Keep every pilot blocked
+        // until a complete, valid read, without holding up USB enumeration.
+        let state = self.state.clone();
+        let store = self.store.clone();
+        if thread::Builder::new()
+            .name("firmware pause".into())
+            .spawn(move || {
+                let record = store.load();
+                lock(&state).loaded(record);
+            })
+            .is_err()
+        {
+            lock(&self.state).retry = Some(Instant::now() + Duration::from_secs(5));
+        }
+    }
+
     fn confirm_saved(&self, target: &FirmwareTarget) -> Result<(), String> {
         if matches!(self.store.load(), Ok(Some(saved)) if saved == *target) {
             return Ok(());
@@ -423,6 +463,7 @@ impl HidSystem for Gate {
         if vendor_id != CORSAIR {
             return self.hid.enumerate(vendor_id);
         }
+        self.retry_load();
         let mut all = self.record_scan(self.hid.enumerate(vendor_id))?;
         let state = lock(&self.state);
         all.retain(|info| !state.blocks(info.product_id));

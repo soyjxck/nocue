@@ -9,7 +9,7 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 [Linux desktop preview and Steam Deck instructions](docs/LINUX.md) · Simulator and read-only monitoring
 
 <p align="center">
-  <a href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.5.1 preview for Windows x64"></a>
+  <a href="https://github.com/soyjxck/nocue/releases/download/v0.6.0/noCUE-0.6.0-x64.exe"><img src="docs/images/download.svg" height="44" alt="Download noCUE 0.6.0 preview for Windows x64"></a>
   &nbsp;
   <a href="https://ko-fi.com/soyjack"><img src="docs/images/kofi.svg" height="44" alt="Support noCUE on Ko-fi"></a>
   &nbsp;
@@ -48,20 +48,20 @@ Control your pump, fan curves, RGB lighting and LCD from one native Rust app.
 
 ### [Get started](#get-started) · [Supported hardware](docs/COMPATIBILITY.md) · [Cooling and recovery](#cooling-and-recovery)
 
-[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.5.1) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.5.1/SHA256SUMS.txt) · [Known limitations](docs/BLOCKERS.md) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
+[Release notes](https://github.com/soyjxck/nocue/releases/tag/v0.6.0) · [SHA-256](https://github.com/soyjxck/nocue/releases/download/v0.6.0/SHA256SUMS.txt) · [Known limitations](docs/BLOCKERS.md) · [Report an issue](https://github.com/soyjxck/nocue/issues/new) · [Build from source](#build-from-source) · [Technical notes](docs/ARCHITECTURE.md)
 
 </div>
 
 ## About
 
-**Upgrading?** Read the [upgrade guide](docs/DEVELOPMENT.md) and [known limitations](docs/BLOCKERS.md). [Set up case and radiator fans](docs/DEVELOPMENT.md#set-up-three-radiator-fans-and-three-case-fans), measure a fan, choose a target RPM or check [wireless pairing options](docs/CONTROL.md#wireless-pairing). Use matching builds of the service, desktop, CLI and Fan Control plugin.
+**Upgrading noCUE on Windows?** Read the [0.6.0 upgrade notes](docs/releases/0.6.0.md#install-or-upgrade-on-windows) and [known limitations](docs/BLOCKERS.md). [Set up case and radiator fans](docs/DEVELOPMENT.md#set-up-three-radiator-fans-and-three-case-fans), measure a fan, choose a target RPM or check [wireless pairing options](docs/CONTROL.md#wireless-pairing). Use matching builds of the service, desktop, CLI and Fan Control plugin.
 
 **Also available** · [Single-output Windows EQ](integrations/audio/README.md#single-output-eq-on-windows), [Bluetooth pairing and live receiver checks](docs/CONTROL.md#wireless-pairing), [experimental IRONCLAW link repair](integrations/slipstream/README.md), [onboard profiles for 13 keyboard IDs and seven mouse IDs](integrations/keyboard/README.md#onboard-lighting) and [PSU fan curves and boosts](crates/psu/README.md). See the [feature guide](docs/DEVELOPMENT.md#device-control-and-recovery) for firmware preparation, motherboard fans and exact limits. Tested with simulated devices.
 
 Give your radiator fans a curve based on coolant temperature, let your case fans follow your GPU and put both readings on the pump screen. A Windows service keeps the settings active when you close the app or sign out. No account or internet connection is needed for everyday use.
 
 > [!IMPORTANT]
-> **This is a hardware-control preview.** The test PC has an H150i ELITE LCD XT, a Commander Core `0C32` and six fans. We verified coolant, pump RPM and all six fan readings on that setup. Most other models have only been tested in simulation. [Check your exact controller](docs/COMPATIBILITY.md) before enabling control.
+> **Windows hardware control is a preview.** An [earlier hardware check](docs/COMPATIBILITY.md) verified coolant temperature, pump RPM and six fan readings on an H150i ELITE LCD XT with a Commander Core `0C32`. Most other models have only been tested in simulation. [Check your exact controller](docs/COMPATIBILITY.md) before enabling control.
 
 [![Home showing the pump, three radiator fans, three case fans, RGB memory, temperatures and five minutes of coolant history](docs/images/home.png)](docs/images/home.png)
 
@@ -71,19 +71,19 @@ Give your radiator fans a curve based on coolant temperature, let your case fans
 | :---: | :---: | :---: |
 | [![Custom fan curve at 40 degrees](docs/images/cooling.png)](docs/images/cooling.png) | [![LED effect previews and colour controls](docs/images/lighting.png)](docs/images/lighting.png) | [![Coolant gauge and LCD face choices](docs/images/screen.png)](docs/images/screen.png) |
 
-## What’s new in 0.5.1
+## What’s new in 0.6.0
 
-If a hot cooler drops offline, a lower reading from another cooler can no longer clear its protection. The desktop app saves edits in order and discards stale replies after reconnecting.
+**Windows** · To switch from iCUE, right-click its tray icon and choose **Quit**. noCUE now leaves that step to you. The critical coolant limit also covers coolant readings from devices such as the XC7 Elite LCD water block. If a controller relies on multiple coolant sensors and one stops reporting, noCUE warns you even when another reading is available.
 
-Run `nocuectl groups` to see which radiator and case fans are spinning, in the order you mounted them. The [release notes](docs/releases/0.5.1.md) cover upgrading from 0.5.0 and the two new read-only MCP tools. See [0.5.0](docs/releases/0.5.0.md) for the GPUI desktop changes.
+**Linux** · Try the desktop app with simulated devices on Wayland or X11, including SteamOS Desktop Mode. The read-only monitor can list Corsair devices and show readings from the kernel drivers for Commander PRO and supported power supplies. Keep your existing cooling setup in place. See the [Linux guide](docs/LINUX.md) for launch options and limits.
 
-The [local tools guide](integrations/index.html) now includes a [pairing wizard](integrations/slipstream/README.md), [PSU curve simulator](integrations/psu/README.md), [K95 Platinum editor](integrations/platinum/README.md) and [legacy keyboard drafts](integrations/keyboard/README.md#offline-keyboard-drafts). The [Fan Control plugin](integrations/fan-control/README.md) can combine heat and fan requests for supplemental case airflow. The [Windows firmware checker](integrations/firmware/README.md#review-saved-windows-fwupdtool-reports) works from saved files. The [native audio effect](integrations/audio/README.md#native-windows-apo-prototype) runs in a synthetic test host.
+The [release notes](docs/releases/0.6.0.md) explain how to upgrade, check warnings and handle a missing cooler. The [local tools guide](integrations/index.html) covers the optional Windows integrations.
 
 **Help test a device.** Open **Settings → Copy readings → Open reviewer**. Choose one device, check the file and decide whether to share it. The [community guide](integrations/community/README.md) explains how to compare reports and replay them without a service. Nothing is uploaded automatically. See [what still needs hardware](docs/BLOCKERS.md).
 
 ## Cooling profiles and integrations
 
-Create a profile that runs radiator fans from coolant temperature and case fans from the hotter of the CPU and GPU. You can measure a single fan and set a target RPM. Setup updates the app, service and [CLI and MCP server](docs/CONTROL.md) together. Rebuild the optional Fan Control plugin for protocol 4. The [0.4.0 release notes](docs/releases/0.4.0.md) cover the upgrade and testing limits.
+Create a profile that runs radiator fans from coolant temperature and case fans from the hotter of the CPU and GPU. You can measure a single fan and set a target RPM. Setup updates the app, service and [CLI and MCP server](docs/CONTROL.md) together. Use the matching [Fan Control plugin](integrations/fan-control/README.md) for protocol 4.
 
 | Want to… | Start here |
 | --- | --- |
@@ -102,26 +102,28 @@ See the [device additions and remaining limits](docs/COMPATIBILITY.md#additions-
 
 ## Get started
 
+On Linux, follow the [desktop and Steam Deck instructions](docs/LINUX.md). The steps below are for Windows.
+
 1. **Check your hardware.** You need 64-bit Windows 10 build 19041 or newer, or Windows 11, on x64. For USB devices, look for `VID_1B1C` and the four digits after `PID_` in Device Manager → Properties → Details → Hardware Ids. Compare them with the [compatibility tables](docs/COMPATIBILITY.md).
-2. **Quit iCUE from its tray menu** and close other tools controlling the same channels. You can keep iCUE installed. While iCUE is running, noCUE suspends normal control.
-3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe).** It installs the desktop app and an automatic Windows service. The installer has a detached noCUE signature. Windows may show “Unknown publisher” because the preview has no Authenticode certificate. The service installation needs administrator approval.
+2. **Right-click the iCUE tray icon and choose Quit** so iCUE can return control to your devices. Close other tools controlling the same channels. You can keep iCUE installed. While iCUE is running, noCUE suspends normal control.
+3. **Run the [x64 installer](https://github.com/soyjxck/nocue/releases/download/v0.6.0/noCUE-0.6.0-x64.exe).** It installs the desktop app and an automatic Windows service. The installer has a detached noCUE signature. Windows may show “Unknown publisher” because the preview has no Authenticode certificate. The service installation needs administrator approval.
 4. **Choose the optional components.** Setup can disable iCUE at sign-in. It also offers [PawnIO](https://pawnio.eu/), a separate driver for supported CPU temperature, package power, memory sensors and memory lighting. Installing it requires an internet connection. You can skip it for USB cooling, supported LCDs and USB lighting.
 5. **Open Home and Devices.** Check the coolant reading and the RPM of each connected motor. Commander Core `0C32` is enabled by default. Other supported cooler models ask for permission. Choose **Not now** if you're unsure. You can change this under **Devices → your controller → Who controls it**.
-6. **Keep warnings visible.** In **Settings**, enable **Start with Windows** and **Warnings**, then select **Show a test**. The service can run without the tray app, but the tray app delivers notifications.
+6. **Keep warnings visible.** In **Settings**, enable **Start with Windows**, then select **Show a test** next to **Warnings**. The service can run without the tray app, but the tray app delivers notifications.
 
 <details>
 <summary>Check the installer download in PowerShell</summary>
 
-For a manual signature check, download the [installer signature](https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe.sig) beside the installer. From a trusted copy of the source, run the following in PowerShell using your download path.
+For a manual signature check, download the [installer signature](https://github.com/soyjxck/nocue/releases/download/v0.6.0/noCUE-0.6.0-x64.exe.sig) beside the installer. From a trusted copy of the source, run the following in PowerShell using your download path.
 
 ```powershell
-.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.5.1-x64.exe"
+.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.6.0-x64.exe"
 ```
 
-Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.5.1/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
+Download [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.6.0/SHA256SUMS.txt) alongside the installer. In that folder, run the following before installing.
 
 ```powershell
-$file = 'noCUE-0.5.1-x64.exe'
+$file = 'noCUE-0.6.0-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
     throw 'The installer does not match this release.'
@@ -141,7 +143,7 @@ if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $file") {
 | Compatible 480 × 480 round LCDs | Sensor displays, clocks, pictures and animation. |
 | Selected Vengeance and Dominator DDR4/DDR5 | Memory lighting and supported sensor readings through PawnIO. |
 | [Corsair cases](docs/COMPATIBILITY.md#cases) | Obsidian 1000D, SPEC-OMEGA RGB, 5000T and 9000D AIRFLOW lighting through their controllers. Fan speed control depends on the motor connections. |
-| [HXi and RMi power supplies](docs/COMPATIBILITY.md#power-supplies) | Read-only monitoring over USB. Supported LINK supplies report through their System Hub. |
+| [HXi and RMi power supplies](docs/COMPATIBILITY.md#power-supplies) | USB monitoring. On eligible models, noCUE can [raise an existing manual fan request or return control to the supply](crates/psu/README.md). Supported LINK supplies report through their System Hub. |
 | Selected headsets, mice, keyboards, mats and receivers | Monitoring, lighting or device settings vary by model, connection and firmware. |
 
 **Added in 0.2.2** · Case lighting setup, a power supply dashboard, AXi, LINK and older Hydro monitoring, NEXUS touch controls, more mouse and keyboard settings, SCUF battery readings and extra button assignments. The [local dashboard, HTTP API, Prometheus metrics and OpenRGB bridge](docs/INTEGRATIONS.md) are optional. These additions have been tested with simulated devices.
@@ -171,7 +173,7 @@ A recognised name alone does not guarantee that a device can be controlled. The 
 | Performance | Increases pump and fan speed earlier under load. |
 | Max | Requests full speed. |
 
-**Moving from iCUE?** Go to **Settings → Coming from iCUE** to preview the custom curves and pictures noCUE found. Choose what to bring over. The importer leaves the originals in place. Fixed-RPM rules need to be recreated as percentages.
+**Moving from iCUE?** Go to **Settings → Coming from iCUE** to preview the custom curves and pictures noCUE found. Choose what to bring over. The importer leaves the originals in place. noCUE imports fixed-RPM fan rules from 300 to 6,000 RPM as **Target RPM**. Pumps use percentages or curves.
 
 ## Lighting and LCD
 
@@ -198,6 +200,7 @@ On stop, sleep or update, the service tries to return control to the cooler. Com
 | iCUE is running | Quit iCUE from the tray. Check its sign-in setting if it keeps returning. |
 | A missing temperature | Check the sensor source and optional driver. For a missing coolant reading, check the controller and its connection. |
 | A pump warning or unexpected full speed | Stop demanding work and check Home for the exact alert. Verify pump operation and coolant temperature before resuming. |
+| A missing cooler | Check its connection. If noCUE is still trying to return control, select the cooler in **Devices**. Choose **Forget it → I removed this cooler** only if you physically removed it. |
 | Setup cannot confirm onboard cooling | Cancel the update and check the active service and cooler before retrying. Do not force the handover. |
 
 ## Updates, data and feedback
@@ -207,13 +210,15 @@ On stop, sleep or update, the service tries to return control to the cooler. Com
 - **To check for a new version of noCUE**, open **Settings → Updates → Check for updates**. Select **Install** when a newer version appears. **Include previews** is on by default for 0.x builds because the current releases are previews. Turning it off limits checks to stable releases.
 - **Automatic updates are optional.** Manual is the default. Notify checks GitHub daily while the app is running. Automatic also downloads the installer and opens Setup the next time you choose **Quit noCUE** after the download finishes. Closing the window to the tray or signing out does not start Setup. You can install sooner from Settings. Windows still asks for administrator approval.
 - **Downloads** use HTTPS and the official GitHub release. The app requires a matching [noCUE signature](docs/RELEASING.md#update-signatures), file size, SHA-256 and installer version before starting Setup. The verification key is built into noCUE. Preferences and cached downloads live under `%LOCALAPPDATA%\noCUE`. A failed check leaves the installed version alone. Automatic checks retry after an hour if GitHub is unavailable.
-- **Uninstall** through Windows Installed apps. Setup asks whether to keep settings and pictures. PawnIO is installed separately and may be in use by other programs.
+- **Uninstall** through Windows Installed apps. Setup keeps settings and pictures by default. **No** removes shared settings and pictures plus the two noCUE folders shown in the prompt. Those folders belong to the account running the uninstaller as administrator and include key assignments, recording preferences and downloaded installers. Other Windows accounts keep their own files and sign-in settings. PawnIO is installed separately and may be in use by other programs.
 - **Local data** includes service settings, pictures and logs under `%ProgramData%\noCUE`. noCUE stores button assignments separately in `%APPDATA%\noCUE\keys.json` for each Windows account. The app communicates with the local service over a Windows named pipe. It has no account system or usage analytics.
 - **Report a problem** with [a GitHub issue](https://github.com/soyjxck/nocue/issues/new). Include your Windows version, model, USB product ID, connection type, port layout and steps to reproduce. **Settings → Copy diagnostics** prepares a short report. Review it for personal details before posting. Keep serial numbers and private files out of public issues.
 
 ## Build from source
 
-Use Windows x64, a stable Rust MSVC toolchain (Rust 1.95 or newer), Visual Studio C++ Build Tools and a Windows SDK. The installer also requires Inno Setup 6. Run these commands from the repository root.
+For Linux, follow the [Linux build and test instructions](docs/LINUX.md#build-and-test).
+
+On Windows x64, use a stable Rust MSVC toolchain (Rust 1.95 or newer), Visual Studio C++ Build Tools and a Windows SDK. The installer also requires Inno Setup 6. Run these commands from the repository root.
 
 ```powershell
 cargo build --locked -p nocue-app

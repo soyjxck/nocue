@@ -223,7 +223,8 @@ fn groups(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
                     } else if part.is_stuck {
                         (rgb(0xc8382b), rgb(0xffffff))
                     } else {
-                        (rgb(0x101215).opacity(0.84), if selected { rgb(0xffffff) } else { colors.soft })
+                        // The badge stays dark even in the light theme.
+                        (rgb(0x101215).opacity(0.84), if selected { rgb(0xffffff) } else { rgb(0xb6babf) })
                     };
                     portrait = portrait.child(
                         div()
@@ -431,18 +432,15 @@ fn rule(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
     let many = d.get_is_many();
     let width = page_width(w);
     let narrow = width < 820. || many || d.get_can_follow();
-    let limit = d.clone();
-    let limit_text = if narrow {
-        "Limit"
-    } else if width < 905. && d.get_kinds().items.row_count() > 2 {
-        "Full speed from"
-    } else {
-        "Everything at full speed from"
-    };
-    let limit = row(vec![
-        note(limit_text),
-        inline_number("Coolant limit for full speed", d.get_limit(), enabled, move |value| limit.invoke_set_limit(value)),
-    ]);
+    let limit = d.get_has_coolant().then(|| {
+        let limit = d.clone();
+        let label =
+            if narrow || (width < 905. && d.get_kinds().items.row_count() > 2) { "Coolant limit" } else { "Coolant limit for full speed" };
+        row(vec![
+            note(label),
+            inline_number("Coolant limit for full speed", d.get_limit(), enabled, move |value| limit.invoke_set_limit(value)),
+        ])
+    });
 
     let kinds = d.get_kinds();
     let mut controls = Vec::new();
@@ -471,9 +469,9 @@ fn rule(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
         controls.push(button(d.get_follow_label(), enabled, command(d, CoolingData::invoke_follow_others)));
     }
     if many {
-        if width < 700. {
+        let mut title = if width < 700. {
             let title = d.get_title();
-            let title = custom(move |_, _| {
+            vec![custom(move |_, _| {
                 div()
                     .id("cooling-title")
                     .role(Role::Heading)
@@ -486,19 +484,27 @@ fn rule(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.clone())
                     .into_any_element()
-            });
-            body.push(row(vec![title, limit]));
+            })]
         } else {
-            body.push(row(vec![heading(d.get_title()), spacer(), limit]));
-        }
+            vec![heading(d.get_title()), spacer()]
+        };
+        title.extend(limit);
+        body.push(row(title));
         if !d.get_source().is_empty() {
             body.push(note(d.get_source()));
         }
-    } else {
+    } else if let Some(limit) = limit {
         controls.push(spacer());
         controls.push(limit);
     }
     body.push(row(controls));
+    if !d.get_has_coolant() {
+        body.push(note(if d.get_is_curve() {
+            "No coolant sensor. The coolant limit cannot force full speed. Set the last point of the curve to 100%."
+        } else {
+            "No coolant sensor. The coolant limit cannot force full speed."
+        }));
+    }
     if !d.get_decides().is_empty() {
         body.push(note(d.get_decides()));
     }
@@ -557,6 +563,9 @@ fn graph_height(w: &MainWindow, d: &CoolingData) -> f32 {
         height -= if density.get_compact() { 80. + 12. } else { 106. + 12. };
     }
     if !d.get_decides().is_empty() {
+        height -= 30.;
+    }
+    if !d.get_has_coolant() {
         height -= 30.;
     }
     if w.global::<WhoseData>().get_is_needed() {

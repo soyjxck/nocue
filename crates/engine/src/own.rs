@@ -32,6 +32,14 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 pub(crate) const NO_COOLANT: &str = "This cooler does not measure its coolant, so everything runs at full speed.";
 
+/// The onboard replacement for a rule that cannot run on the cooler.
+pub(crate) fn preset_rule(preset: &CoolingProfile, kind: ChannelKind) -> &ChannelRule {
+    match kind {
+        ChannelKind::Pump => &preset.pump,
+        ChannelKind::Fan => &preset.fans,
+    }
+}
+
 /// The profile for this cooler. It has to be clean already.
 pub(crate) fn rules(
     profile: &CoolingProfile,
@@ -40,7 +48,7 @@ pub(crate) fn rules(
     abilities: &Abilities,
     steps: &mut Steps,
 ) -> OwnRules {
-    let Controlled { device_id, channels, has_coolant } = controlled;
+    let Controlled { device_id, channels, has_coolant, .. } = controlled;
     if !has_coolant {
         return full_speed(channels, NO_COOLANT);
     }
@@ -54,12 +62,12 @@ pub(crate) fn rules(
         if rule.kind == RuleKind::Rpm {
             // An onboard curve has no way to run our tachometer feedback loop.
             replaced.insert("an RPM target");
-            rule = if channel.kind == ChannelKind::Pump { &usual.pump } else { &usual.fans };
+            rule = preset_rule(usual, channel.kind);
         } else if rule.kind == RuleKind::Curve && !is_own_coolant(&rule.sensor_id, device_id) {
             replaced.insert(name(&rule.sensor_id).unwrap_or("another sensor"));
             // Whatever that sensor would say, the user wants at least the lowest speed of the curve.
             least = least.max(rule.points.iter().map(|point| point.percent).min().unwrap_or(100));
-            rule = if channel.kind == ChannelKind::Pump { &usual.pump } else { &usual.fans };
+            rule = preset_rule(usual, channel.kind);
         }
         let own = match abilities.steps.get(&channel.index) {
             Some(all) => steps.choose(channel.index, all, rule, least, critical),

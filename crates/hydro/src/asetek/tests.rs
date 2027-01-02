@@ -16,6 +16,7 @@ struct Board {
     size: Option<usize>,
     short: Option<usize>,
     stop: Option<Stop>,
+    pending: Option<Vec<u8>>,
     pause: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     opens: usize,
     closes: usize,
@@ -41,6 +42,12 @@ impl UsbSystem for System {
 }
 
 impl UsbConnection for Port {
+    fn discard_input(&self, limit: &Limit) -> DeviceResult<()> {
+        limit.check()?;
+        self.1.lock().unwrap().pending = None;
+        Ok(())
+    }
+
     fn exchange(&self, request: &[u8], reply: &mut [u8], limit: &Limit) -> DeviceResult<usize> {
         limit.check()?;
         let mut board = self.1.lock().unwrap();
@@ -104,6 +111,16 @@ impl UsbConnection for Port {
         }
         if let Some(stop) = &board.stop {
             stop.request();
+        }
+        // Bulk input belongs to the controller. Closing the file does not consume it.
+        if let Err(e) = limit.check() {
+            board.pending = Some(reply[..n].to_vec());
+            return Err(e);
+        }
+        if let Some(old) = board.pending.take() {
+            board.pending = Some(reply[..n].to_vec());
+            reply[..old.len()].copy_from_slice(&old);
+            return Ok(old.len());
         }
         if board.short == Some(board.sent.len()) {
             return Ok(n - 1);
@@ -218,4 +235,24 @@ fn a_stop_during_a_sample_ends_traffic() {
     board.lock().unwrap().stop = Some(stop.clone());
     assert_eq!(dev.read(&Limit::new(Duration::from_secs(1), &stop)).unwrap_err().fault, Fault::Stopped);
     assert_eq!(board.lock().unwrap().sent.len(), 2);
+}
+
+#[test]
+fn an_unread_bulk_reply_does_not_poison_the_next_connection() {
+    for pid in [0x0c12, 0x0c13, 0x0c15, 0x0c02, 0x0c09] {
+        let (family, board) = rig(&[pid]);
+        let dev = open(&family).unwrap();
+        let stop = Stop::new();
+        board.lock().unwrap().stop = Some(stop.clone());
+        assert_eq!(dev.read(&Limit::new(Duration::from_secs(1), &stop)).unwrap_err().fault, Fault::Stopped);
+        dev.close();
+        {
+            let mut board = board.lock().unwrap();
+            assert!(board.pending.is_some());
+            board.stop = None;
+        }
+        let fresh = open(&family).unwrap();
+        assert_eq!(fresh.read(&limit()).unwrap()[0].value, 33.6);
+        assert!(board.lock().unwrap().pending.is_none());
+    }
 }

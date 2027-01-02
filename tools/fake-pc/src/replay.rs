@@ -67,7 +67,7 @@ impl Handler for Replay {
     fn handle(&self, request: Request, file: Option<Vec<u8>>) -> Reply {
         let reply = match (request, file) {
             (Request::Info, None) => {
-                Response::Info(ServiceInfo { version: env!("CARGO_PKG_VERSION").into(), memory_driver_installed: false })
+                Response::Info(ServiceInfo { version: env!("CARGO_PKG_VERSION").into(), read_only: false, memory_driver_installed: false })
             }
             (Request::Config, None) => Response::Config((*self.config).clone()),
             (Request::ListMedia, None) => Response::Media(vec![]),

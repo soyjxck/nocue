@@ -4,6 +4,63 @@ use nocue_core::{ipc::Request, scene::Scene};
 use serde_json::{Value, json};
 use std::io::Cursor;
 
+#[test]
+fn a_closed_output_pipe_is_normal_but_other_write_errors_are_reported() {
+    struct Fail(io::ErrorKind);
+    impl Write for Fail {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for compact in [true, false] {
+        let result = |kind| written(write_json(Fail(kind), &json!({"ok":true}), compact));
+        assert!(result(io::ErrorKind::BrokenPipe).is_ok());
+        assert!(result(io::ErrorKind::PermissionDenied).is_err());
+    }
+}
+
+#[test]
+fn a_read_only_service_saves_preferences_without_promising_hardware_changes() {
+    struct Monitor(Demo);
+    impl Backend for Monitor {
+        fn snapshot(&mut self) -> Result<monitor::Snapshot, String> {
+            let mut snapshot = self.0.snapshot()?;
+            snapshot.read_only = true;
+            Ok(snapshot)
+        }
+        fn apply(&mut self, request: Request, connection: u64) -> Result<(), String> {
+            assert!(!matches!(request, Request::Identify { .. }));
+            self.0.apply(request, connection)
+        }
+    }
+    let mut monitor = Monitor(Demo::default());
+    for key in ["status", "diagnose"] {
+        let reply = commands::run(&mut monitor, &Access::Read, key, &json!({})).unwrap();
+        assert_eq!(reply["readOnly"], true);
+    }
+    let reply = commands::run(&mut monitor, &Access::Console, "set_lights", &json!({"enabled":false})).unwrap();
+    assert_eq!(reply["saved"], true);
+    assert_eq!(reply["hardwareApplied"], false);
+    assert!(!monitor.0.0.lighting.enabled);
+    let reason = commands::run(&mut monitor, &Access::Console, "identify", &json!({"id":"z0000000000000000"})).unwrap_err();
+    assert!(reason.contains("read-only"));
+    let demo = commands::run(&mut Demo::default(), &Access::Read, "status", &json!({})).unwrap();
+    assert_eq!(demo["readOnly"], false);
+}
+
+#[test]
+fn profile_approval_names_the_profile_and_its_id() {
+    let mut demo = Demo::default();
+    demo.0.cooling.profiles.push(nocue_core::config::CoolingProfile { id: "user-3".into(), name: "Night".into(), ..Default::default() });
+    let prepared = commands::prepare(&mut demo, "set_profile", &json!({"id":"user-3"})).unwrap();
+    assert!(prepared.message.contains("Night (user-3)"));
+    let built_in = commands::prepare(&mut demo, "set_profile", &json!({"id":"quiet"})).unwrap();
+    assert!(built_in.message.contains("Quiet (quiet)"));
+}
+
 fn invoke(s: &mut mcp::Session, b: &mut Demo, access: &Access, method: &str, args: Value) -> Value {
     s.request(b, access, &json!({"jsonrpc":"2.0","id":"r","method":method,"params":args})).unwrap()
 }
@@ -124,8 +181,8 @@ fn writes_are_exact_and_denial_keeps_the_entire_configuration() {
         ("set_scene", json!({"id":"one"})),
         ("clear_scene", json!({})),
     ];
-    let allow = Access::Confirm(|_| true);
-    let deny = Access::Confirm(|_| false);
+    let allow = Access::Confirm(|_, _| true);
+    let deny = Access::Confirm(|_, _| false);
     assert_eq!(commands::tools(allow.writable()).len(), 34);
     for (key, args) in valid {
         let msg = json!({"name":format!("nocue_{key}"),"arguments":args});
@@ -171,7 +228,7 @@ fn changing_the_target_during_a_prompt_aborts_the_change() {
         }
     }
     let err =
-        commands::run(&mut Changing(Demo::default()), &Access::Confirm(|_| true), "set_lights", &json!({"enabled":true})).unwrap_err();
+        commands::run(&mut Changing(Demo::default()), &Access::Confirm(|_, _| true), "set_lights", &json!({"enabled":true})).unwrap_err();
     assert!(err.contains("Settings changed"));
 }
 
@@ -189,7 +246,7 @@ fn approval_expires_when_the_service_reconnects_with_identical_settings() {
             panic!("must not apply a request approved for a different connection")
         }
     }
-    let err = commands::run(&mut Reconnecting(0), &Access::Confirm(|_| true), "set_lights", &json!({"enabled":true})).unwrap_err();
+    let err = commands::run(&mut Reconnecting(0), &Access::Confirm(|_, _| true), "set_lights", &json!({"enabled":true})).unwrap_err();
     assert!(err.contains("reconnected"));
 }
 
@@ -240,9 +297,9 @@ fn new_controls_require_one_fresh_approval_and_preserve_private_data() {
         let msg = json!({"name":format!("nocue_{key}"),"arguments":args});
         let before = b.0.clone();
         assert_eq!(invoke(&mut s, &mut b, &Access::Read, "tools/call", msg.clone())["error"]["code"], -32602);
-        assert_eq!(invoke(&mut s, &mut b, &Access::Confirm(|_| false), "tools/call", msg.clone())["result"]["isError"], true);
+        assert_eq!(invoke(&mut s, &mut b, &Access::Confirm(|_, _| false), "tools/call", msg.clone())["result"]["isError"], true);
         assert_eq!(b.0, before);
-        let response = invoke(&mut s, &mut b, &Access::Confirm(|_| true), "tools/call", msg);
+        let response = invoke(&mut s, &mut b, &Access::Confirm(|_, _| true), "tools/call", msg);
         assert_eq!(response["result"]["structuredContent"]["accepted"], true, "{command}: {response}");
         if key == "set_reverse" {
             assert_eq!(b.0.lighting.effect.speed, 67);
@@ -300,7 +357,7 @@ fn rules_are_public_without_override_paths_and_invalid_controls_never_prompt() {
         ("clear_zone", json!({"id":"z0000000000000000"})),
         ("set_zone", json!({"id":"z0000000000000000"})),
     ] {
-        assert!(commands::run(&mut b, &Access::Confirm(|_| panic!("must not prompt")), key, &args).is_err(), "{key} {args}");
+        assert!(commands::run(&mut b, &Access::Confirm(|_, _| panic!("must not prompt")), key, &args).is_err(), "{key} {args}");
     }
     assert_eq!(b.0, original);
 }
@@ -321,7 +378,7 @@ fn disappearing_device_or_consent_change_cancels_an_approval() {
     }
     let mut b = Demo::default();
     let id = commands::run(&mut b, &Access::Read, "zones", &json!({})).unwrap()["zones"][0]["id"].clone();
-    assert!(commands::run(&mut Unavailable(b, false), &Access::Confirm(|_| true), "identify", &json!({"id":id})).is_err());
+    assert!(commands::run(&mut Unavailable(b, false), &Access::Confirm(|_, _| true), "identify", &json!({"id":id})).is_err());
 }
 
 #[test]

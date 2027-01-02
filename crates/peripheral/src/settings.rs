@@ -144,13 +144,19 @@ impl Settings {
             Some(0x1B6E | 0x2B02 | 0x1BB6 | 0x1BAB | 0x2B04 | 0x2B0F | 0x2B21) => 1,
             _ => return Ok(Self::nothing()),
         };
+        // Keep independent answers. Give each group a share of the poll so that
+        // even a persistently silent register cannot hide every later setting.
+        fn optional<T: Default>(result: DeviceResult<T>) -> DeviceResult<T> {
+            result.or_else(|e| if e.fault == Fault::Timeout { Ok(T::default()) } else { Err(e) })
+        }
+        let group = || limit.at_most(crate::unit::OWN_TIME / 4);
         let mut items = Vec::new();
         if let Some(level) = model.level() {
-            items.extend(offered(&Setting::Brightness(level), wire, limit)?);
+            items.extend(optional(offered(&Setting::Brightness(level), wire, &group()))?);
         }
         let allow_off = model.products.contains(&0x1BAB);
         let sleep = Register::KeyboardSleep { allow_off };
-        if let Some(value) = read(sleep, wire, limit)? {
+        if let Some(value) = optional(read(sleep, wire, &group()))? {
             let mut choices: Vec<_> = TIMES
                 .into_iter()
                 .filter(|minutes| *minutes >= minimum)
@@ -176,7 +182,7 @@ impl Settings {
         }
         // The K70 CORE TKL also needs an undocumented second performance register. Leave that pair together.
         if !model.products.contains(&0x2B02)
-            && let Some([mask @ 0..=15]) = ask::<1>(wire, 0x4A, limit)?
+            && let Some([mask @ 0..=15]) = optional(ask::<1>(wire, 0x4A, &group()))?
         {
             for mut item in items_of(&Setting::WindowsLock) {
                 let Some(Register::Bit(0x4A, bit)) = item.register else { continue };
@@ -185,13 +191,13 @@ impl Settings {
                 items.push(item);
             }
         }
-        if model.products.contains(&0x1BAB) && matches!(ask::<1>(wire, 0xC5, limit)?, Some([0 | 1])) {
-            items.extend(offered(&Setting::AutoBrightness, wire, limit)?);
+        if model.products.contains(&0x1BAB) && matches!(optional(ask::<1>(wire, 0xC5, &group()))?, Some([0 | 1])) {
+            items.extend(optional(offered(&Setting::AutoBrightness, wire, &group()))?);
         }
         if model.products.iter().any(|pid| matches!(pid, 0x2B0F | 0x2B21)) {
-            let keys = flash_keys(model, wire, limit)?;
+            let keys = optional(flash_keys(model, wire, &group()))?;
             if !keys.is_empty() {
-                let tap = offered(&Setting::FlashTap, wire, limit)?;
+                let tap = optional(offered(&Setting::FlashTap, wire, &group()))?;
                 if !tap.is_empty() {
                     items.extend(tap);
                     items.extend(keys);
@@ -203,6 +209,18 @@ impl Settings {
             item.option.id.insert_str(0, "wireless.");
         }
         Ok(Self { items })
+    }
+
+    /// Preserve the original defaults, the live lock indicator and any unanswered groups.
+    pub fn refresh_keyboard(&mut self, fresh: Self) -> Vec<Item> {
+        for item in &fresh.items {
+            if let Some(old) = self.items.iter_mut().find(|old| old.option.id == item.option.id) {
+                old.option.value.clone_from(&item.option.value);
+            } else {
+                self.items.push(item.clone());
+            }
+        }
+        fresh.items
     }
 
     /// Asks the device for everything that its model has. It answers in its own mode as well, so nothing changes for the user.
@@ -287,6 +305,11 @@ impl Settings {
 
     pub fn find(&self, id: &str) -> Option<&Item> {
         self.items.iter().find(|item| item.option.id == id)
+    }
+
+    pub fn flash_collision(&self, register: Register, value: &OptionValue) -> bool {
+        let Register::FlashKey(address, allowed) = register else { return false };
+        self.items.iter().any(|item| item.register == Some(Register::FlashKey(address ^ 1, allowed)) && item.option.value == *value)
     }
 
     /// After it has been written, or if there is nothing to write.

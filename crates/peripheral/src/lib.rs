@@ -103,6 +103,33 @@ const RESTORES: usize = 4;
 // Bound the wear history even when the same USB port keeps changing identity.
 const MAX_SETTINGS: usize = 4096;
 
+/// Shared by the family and devices whose options arrive after open.
+struct Restores {
+    entries: Mutex<HashMap<(String, String), Vec<Instant>>>,
+    window: Duration,
+}
+
+impl Restores {
+    fn may_restore(&self, device: &str, option: &str) -> bool {
+        let mut restored = lock(&self.entries);
+        let key = (device.into(), option.into());
+        if restored.len() >= MAX_SETTINGS && !restored.contains_key(&key) {
+            restored.retain(|_, times| times.last().is_some_and(|time| time.elapsed() < self.window));
+            // Dropping a live record could allow more than four writes.
+            if restored.len() >= MAX_SETTINGS {
+                return false;
+            }
+        }
+        let times = restored.entry(key).or_default();
+        times.retain(|time| time.elapsed() < self.window);
+        let may = times.len() < RESTORES;
+        if may {
+            times.push(Instant::now());
+        }
+        may
+    }
+}
+
 /// Register it for lights, for keys and as a meter.
 pub struct PeripheralFamily {
     hid: Arc<dyn HidSystem>,
@@ -111,8 +138,10 @@ pub struct PeripheralFamily {
     units: Places<Unit>,
     receivers: Places<Receiver>,
     sabres: Places<sabre::Meter>,
+    /// Keep an existing ID while its origin remains present, including when a twin arrives or leaves.
+    names: Mutex<HashMap<String, String>>,
     /// When a kept setting was last put back without the user having touched it, by the ids of the device and the setting.
-    restored: Mutex<HashMap<(String, String), Vec<Instant>>>,
+    restored: Arc<Restores>,
 }
 
 /// One place for each open or opening device. Whoever opens it holds the place meanwhile, so nobody opens it twice.
@@ -140,6 +169,14 @@ struct Spot {
     origin: String,
     place: String,
     what: What,
+}
+
+impl Spot {
+    fn events_changed(&self, unit: &Unit) -> bool {
+        unit.model.has_keys()
+            && matches!((&unit.link, &self.what),
+            (Link::Cable { events: before }, What::Cable { events: now, .. }) if before != now)
+    }
 }
 
 enum What {
@@ -178,7 +215,8 @@ impl PeripheralFamily {
             units: Places(Mutex::default()),
             receivers: Places(Mutex::default()),
             sabres: Places(Mutex::default()),
-            restored: Mutex::default(),
+            names: Mutex::default(),
+            restored: Arc::new(Restores { entries: Mutex::default(), window: pace.restore }),
         }
     }
 
@@ -226,9 +264,25 @@ impl PeripheralFamily {
             let found = Found { id: format!("{prefix}:{key}"), name: name.into(), parent: None, is_tested };
             spots.push(Spot { found, origin: info.path.clone(), place: place(info), what });
         }
-        tell_apart(&mut spots);
-        for receiver in self.receivers.all() {
-            let Some(own) = spots.iter().find(|spot| spot.origin == receiver.origin).filter(|_| receiver.is_open()) else { continue };
+        let receivers = self.receivers.all();
+        for receiver in &receivers {
+            if let Some(Spot { what: What::Receiver { events: Some(events), .. }, .. }) =
+                spots.iter().find(|spot| spot.origin == receiver.origin)
+            {
+                receiver.listen(&*self.hid, events);
+            }
+        }
+        let mut names = lock(&self.names);
+        tell_apart(&mut spots, &names);
+        let cables = spots.len();
+        for receiver in receivers {
+            let Some(own) = spots
+                .iter()
+                .find(|spot| spot.origin == receiver.origin && spot.found.id == receiver.identity().id)
+                .filter(|_| receiver.is_open())
+            else {
+                continue;
+            };
             let (parent, at) = (own.found.id.clone(), own.place.clone());
             for child in receiver.children() {
                 let (number, model) = (child.number, child.model);
@@ -244,7 +298,8 @@ impl PeripheralFamily {
                 spots.push(Spot { found, origin: format!("{}#{number}", receiver.origin), place: format!("{at}-{number}"), what });
             }
         }
-        tell_apart(&mut spots);
+        tell_apart(&mut spots[cables..], &names);
+        *names = spots.iter().map(|spot| (spot.origin.clone(), spot.found.id.clone())).collect();
         spots.sort_by(|a, b| a.found.id.cmp(&b.found.id));
         Ok(spots)
     }
@@ -257,19 +312,26 @@ impl PeripheralFamily {
 
     /// Whatever has been unplugged must not stay open, and neither must a mouse behind its receiver that is at the cable now.
     fn let_go_of_missing(&self, spots: &[Spot]) {
-        let is_there = |origin: &str| spots.iter().any(|spot| spot.origin == origin);
+        let is_there = |origin: &str, id: &str| spots.iter().any(|spot| spot.origin == origin && spot.found.id == id);
         for unit in self.units.all() {
             match unit.link {
                 // If Windows was wrong about that, it gets its goodbye.
-                Link::Cable { .. } if !is_there(&unit.origin) => unit.end(),
-                Link::Radio { .. } if spots.iter().any(|spot| spot.found.id == unit.id && spot.what.is_by_cable()) => unit.fail(),
+                Link::Cable { .. } if !is_there(&unit.origin, &unit.id) => unit.end(),
+                Link::Cable { .. } if spots.iter().any(|spot| spot.origin == unit.origin && spot.events_changed(&unit)) => unit.end(),
+                Link::Radio { .. }
+                    if spots.iter().any(|spot| {
+                        (spot.found.id == unit.id && spot.what.is_by_cable()) || (spot.origin == unit.origin && spot.found.id != unit.id)
+                    }) =>
+                {
+                    unit.fail()
+                }
                 _ => {}
             }
         }
-        for receiver in self.receivers.all().iter().filter(|receiver| !is_there(&receiver.origin)) {
+        for receiver in self.receivers.all().iter().filter(|receiver| !is_there(&receiver.origin, &receiver.identity().id)) {
             receiver.end();
         }
-        for meter in self.sabres.all().iter().filter(|meter| !is_there(meter.origin())) {
+        for meter in self.sabres.all().iter().filter(|meter| !is_there(meter.origin(), &meter.identity().id)) {
             meter.close();
         }
     }
@@ -279,8 +341,13 @@ impl PeripheralFamily {
         let mut held = lock_within(&place, limit)?;
         let Some(spot) = self.scan()?.into_iter().find(|spot| spot.found.id == id && spot.what.fits(role)) else { return Ok(None) };
         let known = held.upgrade();
-        if let Some(old) = known.as_ref().filter(|old| old.origin != spot.origin) {
-            old.fail();
+        if let Some(old) = &known {
+            if old.origin != spot.origin {
+                old.fail();
+            } else if spot.events_changed(old) || (role != Role::Meter && old.dpi_available(limit)?) {
+                // A meter or idle key worker can outlive the initial, incomplete USB scan or DPI query.
+                old.end();
+            }
         }
         let (unit, is_new) = match known.filter(|unit| unit.origin == spot.origin && unit.join()) {
             Some(unit) => (unit, false),
@@ -338,6 +405,7 @@ impl PeripheralFamily {
 
     /// What the user has set before. Whatever the device has already is not written again.
     fn restore(&self, unit: &Unit, wanted: &Options, limit: &Limit) -> DeviceResult<()> {
+        unit.remember_wireless(wanted, &self.restored);
         let mut options = unit.options();
         // After a new polling rate, some of them leave and come back.
         options.sort_by_key(|option| option.id == RATE);
@@ -355,22 +423,7 @@ impl PeripheralFamily {
     }
 
     fn may_restore(&self, device: &str, option: &str) -> bool {
-        let mut restored = lock(&self.restored);
-        let key = (device.into(), option.into());
-        if restored.len() >= MAX_SETTINGS && !restored.contains_key(&key) {
-            restored.retain(|_, times| times.last().is_some_and(|time| time.elapsed() < self.pace.restore));
-            // Dropping a live record could allow more than four writes.
-            if restored.len() >= MAX_SETTINGS {
-                return false;
-            }
-        }
-        let times = restored.entry(key).or_default();
-        times.retain(|time| time.elapsed() < self.pace.restore);
-        let may = times.len() < RESTORES;
-        if may {
-            times.push(Instant::now());
-        }
-        may
+        self.restored.may_restore(device, option)
     }
 
     fn open_receiver(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<Receiver>>> {
@@ -400,7 +453,7 @@ impl PeripheralFamily {
         all().filter(|model| role.fits(model, true)).flat_map(|model| model.products).copied().collect()
     }
 
-    fn open_sabre(&self, id: &str, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
+    fn open_sabre(&self, id: &str, options: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn MeterDevice>>> {
         let place = self.sabres.of(id);
         let mut held = lock_within(&place, limit)?;
         let Some(spot) = self.scan()?.into_iter().find(|spot| spot.found.id == id) else { return Ok(None) };
@@ -411,7 +464,7 @@ impl PeripheralFamily {
             }
             old.close();
         }
-        let meter = Arc::new(sabre::Meter::new(spot.found, self.hid.open(&info)?, model));
+        let meter = Arc::new(sabre::Meter::new(spot.found, self.hid.open(&info)?, model, options, self.restored.clone()));
         *held = Arc::downgrade(&meter);
         Ok(Some(meter))
     }
@@ -473,7 +526,7 @@ impl Family<dyn MeterDevice> for PeripheralFamily {
             return Ok(self.open_receiver(id, options, limit)?.map(|receiver| receiver as Arc<dyn MeterDevice>));
         }
         if id.starts_with("sabre:") {
-            return self.open_sabre(id, limit);
+            return self.open_sabre(id, options, limit);
         }
         Ok(self.open_job(Role::Meter, id, options, limit)?.map(|share| share as Arc<dyn MeterDevice>))
     }
@@ -516,12 +569,17 @@ fn place(info: &HidInfo) -> String {
         .map_or_else(|| info.place(), str::to_ascii_lowercase)
 }
 
-/// Several with the same id get their places added.
-fn tell_apart(spots: &mut [Spot]) {
+/// Start ambiguous groups with location IDs. A later arrival must not rename an existing device.
+fn tell_apart(spots: &mut [Spot], previous: &HashMap<String, String>) {
     let ids: Vec<_> = spots.iter().map(|spot| spot.found.id.clone()).collect();
     for spot in spots {
-        if ids.iter().filter(|id| **id == spot.found.id).count() > 1 {
-            spot.found.id = format!("{}@{}", spot.found.id, spot.place);
+        let old = previous.get(&spot.origin);
+        if old == Some(&spot.found.id) {
+            continue;
+        }
+        let located = format!("{}@{}", spot.found.id, spot.place);
+        if old == Some(&located) || ids.iter().filter(|id| **id == spot.found.id).count() > 1 {
+            spot.found.id = located;
         }
     }
 }

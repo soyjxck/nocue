@@ -2,5 +2,5 @@
 mod behavior;
 mod concurrency;
 mod failures;
-mod fake;
+pub(super) mod fake;
 mod lighting;

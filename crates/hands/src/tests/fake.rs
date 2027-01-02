@@ -12,7 +12,7 @@ use std::{
 };
 
 use nocue_core::{
-    config::NoCueConfig,
+    config::{ConfigRules, NoCueConfig},
     ipc::{Reply, Request, Response, ServiceClient, ServiceEvent},
     key::{KeyChange, KeyNews, Press},
 };
@@ -178,17 +178,25 @@ impl ServiceClient for Client {
         panic!("the app owns the pipe")
     }
     fn call(&self, request: Request, file: Option<Vec<u8>>) -> Result<Reply, String> {
-        assert!(file.is_none());
+        assert_eq!(file.is_some(), matches!(request, Request::RestoreIfUnchanged(_)));
         lock(&self.calls).push(request.clone());
         match request {
             Request::Hands(_) => return Ok((Response::Done, None)),
             Request::Config => {
+                let seen = lock(&self.config).clone();
                 if let Some(pause) = lock(&self.pause_config).take() {
                     pause.recv_timeout(LONG).unwrap();
                 }
+                return Ok((Response::Config(seen), None));
             }
-            Request::SetLighting(lighting) => lock(&self.config).lighting = lighting,
-            Request::SetCooling(cooling) => lock(&self.config).cooling = cooling,
+            Request::Adjust(change) => change.apply(&mut lock(&self.config)),
+            Request::RestoreIfUnchanged(config) => {
+                let mut current = lock(&self.config);
+                if file != Some(nocue_engine::Rules.to_json(&current).into_bytes()) {
+                    return Err(nocue_core::ipc::RESTORE_CONFLICT.to_owned());
+                }
+                *current = config;
+            }
             _ => panic!("unexpected request"),
         }
         Ok((Response::Config(lock(&self.config).clone()), None))

@@ -174,8 +174,9 @@ fn driver(device: &Endpoint, profile: Preset<'_>, listening: &mut bool) -> Resul
         |preview| {
             println!("{}\n{preview}", label(&device.name));
             println!("This changes the device EQ for all playback. Turn down the volume and close other sound tools.");
-            println!("Press Enter when finished to restore it. Unplugging or force-quitting can leave the EQ changed.");
-            Ok(prompt("Type APPLY to continue or press Enter to cancel:")?.trim() == "APPLY" && !guard.cancelled())
+            println!("Press Enter to restore the EQ before signing out or shutting down.");
+            println!("Unplugging, force-quitting or a forced shutdown can leave the EQ changed.");
+            Ok(prompt("Type APPLY to continue or press Enter to cancel:")?.trim() == "APPLY" && guard.begin())
         },
         || {
             println!("Driver EQ is active. Press Enter to restore the original settings.");

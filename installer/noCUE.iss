@@ -6,7 +6,7 @@
   #define Licenses "..\artifacts\package\licenses.txt"
 #endif
 #ifndef ProductVersion
-  #define ProductVersion "0.5.1"
+  #define ProductVersion "0.6.0"
 #endif
 #define PawnHash "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
 #define ServiceHash GetSHA256OfFile(Stage + "\nocue-service.exe")
@@ -30,7 +30,7 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
-RestartApplications=no
+RestartApplications=yes
 UninstallDisplayIcon={app}\noCUE.exe
 SetupIconFile=..\crates\app\assets\noCUE.ico
 OutputDir=..\artifacts\package
@@ -46,16 +46,25 @@ Name: "icue"; Description: "Don't start iCUE with Windows, or it takes the coole
 
 [Files]
 Source: "{#Stage}\nocue-service.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\noCUE.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\nocuectl.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\nocue-eq.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\nocue-audio.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\noCUE.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#Stage}\nocuectl.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#Stage}\nocue-eq.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#Stage}\nocue-audio.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+#ifdef PackageFiles
+; tools/package.ps1 uses the same list with links to the tagged sources in the guides.
+#include PackageFiles
+#else
 Source: "..\tools\firmware_report.py"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\crates\known\devices.csv"; DestDir: "{app}\crates\known"; Flags: ignoreversion
+Source: "..\crates\board\modules\COPYING"; DestDir: "{app}\crates\board\modules"; Flags: ignoreversion
+Source: "..\crates\app\ui\fonts\OFL-HostGrotesk.txt"; DestDir: "{app}\crates\app\ui\fonts"; Flags: ignoreversion
 Source: "..\crates\psu\README.md"; DestDir: "{app}\crates\psu"; Flags: ignoreversion
 Source: "..\crates\board\README.md"; DestDir: "{app}\crates\board"; Flags: ignoreversion
 Source: "..\crates\ctl\README.md"; DestDir: "{app}\crates\ctl"; Flags: ignoreversion
 Source: "..\docs\DEVELOPMENT.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\LINUX.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\RELEASING.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\docs\releases\0.6.0.md"; DestDir: "{app}\docs\releases"; Flags: ignoreversion
 Source: "..\docs\BLOCKERS.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\docs\images\key-assignments.png"; DestDir: "{app}\docs\images"; Flags: ignoreversion
 Source: "..\docs\CONTROL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
@@ -66,11 +75,12 @@ Source: "..\docs\USB.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\docs\OPENLINKHUB.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\docs\COMMANDER-CORE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 #include "integrations.iss"
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 #ifdef FanPlugin
 Source: "{#FanPlugin}"; DestDir: "{app}\integrations\fan-control"; Flags: ignoreversion
 #endif
-Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
-Source: "..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Licenses}"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]
@@ -85,6 +95,7 @@ Name: "{commonprograms}\noCUE"; Filename: "{app}\noCUE.exe"; WorkingDir: "{app}"
 Name: "{commonprograms}\noCUE Audio"; Filename: "{app}\nocue-audio.exe"; WorkingDir: "{app}"
 
 [Run]
+; Restart Manager restores the tray. A second launch shows that instance's window.
 Filename: "{app}\noCUE.exe"; Description: "Open noCUE"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
@@ -276,17 +287,60 @@ begin
   Result := Ord(not IsDone);
 end;
 
+{ Only uninstall needs this. AppMutex would block upgrades started by the tray itself. }
+procedure CloseTray();
+var
+  Window: HWND;
+  Attempt: Integer;
+begin
+  while CheckForMutexes('Local\noCUE.App') do
+  begin
+    Window := FindWindowByClassName('noCUE.App');
+    { The hidden window handles WM_ENDSESSION with ENDSESSION_CLOSEAPP. }
+    if Window <> 0 then
+      PostMessage(Window, $0016, 1, 1);
+    for Attempt := 1 to 100 do
+    begin
+      if not CheckForMutexes('Local\noCUE.App') then Exit;
+      Sleep(100);
+    end;
+    if UninstallSilent then Abort;
+    if SuppressibleMsgBox('Choose Quit from the noCUE tray icon, then retry. Cancel leaves noCUE installed.',
+      mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then Abort;
+  end;
+end;
+
+procedure RemoveSettings();
+var
+  Roaming, Local: String;
+  Failed: Boolean;
+begin
+  { An elevated uninstall can be running under a different Windows account. }
+  Roaming := ExpandConstant('{userappdata}\noCUE');
+  Local := ExpandConstant('{localappdata}\noCUE');
+  if SuppressibleMsgBox('Keep noCUE settings and pictures for a future installation?' + #13#10#13#10 +
+    'No removes shared settings and pictures. It also deletes both folders below, including key assignments, ' +
+    'recording preferences and downloaded installers.' + #13#10 + Roaming + #13#10 + Local + #13#10#13#10 +
+    'Other Windows accounts keep their own files and sign-in settings.', mbConfirmation, MB_YESNO, IDYES) <> IDNO then Exit;
+  Failed := Command('purge') <> 0;
+  if DirExists(Roaming) and not DelTree(Roaming, True, True, True) then Failed := True;
+  if DirExists(Local) and not DelTree(Local, True, True, True) then Failed := True;
+  if Failed then
+    SuppressibleMsgBox('Some files could not be removed. Check the noCUE folders in ProgramData and AppData.',
+      mbError, MB_OK, IDOK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  CloseTray();
   if not StopService(ServicePath()) then
     RaiseException('Could not confirm safe cooling. Check the cooler and retry.');
   if Command('uninstall' + Anyway) <> 0 then
     RaiseException('Could not remove the noCUE service. Check Windows Services.');
   RestoreIcueStartup();
-  if SuppressibleMsgBox('Keep noCUE settings and pictures for a future installation?', mbConfirmation,
-    MB_YESNO, IDYES) = IDNO then
-    if Command('purge') <> 0 then
-      SuppressibleMsgBox('Some settings could not be removed. Check the noCUE folder in ProgramData.', mbError, MB_OK, IDOK);
+  RegDeleteValue(HKCU, RunKey, 'noCUE');
+  RegDeleteValue(HKCU, StartupKey, 'noCUE');
+  RemoveSettings();
   RegDeleteKeyIfEmpty(HKLM64, OwnKey);
 end;

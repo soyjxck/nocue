@@ -124,7 +124,39 @@ pub struct Port {
 
 type Temperature<'a> = &'a dyn Fn(&[u8]) -> Option<i16>;
 
+// A file-info reply can have two metadata bytes before its little-endian length.
+// Also support the original length-first layout. Never use a device-provided size to allocate or
+// decide how much to write. Reject a conflicting high word in the overlapping layout.
+fn has_size(reply: &[u8], expected: usize) -> bool {
+    let Ok(size) = u32::try_from(expected) else { return false };
+    let bytes = size.to_le_bytes();
+    reply.get(2..6) == Some(bytes.as_slice()) || (reply.starts_with(&bytes) && reply.iter().skip(4).take(2).all(|&byte| byte == 0))
+}
+
+#[test]
+fn file_info_needs_the_entire_expected_size_in_one_layout() {
+    assert!(has_size(&[0x87, 0, 0, 0], 135));
+    assert!(has_size(&[0x87, 0, 0, 0, 0, 0, 0xfb], 135));
+    assert!(has_size(&[0x52, 0x91, 0x87, 0, 0, 0, 0xfd], 135));
+    assert!(has_size(&[0, 0, 0x50, 1, 0, 0], 336));
+    for malformed in [
+        &[][..],
+        &[0x87, 0, 0],
+        &[0x52, 0x91, 0x87, 0, 0],
+        &[0x52, 0x91, 0x88, 0, 0, 0],
+        &[0x52, 0x91, 0x87, 0, 0, 1],
+        &[0x87, 0, 0, 0, 1, 0],
+        &[0xff; 6],
+    ] {
+        assert!(!has_size(malformed, 135));
+    }
+}
+
 impl Call<'_> {
+    fn preliminary_close(&self, bytes: &[u8]) -> DeviceResult<()> {
+        self.wire.exchange(bytes, false, true, Check::PreliminaryClose, &self.limit).map(|_| ())
+    }
+
     /// A failed final close invalidates discovery or a write, but cannot undo a hot measurement.
     fn access<T>(&self, file: File, measurement: bool, operation: impl FnOnce() -> DeviceResult<T>) -> DeviceResult<T> {
         let h = file.handle as u8;
@@ -149,9 +181,9 @@ impl Call<'_> {
         if stream.is_some_and(|(_, epoch)| epoch == self.wire.route.generation.load(Ordering::Acquire)) {
             return Err(busy());
         }
-        let close = || if keyboard { self.command(&[5, 1, h]) } else { self.command(&[5, 1, h, lo, hi]) };
+        let close = [5, 1, h, lo, hi];
         if !keyboard {
-            close()?;
+            self.preliminary_close(&close)?;
         }
         self.command(&[0xd, h, lo, hi])?;
         let result = operation();
@@ -160,7 +192,7 @@ impl Call<'_> {
         {
             return result;
         }
-        match close() {
+        match self.command(if keyboard { &close[..3] } else { &close }) {
             Err(e) if result.is_ok() && !measurement => Err(e),
             Err(e) if result.is_err() && matches!(e.fault, Fault::ConnectionLost | Fault::Stopped) => Err(e),
             _ => result,
@@ -173,12 +205,12 @@ impl Call<'_> {
         self.access(file, false, || {
             let invalid = || DeviceError::bad_reply("The keyboard returned an incomplete settings table.");
             let reply = self.command(&[9, h])?;
-            if u32::from_le_bytes(*reply.first_chunk().ok_or_else(invalid)?) as usize != size {
+            if !has_size(&reply, size) {
                 return Err(invalid());
             }
             let mut bytes = Vec::with_capacity(size);
             while bytes.len() < size {
-                let part = self.wire.exchange(&[8, h], false, false, Check::One, self.limit)?;
+                let part = self.wire.exchange(&[8, h], false, false, Check::One, &self.limit)?;
                 if part.is_empty() {
                     return Err(invalid());
                 }
@@ -198,12 +230,12 @@ impl Call<'_> {
             let command = if repeat_file { &command[..] } else { &command[..2] };
             let check = temperature.map_or(Check::One, Check::Hotter);
             // A second read of a multi-report file advances its cursor, so never retry one in place.
-            let reply = self.wire.exchange(command, false, !link, check, self.limit)?;
+            let reply = self.wire.exchange(command, false, !link, check, &self.limit)?;
             let mut data = file.decode(reply)?;
             if link && matches!(file, File::DEVICES | File::LINK_SPEEDS | File::TEMPERATURES) {
                 // lsh.go read asks for a second report without a repeated type. Only the chain
                 // can exceed the first report. A failed continuation cannot undo a measured value.
-                match self.wire.exchange(command, false, false, Check::One, self.limit) {
+                match self.wire.exchange(command, false, false, Check::One, &self.limit) {
                     Ok(rest) => data.extend(rest),
                     Err(_) if measurement && file != File::DEVICES => {}
                     Err(e) => return Err(e),
@@ -322,7 +354,7 @@ impl Call<'_> {
             // setupCommanderDuo leaves the controller 100 ms before the reset.
             let end = std::time::Instant::now() + Duration::from_millis(100);
             while std::time::Instant::now() < end {
-                self.wire.check(self.limit)?;
+                self.wire.check(&self.limit)?;
                 std::thread::sleep(self.limit.remaining().min(Duration::from_millis(5)));
             }
         }
@@ -336,12 +368,11 @@ impl Call<'_> {
     /// trusting a possible data type as a report count. Zero is a valid empty receiver.
     pub fn paired(&mut self) -> DeviceResult<Vec<u8>> {
         let _turn = self.acquire()?;
-        let close = || self.command(&[5, 1, 0]);
-        close()?;
+        self.preliminary_close(&[5, 1, 0])?;
         self.command(&[0xd, 0, 0x24])?;
         let result = (|| {
             self.command(&[9, 0, 0x24])?;
-            let next = || self.wire.exchange(&[8, 0, 0x24], false, false, Check::One, self.limit);
+            let next = || self.wire.exchange(&[8, 0, 0x24], false, false, Check::One, &self.limit);
             let mut first = next()?;
             let n = first.get(2).copied().filter(|&v| v <= 7).ok_or_else(|| DeviceError::bad_reply("Invalid receiver list length."))?;
             for _ in 1..n {
@@ -352,7 +383,7 @@ impl Call<'_> {
         if result.as_ref().is_err_and(|e: &DeviceError| e.is_lost() || e.fault == Fault::Stopped) {
             return result;
         }
-        close()?;
+        self.command(&[5, 1, 0])?;
         result
     }
 }
@@ -379,12 +410,12 @@ impl Wire {
         };
         let bytes = file.encode(data)?;
         let epoch = self.route.generation.load(Ordering::Acquire);
-        let step = |command: &[u8]| -> DeviceResult<bool> {
+        let step = |command: &[u8], check| -> DeviceResult<bool> {
             let Some(_turn) = self.turn(Duration::from_millis(10), true, limit)? else { return Ok(false) };
             if !self.route.software.load(Ordering::Acquire) || self.route.generation.load(Ordering::Acquire) != epoch {
                 return Ok(false);
             }
-            self.exchange(command, true, false, Check::One, limit)?;
+            self.exchange(command, true, false, check, limit)?;
             Ok(true)
         };
         // A partially delivered frame invalidates the stream. Open a clean one on the next try.
@@ -392,14 +423,14 @@ impl Wire {
         // handle, as in the measured v1 protocol. Interrupting an unrelated speed file is unsafe.
         if stream.take() != Some((file, epoch)) {
             let [lo, hi] = file.id.to_le_bytes();
-            if !step(&[5, 1, h])? || !step(&[0xd, h, lo, hi])? {
+            if !step(&[5, 1, h], Check::PreliminaryClose)? || !step(&[0xd, h, lo, hi], Check::One)? {
                 return Ok(false);
             }
         }
         for (index, chunk) in bytes.chunks(self.chunk_size()).enumerate() {
             let mut packet = vec![if index == 0 { 6 } else { 7 }, h];
             packet.extend(chunk);
-            if !step(&packet)? {
+            if !step(&packet, Check::One)? {
                 return Ok(false);
             }
         }

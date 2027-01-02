@@ -43,7 +43,11 @@ fn header(version: u32, size: u32) -> Vec<u8> {
 
 fn device(bus: i32) -> Fake {
     let mut device = header(40, 120);
+    device[16..20].copy_from_slice(&40u32.to_le_bytes());
+    device[24..28].copy_from_slice(&60u32.to_le_bytes());
     device[28..32].copy_from_slice(&bus.to_le_bytes());
+    device[40..46].copy_from_slice(b"Model1");
+    device[60..67].copy_from_slice(b"serial1");
     Fake { device, ..Default::default() }
 }
 
@@ -60,7 +64,7 @@ fn report(samples: &[i16]) -> Vec<u8> {
 #[test]
 fn nvme_and_non_rotating_ata_only() {
     let mut nvme = device(BusTypeNvme.0);
-    assert_eq!(solid_state(&nvme), Some(Ssd::Nvme));
+    assert_eq!(solid_state(&nvme).map(|(kind, _)| kind), Some(Ssd::Nvme));
     assert_eq!(*nvme.queries.borrow(), [StorageDeviceProperty]);
     nvme.device[10] = 1;
     assert_eq!(solid_state(&nvme), None);
@@ -72,7 +76,7 @@ fn nvme_and_non_rotating_ata_only() {
         let mut drive = device(bus.0);
         assert_eq!(solid_state(&drive), None);
         drive.penalty = header(12, 12);
-        assert_eq!(solid_state(&drive), Some(Ssd::Ata));
+        assert_eq!(solid_state(&drive).map(|(kind, _)| kind), Some(Ssd::Ata));
         drive.penalty[8] = 1;
         assert_eq!(solid_state(&drive), None);
         drive.penalty.truncate(8);
@@ -95,13 +99,13 @@ fn hottest_sensor_omits_sentinels_and_invalid_temperatures() {
 #[test]
 fn nvme_controller_only_has_a_separate_id_and_sata_never_reads_its_adapter() {
     let mut disk = Fake { temperatures: report(&[40, 57]), controller: report(&[60]), ..Default::default() };
-    let (info, value) = reading(4, &disk, Ssd::Nvme).unwrap();
-    assert_eq!((info.id.as_str(), value), ("ssd.4.temperature", 57.0));
+    let (info, value) = reading(4, 9, &disk, Ssd::Nvme).unwrap();
+    assert_eq!((info.id, value), (format!("ssd.d{:032x}.temperature", 9), 57.0));
     disk.temperatures.clear();
-    assert!(reading(4, &disk, Ssd::Ata).is_none());
+    assert!(reading(4, 9, &disk, Ssd::Ata).is_none());
     assert!(!disk.queries.borrow().contains(&StorageAdapterTemperatureProperty));
-    let (info, value) = reading(4, &disk, Ssd::Nvme).unwrap();
-    assert_eq!((info.id.as_str(), value), ("ssd.4.controller.temperature", 60.0));
+    let (info, value) = reading(4, 9, &disk, Ssd::Nvme).unwrap();
+    assert_eq!((info.id, value), (format!("ssd.d{:032x}.controller.temperature", 9), 60.0));
 }
 
 #[test]
@@ -120,7 +124,7 @@ fn invalid_length_count_or_version_never_yields_a_partial_reading() {
 }
 
 #[test]
-fn dropping_the_source_wakes_the_idle_worker_and_releases_its_drives() {
+fn the_worker_closes_each_drive_before_publishing_its_reading() {
     struct Tracked(Fake, Sender<()>);
     impl Disk for Tracked {
         fn query(&self, property: STORAGE_PROPERTY_ID, buf: &mut [u8]) -> Option<usize> {
@@ -134,19 +138,60 @@ fn dropping_the_source_wakes_the_idle_worker_and_releases_its_drives() {
     }
 
     let (closed, events) = mpsc::channel();
-    let drives = Drives::with_discovery(move || {
-        let mut ssd = device(BusTypeNvme.0);
-        ssd.temperatures = report(&[32, 47]);
-        std::iter::once((5, Tracked(ssd, closed.clone())))
-    })
+    let drives = Drives::with_discovery(
+        || vec![5],
+        move |number| {
+            assert_eq!(number, 5);
+            let mut ssd = device(BusTypeNvme.0);
+            ssd.temperatures = report(&[32, 47]);
+            Some(Tracked(ssd, closed.clone()))
+        },
+    )
     .unwrap();
     let timeout = Duration::from_secs(2);
     let (_, sample) = drives.reports.recv_timeout(timeout).unwrap();
     assert_eq!(sample.len(), 1);
-    assert_eq!((sample[0].0.id.as_str(), sample[0].1), ("ssd.5.temperature", 47.0));
-    assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
-    drop(drives);
-    assert_eq!(events.recv_timeout(timeout), Ok(()));
+    assert_eq!((sample[0].0.name.as_str(), sample[0].1), ("SSD 5 temperature (hottest)", 47.0));
+    assert_eq!(events.try_recv(), Ok(()));
+}
+
+#[test]
+fn identifiers_survive_a_restart_and_disk_renumbering_and_reject_duplicates() {
+    let now = Instant::now();
+    let disk = |hot| {
+        let mut ssd = device(BusTypeNvme.0);
+        ssd.device[66] = if hot { b'A' } else { b'B' };
+        ssd.temperatures = report(&[if hot { 78 } else { 31 }]);
+        Some(ssd)
+    };
+    let mut inventory = Inventory::default();
+    let (_, first) = inventory.sample(now, || vec![0, 1], |number| disk(number == 0));
+    let id = &first.iter().find(|(_, t)| *t == 78.0).unwrap().0.id;
+    assert!(!id.contains("serial") && !id.contains("Model1"));
+    let (_, swapped) = inventory.sample(now + INTERVAL, || panic!("too soon to rescan"), |number| disk(number == 1));
+    let (_, restarted) = Inventory::default().sample(now, || vec![1, 0], |number| disk(number == 1));
+    for samples in [swapped, restarted] {
+        let (info, value) = samples.iter().find(|(info, _)| &info.id == id).unwrap();
+        assert!(info.name.starts_with("SSD 1 "));
+        assert_eq!(*value, 78.0);
+    }
+    let (_, duplicates) = inventory.sample(now + RESCAN, || vec![0, 1], |_| disk(true));
+    assert!(duplicates.is_empty());
+}
+
+#[test]
+fn absent_or_broken_descriptor_strings_cannot_become_a_disk_number_alias() {
+    for offset in [0_u32, 7, 100, 120, u32::MAX] {
+        let mut disk = device(BusTypeNvme.0);
+        disk.device[24..28].copy_from_slice(&offset.to_le_bytes());
+        assert_eq!(solid_state(&disk), None);
+    }
+    let mut disk = device(BusTypeNvme.0);
+    disk.device[60..].fill(b'A');
+    assert_eq!(solid_state(&disk), None);
+    disk.device[60..].fill(b'0');
+    disk.device[70] = 0;
+    assert_eq!(solid_state(&disk), None);
 }
 
 #[test]

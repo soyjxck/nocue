@@ -30,6 +30,11 @@ pub(crate) fn available(session: &Session, state: &SystemState) -> Result<(), &'
         return Err("Assign fans to at least one case group and one radiator group first.");
     }
     if !measured(state, ids::CPU_GPU_TEMPERATURE) {
+        if cfg!(windows) && !measured(state, ids::CPU_TEMPERATURE) && session.info().is_some_and(|info| !info.memory_driver_installed) {
+            return Err(
+                "The CPU temperature needs the PawnIO driver. Run noCUE Setup again and choose it, or pick another sensor in Cooling.",
+            );
+        }
         return Err("Waiting for CPU and GPU temperatures. You can still choose a different sensor in Cooling.");
     }
     for group in groups.iter().filter(|g| !g.fans.is_empty()) {
@@ -110,4 +115,26 @@ pub(crate) fn create(cx: &mut Cx<'_>) {
             cx.shell.tell("Select the new profile in Cooling when you want to use it.", now);
         });
     });
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn a_missing_driver_is_distinguished_from_waiting_for_a_sensor() {
+    use nocue_core::ipc::{Request, Response, ServiceEvent, ServiceInfo};
+    use std::time::Duration;
+    let mut session = Session::new(Duration::ZERO);
+    session.on_event(ServiceEvent::Connected, Duration::ZERO);
+    for (ticket, request) in session.poll(Duration::ZERO) {
+        let reply = match request {
+            Request::Info => Response::Info(ServiceInfo { version: "test".into(), memory_driver_installed: false, read_only: false }),
+            Request::Config => Response::Config(crate::demo::data::config()),
+            _ => continue,
+        };
+        session.on_answer(ticket, Ok(reply), Duration::ZERO);
+    }
+    let mut state = SystemState::default();
+    assert!(available(&session, &state).unwrap_err().contains("PawnIO"));
+    state.sensors.push(nocue_core::sensor::SensorInfo::new(ids::CPU_TEMPERATURE, "CPU", SensorKind::Temperature));
+    state.values.insert(ids::CPU_TEMPERATURE.into(), 50.0);
+    assert!(available(&session, &state).unwrap_err().starts_with("Waiting"));
 }

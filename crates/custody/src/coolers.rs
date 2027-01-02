@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -19,7 +19,7 @@ use nocue_core::{
 
 use crate::{
     Voice,
-    ledger::{Cooler, Ledger, Seat},
+    ledger::{Cooler, Ledger, Seat, serial},
 };
 
 const CORSAIR: u16 = 0x1b1c;
@@ -91,6 +91,11 @@ pub trait Model: Send + Sync {
     /// The first part of its id, for example "commander-core".
     fn prefix(&self) -> &str;
 
+    /// The port identity to use when there is no usable serial number.
+    fn serialless_id(&self, info: &HidInfo) -> String {
+        info.place()
+    }
+
     fn safety(&self) -> Safety;
 
     /// Takes control, with everything at full speed. `seat.take()` comes right before the first command that may change who decides, and
@@ -141,6 +146,7 @@ pub struct Coolers<M> {
     rounds: Arc<AtomicUsize>,
     /// What the user has allowed or forbidden, by id. `None` as long as nobody can say.
     control: Arc<Mutex<Option<BTreeMap<String, bool>>>>,
+    priority: Arc<OnceLock<fn()>>,
 }
 
 impl<M> Clone for Coolers<M> {
@@ -152,6 +158,7 @@ impl<M> Clone for Coolers<M> {
             ears: self.ears.clone(),
             rounds: self.rounds.clone(),
             control: self.control.clone(),
+            priority: self.priority.clone(),
         }
     }
 }
@@ -159,48 +166,77 @@ impl<M> Clone for Coolers<M> {
 impl<M: Model> Coolers<M> {
     pub fn new(model: M, hid: Arc<dyn HidSystem>) -> Self {
         let model = Arc::new(model);
-        Self { model, hid, ledger: Arc::default(), ears: Arc::default(), rounds: Arc::default(), control: Arc::default() }
+        Self {
+            model,
+            hid,
+            ledger: Arc::default(),
+            ears: Arc::default(),
+            rounds: Arc::default(),
+            control: Arc::default(),
+            priority: Arc::default(),
+        }
     }
 
     /// Known coolers present, all Corsair devices, and whether any cooler could not be tracked.
     fn look(&self) -> DeviceResult<(Vec<Cooler>, Vec<HidInfo>, bool)> {
-        let all = self.hid.enumerate(CORSAIR)?;
+        Ok(self.record(self.hid.enumerate(CORSAIR)?))
+    }
+
+    fn record(&self, all: Vec<HidInfo>) -> (Vec<Cooler>, Vec<HidInfo>, bool) {
         let mut coolers: Vec<_> = all.iter().filter(|info| info.vendor_id == CORSAIR && self.model.is_cooler(info)).cloned().collect();
         // Keep unexamined collections for the way back, but do not let them hide a usable one.
         let is_unknown = |info: &HidInfo| info.input_len == 0 || info.output_len == 0;
         coolers.sort_by_key(is_unknown);
-        let (mut coolers, incomplete) = self.ledger.update(coolers, |info| self.name(info));
+        let (mut coolers, incomplete) = self.ledger.update(coolers, self.model.prefix(), |info| self.model.serialless_id(info));
         // In the order in which they came, whatever Windows makes of it when one was gone for a moment.
         coolers.sort_by_key(|cooler| (is_unknown(&cooler.info), cooler.key));
-        Ok((coolers, all, incomplete && self.model.safety() != Safety::Lasting))
+        (coolers, all, incomplete && self.model.safety() != Safety::Lasting)
     }
 
-    /// The serial number, or where it is plugged in: what its owner has allowed for one must never count for another. A slash belongs to
-    /// whoever names a part of it.
-    fn name(&self, info: &HidInfo) -> String {
-        // Replacing separators with '_' could borrow consent from a real serial
-        // containing '_'. Use the same port identity as a missing serial.
-        let number = info
-            .serial
-            .as_deref()
-            .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '@']) && !s.chars().any(char::is_control))
-            .map_or_else(|| info.place(), str::to_owned);
-        format!("{}:{number}", self.model.prefix())
+    fn is_tested(&self, cooler: &Cooler) -> bool {
+        self.model.is_tested(&cooler.info) && !cooler.shared && self.is_permitted(cooler) == Some(true)
     }
 
     /// `None` if nobody can say.
     fn is_permitted(&self, cooler: &Cooler) -> Option<bool> {
         let control = self.control.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some(answer) = control.as_ref().and_then(|control| control.get(&cooler.id)) {
-            return Some(*answer);
+        let prefix = self.model.prefix();
+        let answer = |id: &str| control.as_ref()?.get(id).copied();
+        let number = serial(&cooler.info);
+        let location = self.model.serialless_id(&cooler.info);
+        let port = format!("{prefix}:{location}");
+        let ours = |id: &str| id.split_once(':').is_some_and(|(family, suffix)| family == prefix && !suffix.contains('@'));
+        // A refusal under the serial must survive a failed descriptor read, including
+        // for a model which normally needs no permission. The converse holds at the port.
+        if answer(&cooler.id) == Some(false) || answer(&port) == Some(false) {
+            return Some(false);
+        }
+        if number.is_none()
+            && control.as_ref().is_some_and(|entries| {
+                entries.iter().any(|(id, may)| {
+                    !may && ((ours(id) && !self.ledger.is_there(id))
+                        || (id.starts_with(&format!("{prefix}:")) && id.ends_with(&format!("@{}", cooler.info.place()))))
+                })
+            })
+        {
+            return Some(false);
+        }
+        if cooler.shared {
+            // An old unsuffixed permission or enumeration-order suffix never chooses a sibling.
+            return Some(cooler.id.ends_with(&format!("@{}", cooler.info.place())) && answer(&cooler.id) == Some(true));
+        }
+        if number.is_some_and(|s| answer(&format!("{prefix}:{s}")) == Some(false)) {
+            return Some(false);
+        }
+        if let Some(answer) = answer(&cooler.id) {
+            return Some(answer);
         }
         if self.model.is_tested(&cooler.info) {
             return Some(true);
         }
         // One that does not say its serial number right now could be the one that its owner has allowed, under another name.
-        let is_ours = |id: &str| id.split_once(':').is_some_and(|(prefix, number)| prefix == self.model.prefix() && !number.contains('@'));
-        let is_missing = |(id, may): (&String, &bool)| *may && is_ours(id) && !self.ledger.is_there(id);
-        let may_be_another = control?.iter().any(is_missing) && cooler.info.serial.is_none();
+        let is_missing = |(id, may): (&String, &bool)| *may && ours(id) && !self.ledger.is_there(id);
+        let may_be_another = control?.iter().any(is_missing) && number.is_none();
         (!may_be_another).then_some(false)
     }
 
@@ -234,7 +270,7 @@ impl<M: Model> Coolers<M> {
         let _ear = self.take_ear(cooler.key);
         let voice = self.voice(cooler, limit)?;
         let seat = self.ledger.seat(cooler.key);
-        let is_tested = self.model.is_tested(&cooler.info);
+        let is_tested = self.is_tested(cooler);
         let situation = Situation { id: &cooler.id, info: &cooler.info, is_tested, all, options };
         let setup = catch_unwind(AssertUnwindSafe(|| self.model.take(voice.clone(), seat.clone(), &situation, limit)))
             .unwrap_or_else(|_| Err(DeviceError::lost("Cooler setup failed.")));
@@ -375,7 +411,7 @@ impl<M: Model> Coolers<M> {
 
     fn look_after_one(&self, id: &str, limit: &Limit) -> Handback {
         // First where it was last seen. Looking for devices takes longer, and Windows could get stuck in it.
-        let of = |coolers: Vec<Cooler>| coolers.into_iter().find(|cooler| cooler.id == id);
+        let of = |coolers: Vec<Cooler>| coolers.into_iter().find(|cooler| cooler.id == id || self.ledger.has_claim(cooler.key, id));
         let last = of(self.ledger.unsafe_ones());
         if let Some(cooler) = &last {
             let result = self.look_after(cooler, Which::Others, limit);
@@ -423,6 +459,9 @@ impl<M: Model> Coolers<M> {
                 }
                 let (tx, c, ask) = (tx.clone(), c.clone(), &ask);
                 let job = move || {
+                    if let Some(priority) = self.priority.get() {
+                        priority();
+                    }
                     let _ = tx.send((ask(&c), c.info));
                 };
                 let started = thread::Builder::new().spawn_scoped(scope, job).is_ok();
@@ -507,7 +546,7 @@ impl<M: Model> Family<dyn CoolingDevice> for Coolers<M> {
         let usable = self.look()?.0.into_iter().filter(|cooler| cooler.info.input_len != 0);
         let found = |cooler: Cooler| Found {
             name: self.model.describe(&cooler.info),
-            is_tested: self.model.is_tested(&cooler.info),
+            is_tested: self.is_tested(&cooler),
             parent: None,
             id: cooler.id,
         };
@@ -527,11 +566,17 @@ impl<M: Model> Family<dyn CoolingDevice> for Coolers<M> {
         if self.is_permitted(cooler) != Some(true) {
             return Err(DeviceError::not_allowed("noCUE has not been allowed to control this cooler."));
         }
+        let _opening =
+            self.ledger.begin(cooler).ok_or_else(|| DeviceError::not_allowed("This cooler is already in use or has changed."))?;
         self.setup(cooler, &all, options, limit).map(Some)
     }
 }
 
 impl<M: Model> CoolerRescue for Coolers<M> {
+    fn set_rescue_priority(&self, priority: fn()) {
+        let _ = self.priority.set(priority);
+    }
+
     fn hand_back(&self, which: Which, limit: &Limit) -> Handback {
         catch_unwind(AssertUnwindSafe(|| self.look_after_all(which, limit))).unwrap_or(Handback::Failed)
     }
@@ -546,7 +591,27 @@ impl<M: Model> CoolerRescue for Coolers<M> {
     }
 
     fn permit(&self, control: Option<&BTreeMap<String, bool>>) {
+        if let Some(control) = control {
+            self.ledger.remember(control.keys(), self.model.prefix());
+        }
         *self.control.lock().unwrap_or_else(PoisonError::into_inner) = control.cloned();
+    }
+
+    fn remember_identities(&self, ids: &std::collections::BTreeSet<String>) {
+        self.ledger.remember(ids.iter(), self.model.prefix());
+    }
+
+    fn confirmed_handbacks(&self) -> Vec<String> {
+        self.ledger.confirmed_handbacks()
+    }
+
+    fn forget_absent(&self, id: &str) -> bool {
+        if self.model.safety() == Safety::Lasting || !id.split_once(':').is_some_and(|(family, _)| family == self.model.prefix()) {
+            return false;
+        }
+        let Ok(all) = self.hid.enumerate_fresh(CORSAIR) else { return false };
+        let (_, _, incomplete) = self.record(all);
+        !incomplete && self.ledger.forget_absent(id)
     }
 
     fn recover(&self, pending: &std::collections::BTreeSet<String>) {

@@ -260,22 +260,6 @@ impl Clients for Processes {
         thread::sleep(time);
         Ok(answer)
     }
-    fn stop_services(&self) -> bool {
-        true
-    }
-    fn find_clients(&self) -> (Vec<Box<dyn Client>>, bool) {
-        (vec![Box::new(Running(self.0.clone()))], true)
-    }
-}
-struct Running(Arc<World>);
-impl Client for Running {
-    fn end(&self) -> bool {
-        self.0.icue.store(false, SeqCst);
-        true
-    }
-    fn is_gone(&self, _: Duration) -> bool {
-        true
-    }
 }
 
 /// Takes every cooler a little after its start, holds on to it, talks to it, and leaves it as it is.
@@ -557,12 +541,8 @@ fn story(seed: u64) -> (Vec<String>, Vec<String>, u32) {
                 world.coolers[cooler].mode.store(1, SeqCst);
             }
             10 | 11 => {
-                world.note("the user presses Close iCUE");
-                let (host, world) = (service.host.clone(), world.clone());
-                thread::spawn(move || {
-                    let ok = host.close_icue();
-                    world.note(format!("Close iCUE -> {ok}"));
-                });
+                world.note("iCUE exits while holding the cooler");
+                world.icue.store(false, SeqCst);
             }
             12 | 13 => {
                 let time = dice.time(500, if look < ms(200) { 6000 } else { 1500 });

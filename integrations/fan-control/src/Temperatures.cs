@@ -48,7 +48,7 @@ internal sealed class Sources
 
     // Remember which inputs existed across reconnects. Losing the hotter
     // device must not quietly turn into an apparently cooler sample.
-    private sealed record Input(string Owner, string Kind, int Max, string? ExpectedName = null);
+    private sealed record Input(string Owner, string? Kind, int Max, string? ExpectedName = null);
     private readonly Dictionary<string, Input> coolant = [];
     private readonly Dictionary<string, Input> supplies = [];
     private readonly HashSet<(string Device, string Key)> fans = [];
@@ -90,7 +90,10 @@ internal sealed class Sources
             string part = sensor.Id[(slash + 1)..];
             if (part == "coolant")
             {
-                string kind = owner.StartsWith("coolit:", StringComparison.Ordinal) ? "accessory" : "cooler";
+                // The XC7 thermometer works independently of controlled coolers.
+                // Its owner switches between screen and lights with the display setting.
+                string? kind = owner.StartsWith("lcd:", StringComparison.Ordinal) ? null :
+                    owner.StartsWith("coolit:", StringComparison.Ordinal) ? "accessory" : "cooler";
                 Remember(coolant, sensor.Id, new(owner, kind, 100));
             }
             else if (owner.StartsWith("link-hub:", StringComparison.Ordinal) &&
@@ -108,7 +111,7 @@ internal sealed class Sources
             foreach (var (id, input) in seen)
             {
                 if (!devices.TryGetValue(input.Owner, out var device) || !device.Connected || device.NeedsConsent ||
-                    device.Kind != input.Kind || (input.Kind == "cooler" && state.Cooling == "disconnected") ||
+                    (input.Kind != null && device.Kind != input.Kind) || (input.Kind == "cooler" && state.Cooling == "disconnected") ||
                     !sensors.TryGetValue(id, out var sensor) || sensor.Kind != "temperature" ||
                     (input.ExpectedName != null && input.ExpectedName != sensor.Name) ||
                     !state.Values.TryGetValue(id, out var data) || data is not double value ||

@@ -2,8 +2,9 @@
 use super::fake::*;
 use crate::{Job, MAX_FILE_BYTES, MAX_JOBS, Play, Step, lock};
 use nocue_core::{
-    ipc::{Request, ServiceEvent},
+    ipc::{Adjustment, Request, ServiceEvent},
     key::{KeyChange::Clicked, KeyJobs, Press::*},
+    scene::Scene,
 };
 use std::{fs, sync::mpsc, thread, time::Duration};
 
@@ -67,19 +68,57 @@ fn profiles_and_lights_change_only_the_requested_setting() {
     target.cooling.active_profile_id = "quiet".into();
     target.lighting.enabled = false;
     assert_eq!(
-        &rig.calls(6)[1..],
+        &rig.calls(4)[1..],
         &[
-            Request::Config,
-            Request::SetCooling(target.cooling.clone()),
-            Request::Config,
-            Request::SetLighting(target.lighting.clone()),
-            Request::Config
+            Request::Adjust(Adjustment::Profile("quiet".into())),
+            Request::Adjust(Adjustment::Lights(false)),
+            Request::Adjust(Adjustment::Profile("deleted".into())),
         ]
     );
+    until(|| !lock(&rig.client.config).lighting.enabled);
     assert_eq!(*lock(&rig.client.config), target);
     rig.key("g4", Clicked);
     until(|| lock(&rig.client.config).lighting.enabled);
     assert!(rig.actions().is_empty());
+}
+
+#[test]
+fn each_setting_uses_its_highest_active_override_and_preserves_the_base() {
+    let rig = Rig::new();
+    rig.set("g1", Job::Lights(false));
+    rig.set("g2", Job::Profile("max".into()));
+    let mut target = lock(&rig.client.config).clone();
+    target.scenes = vec![
+        Scene { id: "a".into(), lighting: Some(Default::default()), profile_id: Some("quiet".into()), ..Default::default() },
+        Scene { id: "b".into(), lighting: Some(Default::default()), ..Default::default() },
+    ];
+    *lock(&rig.client.config) = target.clone();
+    rig.hands.set_scenes(&["a".into(), "b".into()]);
+    rig.connect();
+    rig.key("g1", Clicked);
+    rig.key("g2", Clicked);
+    target.scenes[1].lighting.as_mut().unwrap().enabled = false;
+    target.scenes[0].profile_id = Some("max".into());
+    until(|| *lock(&rig.client.config) == target);
+}
+
+#[test]
+fn a_concurrent_scene_edit_cannot_be_undone_by_a_key() {
+    let rig = Rig::new();
+    rig.set("g1", Job::Lights(false));
+    lock(&rig.client.config).scenes.push(Scene { id: "a".into(), lighting: Some(Default::default()), ..Default::default() });
+    rig.hands.set_scenes(&["a".into()]);
+    let (go, pause) = mpsc::channel();
+    *lock(&rig.client.pause_config) = Some(pause);
+    rig.connect();
+    rig.key("g1", Clicked);
+    assert_eq!(rig.calls(2)[1], Request::Config);
+    lock(&rig.client.config).scenes[0].name = "Edited".into();
+    let target = lock(&rig.client.config).clone();
+    go.send(()).unwrap();
+    rig.hands.set_scenes(&[]);
+    assert!(matches!(rig.calls(4)[2], Request::RestoreIfUnchanged(_)));
+    assert_eq!(*lock(&rig.client.config), target);
 }
 
 #[test]
@@ -88,6 +127,7 @@ fn a_blocked_service_does_not_delay_keys_or_releases_and_old_changes_die_with_th
     rig.set("g1", Job::Lights(false));
     let (go, pause) = mpsc::channel();
     *lock(&rig.client.pause_config) = Some(pause);
+    rig.hands.set_scenes(&["other".into()]);
     rig.connect();
     rig.key("g1", Clicked);
     assert_eq!(rig.calls(2)[1], Request::Config);
@@ -260,6 +300,56 @@ fn invalid_edits_and_failed_writes_do_not_publish_or_partially_replace_a_job() {
     rig.key("g1", Clicked);
     assert_eq!(rig.actions(), [down(NextTrack), up(NextTrack)]);
     assert_eq!(rig.calls(1).len(), 1);
+}
+
+#[test]
+fn broken_key_files_are_refused_before_any_edit_and_a_utf8_mark_is_accepted() {
+    let folder = Folder::new();
+    let good = r#"{"usual":{"kb":{"g1":"nothing","g2":"nothing"}},"scenes":{}}"#;
+    for bytes in [
+        b"".as_slice(),
+        b"[]",
+        b"null",
+        br#"{"usual":"lost"}"#,
+        br#"{"usual":{"kb":{"g1":"nothing",}}}"#,
+        br#"{"usual":{"kb":{"g1":"nothing" "g2":"nothing"}}}"#,
+        b"{\"usual\":{\"\xff\":{}}}",
+        good.trim_end_matches('}').as_bytes(),
+    ] {
+        fs::write(folder.file(), bytes).unwrap();
+        assert!(matches!(crate::storage::read(&folder.0), Err(e) if e.kind() == std::io::ErrorKind::InvalidData));
+        assert_eq!(fs::read(folder.file()).unwrap(), bytes);
+    }
+    fs::write(folder.file(), format!("\u{feff}{good}")).unwrap();
+    let rig = Rig::with(folder);
+    rig.set("g3", Job::Nothing);
+    assert_eq!(crate::storage::read(&rig.folder.0).unwrap().usual["kb"].len(), 3);
+}
+
+#[test]
+fn a_busy_settings_file_is_retried() {
+    let mut attempts = 0;
+    let result = crate::read_settings(|| {
+        attempts += 1;
+        if attempts < 3 { Err(std::io::ErrorKind::WouldBlock.into()) } else { Ok(7) }
+    });
+    assert_eq!(result.unwrap(), 7);
+    assert_eq!(attempts, 3);
+}
+
+#[test]
+fn a_file_from_the_other_platform_is_saved_without_claiming_the_key() {
+    #[cfg(windows)]
+    let target = "/home/me/file with spaces.txt";
+    #[cfg(target_os = "linux")]
+    let target = r"C:\Program Files\Test\example.exe";
+    let rig = Rig::new();
+    let job = Job::Open(target.into());
+    rig.set("g1", job.clone());
+    let jobs = crate::storage::read(&rig.folder.0).unwrap();
+    assert!(jobs.usual["kb"]["g1"] == job);
+    assert!(jobs.effective(&[]).1.is_empty());
+    assert!(crate::job::target_kind(target).is_none());
 }
 
 #[test]

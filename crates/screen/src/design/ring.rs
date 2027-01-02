@@ -28,17 +28,20 @@ pub struct Ring {
     pub glow: f32,
     /// How much of it is filled, from 0 to 1. `None` when there is no reading.
     pub fill: Option<f32>,
-    /// By how many pieces it turns in one round.
+    /// How many times the pattern repeats in one loop.
     pub motion: u8,
 }
 
 impl Ring {
     pub fn draw(&self, canvas: &mut Canvas, phase: u16) {
         let pieces = self.segments.max(1) as f32;
-        let turned = f32::from(self.motion) * f32::from(phase) / f32::from(LOOP) * 360.0 / pieces;
+        let is_closed = self.sweep.abs() >= 360.0;
+        // Only a uniform closed ring looks the same after a turn of one segment.
+        let repeats = is_closed && self.fill == Some(1.0) && self.colors.windows(2).all(|pair| pair[0] == pair[1]);
+        let turn = if repeats { 360.0 / pieces } else { 360.0 };
+        let turned = f32::from(self.motion) * f32::from(phase) / f32::from(LOOP) * turn;
         let middle = [MIDDLE + self.x, MIDDLE + self.y];
         let arc = Arc { middle, radius: self.radius, width: self.thickness, from: self.from + turned - 90.0, sweep: self.sweep };
-        let is_closed = self.sweep.abs() >= 360.0;
         let (whole, filled) = (Line::new(&arc, 1.0), self.fill.map(|fill| Line::new(&arc, fill.max(0.001))));
         let round = TAU * self.radius;
         let light = filled.as_ref().filter(|_| self.glow > 0.0).map(|line| Light::new(self.thickness, line.turns * round));

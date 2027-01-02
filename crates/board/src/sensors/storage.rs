@@ -2,6 +2,7 @@
 use super::{native, record};
 use nocue_core::sensor::{SensorInfo, SensorKind, SensorSource, Values};
 use std::{
+    collections::BTreeMap,
     mem::offset_of,
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     thread,
@@ -40,7 +41,27 @@ enum Ssd {
     Ata,
 }
 
-fn solid_state(disk: &impl Disk) -> Option<Ssd> {
+fn identifier(data: &[u8]) -> Option<u128> {
+    let field = |start: usize| {
+        let offset = u32::from_le_bytes(data.get(start..start + 4)?.try_into().ok()?) as usize;
+        if offset < offset_of!(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) {
+            return None;
+        }
+        let tail = data.get(offset..)?;
+        let bytes = tail.get(..tail.iter().position(|&b| b == 0)?)?.trim_ascii();
+        (!bytes.is_empty() && bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ')).then_some(bytes)
+    };
+    let model = field(offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductIdOffset))?;
+    let serial = field(offset_of!(STORAGE_DEVICE_DESCRIPTOR, SerialNumberOffset))?;
+    if serial.iter().all(|&b| b == b'0') || serial.eq_ignore_ascii_case(b"unknown") {
+        return None;
+    }
+    // Never put a hardware serial into a setting, exported snapshot or diagnostic.
+    let hash = crate::pawn::sha256(&[model, &[0], serial].concat())?;
+    Some(u128::from_be_bytes(hash.get(..16)?.try_into().ok()?))
+}
+
+fn solid_state(disk: &impl Disk) -> Option<(Ssd, u128)> {
     let mut buf = [0; 4096];
     let data = descriptor::<STORAGE_DEVICE_DESCRIPTOR>(disk, StorageDeviceProperty, &mut buf)?;
     if *data.get(offset_of!(STORAGE_DEVICE_DESCRIPTOR, DeviceType))? != 0
@@ -51,13 +72,14 @@ fn solid_state(disk: &impl Disk) -> Option<Ssd> {
     let start = offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType);
     let bus = i32::from_le_bytes(data.get(start..start + 4)?.try_into().ok()?);
     if bus == BusTypeNvme.0 {
-        return Some(Ssd::Nvme);
+        return Some((Ssd::Nvme, identifier(data)?));
     }
     if ![BusTypeAta.0, BusTypeSata.0].contains(&bus) {
         return None;
     }
+    let id = identifier(data)?;
     let penalty = descriptor::<DEVICE_SEEK_PENALTY_DESCRIPTOR>(disk, StorageDeviceSeekPenaltyProperty, &mut buf)?;
-    (*penalty.get(offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty))? == 0).then_some(Ssd::Ata)
+    (*penalty.get(offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty))? == 0).then_some((Ssd::Ata, id))
 }
 
 fn temperature(disk: &impl Disk, property: STORAGE_PROPERTY_ID) -> Option<f64> {
@@ -80,13 +102,13 @@ fn temperature(disk: &impl Disk, property: STORAGE_PROPERTY_ID) -> Option<f64> {
         .map(f64::from)
 }
 
-fn reading(number: u32, disk: &impl Disk, kind: Ssd) -> Option<(SensorInfo, f64)> {
+fn reading(number: u32, id: u128, disk: &impl Disk, kind: Ssd) -> Option<(SensorInfo, f64)> {
     let (id, name, value) = if let Some(value) = temperature(disk, StorageDeviceTemperatureProperty) {
-        (format!("ssd.{number}.temperature"), format!("SSD {number} temperature (hottest)"), value)
+        (format!("ssd.d{id:032x}.temperature"), format!("SSD {number} temperature (hottest)"), value)
     } else if kind == Ssd::Nvme {
         // An NVMe controller may only support a controller-wide temperature. Never substitute it under a namespace's ID.
         let value = temperature(disk, StorageAdapterTemperatureProperty)?;
-        (format!("ssd.{number}.controller.temperature"), format!("SSD {number} controller temperature (hottest)"), value)
+        (format!("ssd.d{id:032x}.controller.temperature"), format!("SSD {number} controller temperature (hottest)"), value)
     } else {
         return None;
     };
@@ -94,6 +116,34 @@ fn reading(number: u32, disk: &impl Disk, kind: Ssd) -> Option<(SensorInfo, f64)
 }
 
 type Snapshot = (Instant, Vec<(SensorInfo, f64)>);
+
+#[derive(Default)]
+struct Inventory {
+    scanned: Option<Instant>,
+    numbers: Vec<u32>,
+}
+
+impl Inventory {
+    fn sample<D: Disk>(&mut self, at: Instant, discover: impl Fn() -> Vec<u32>, open: impl Fn(u32) -> Option<D>) -> Snapshot {
+        let scan = self.scanned.is_none_or(|last| at.saturating_duration_since(last) >= RESCAN);
+        if scan {
+            self.numbers = discover();
+            self.scanned = Some(at);
+        }
+        let mut readings = BTreeMap::new();
+        // A cached Windows disk number may have been reused even between two
+        // scans. Recheck the descriptor on the same short-lived handle as the sample.
+        self.numbers.retain(|&number| {
+            let Some(disk) = open(number) else { return !scan };
+            let Some((kind, id)) = solid_state(&disk) else { return false };
+            // Even if just one of two identical descriptors has a temperature,
+            // it is unsafe to let it claim the shared ID.
+            readings.entry(id).and_modify(|value| *value = None).or_insert_with(|| reading(number, id, &disk, kind));
+            true
+        });
+        (at, readings.into_values().flatten().collect())
+    }
+}
 
 pub(super) struct Drives {
     _lifetime: Sender<()>,
@@ -103,31 +153,23 @@ pub(super) struct Drives {
 
 impl Drives {
     pub(super) fn start() -> Option<Self> {
-        Self::with_discovery(native::disks)
+        Self::with_discovery(native::disks, native::open_disk)
     }
 
-    fn with_discovery<D: Disk, I: Iterator<Item = (u32, D)>>(discover: impl Fn() -> I + Send + 'static) -> Option<Self> {
+    fn with_discovery<D: Disk>(
+        discover: impl Fn() -> Vec<u32> + Send + 'static,
+        open: impl Fn(u32) -> Option<D> + Send + 'static,
+    ) -> Option<Self> {
         // Storage stacks can block for seconds. Never wait on a drive in the host's shared sensor loop.
         let (lifetime, stop) = mpsc::channel();
         let (send, reports) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("SSD temperatures".into())
             .spawn(move || {
-                let mut drives = Vec::new();
-                let mut scanned = None;
+                let mut inventory = Inventory::default();
                 loop {
-                    let at = Instant::now();
-                    if scanned.is_none_or(|last| at.saturating_duration_since(last) >= RESCAN) {
-                        drives = discover()
-                            .filter_map(|(number, disk)| {
-                                let kind = solid_state(&disk)?;
-                                Some((number, disk, kind))
-                            })
-                            .collect();
-                        scanned = Some(at);
-                    }
-                    let readings = drives.iter().filter_map(|(number, disk, kind)| reading(*number, disk, *kind)).collect();
-                    if send.send((at, readings)).is_err() || stop.recv_timeout(INTERVAL) != Err(RecvTimeoutError::Timeout) {
+                    let sample = inventory.sample(Instant::now(), &discover, &open);
+                    if send.send(sample).is_err() || stop.recv_timeout(INTERVAL) != Err(RecvTimeoutError::Timeout) {
                         break;
                     }
                 }

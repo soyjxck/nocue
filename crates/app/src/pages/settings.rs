@@ -74,7 +74,7 @@ impl SettingsPage {
         cx.core.mail.run(
             move || {
                 let recording = if on {
-                    let folder = nocue_user::recordings_folder().ok_or("Windows could not find your Documents folder.")?;
+                    let folder = nocue_user::recordings_folder().ok_or("Couldn't find your Documents folder.")?;
                     Some(nocue_user::Recording { sensors, every: 5, folder })
                 } else {
                     None
@@ -252,7 +252,8 @@ impl SettingsPage {
             cx.shell.complain("Connect to the service before copying readings.");
             return;
         };
-        let simulated = !cx.core.integrations.available || (cfg!(debug_assertions) && std::env::var_os("NOCUE_PIPE").is_some());
+        // Only a live session has a User. Linux has no local integrations even with real readings.
+        let simulated = cx.core.keys.user.is_none() || (cfg!(debug_assertions) && std::env::var("NOCUE_PIPE").is_ok());
         let Ok(text) = nocue_engine::public::community::capture(state, simulated) else {
             cx.shell.complain("No connected device with a supported report. Check Devices and try again.");
             return;

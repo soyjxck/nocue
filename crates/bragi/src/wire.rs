@@ -50,6 +50,7 @@ pub(super) struct Turn<'a> {
 
 pub(super) enum Check<'a> {
     One,
+    PreliminaryClose,
     Mode,
     Hotter(&'a dyn Fn(&[u8]) -> Option<i16>),
 }
@@ -107,7 +108,7 @@ impl Wire {
 
     /// One operation, possibly several transactions. All share one wait budget for the Windows mutex.
     pub fn call<'a>(&'a self, limit: &'a Limit) -> Call<'a> {
-        Call { wire: self, limit, wait: Duration::from_millis(300) }
+        Call { wire: self, budget: limit, limit: limit.clone(), wait: Duration::from_millis(300) }
     }
 
     pub(super) fn turn(&self, wait: Duration, light: bool, limit: &Limit) -> DeviceResult<Option<Turn<'_>>> {
@@ -143,28 +144,30 @@ impl Wire {
         Ok(Some(Turn { _shared: shared, _local: local }))
     }
 
-    // A turn owns the entire transaction. Only idempotent operations can repeat after an early timeout.
+    // A turn owns the entire transaction. Only idempotent operations can repeat after a timeout.
     pub(super) fn exchange(&self, command: &[u8], light: bool, retry: bool, check: Check<'_>, limit: &Limit) -> DeviceResult<Vec<u8>> {
         let Some(&echo) = command.first() else { return Err(DeviceError::not_allowed("Missing command.")) };
         let limit = limit.at_most(Duration::from_millis(if light { 80 } else { 500 }));
         let request = self.address.request(self.info().output_len, command)?;
-        let send = || {
-            self.check(&limit)?;
+        let send = |attempt: &Limit| {
+            self.check(attempt)?;
             self.bus.hid.discard_input()?;
-            self.check(&limit)?;
-            self.bus.hid.write(&request, &limit)?;
-            self.matching(echo, &limit)
+            self.check(attempt)?;
+            self.bus.hid.write(&request, attempt)?;
+            self.matching(echo, &check, attempt)
         };
-        let mut reply = match send() {
-            Err(e) if retry && e.fault == Fault::Timeout => send()?,
+        // A native read can wait until its deadline. Reserve the second half for the one permitted retry.
+        let first = if retry { limit.at_most(limit.remaining() / 2) } else { limit.clone() };
+        let mut reply = match send(&first) {
+            Err(e) if retry && e.fault == Fault::Timeout => send(&limit)?,
             result => result?,
         };
         // A tool ignoring the shared mutex may put two replies with identical echoes in the queue.
         // Do not confirm conflicting modes or let a stale, colder measurement win.
-        if !matches!(check, Check::One) {
+        if matches!(check, Check::Mode | Check::Hotter(_)) {
             let probe = limit.at_most(Duration::from_millis(1));
             loop {
-                let extra = match self.matching(echo, &probe) {
+                let extra = match self.matching(echo, &check, &probe) {
                     Err(e) if e.fault == Fault::Timeout => break,
                     // Keep the sample in hand. The next command will see that the connection broke.
                     Err(e) if e.is_lost() && matches!(check, Check::Hotter(_)) => return Ok(reply),
@@ -187,7 +190,7 @@ impl Wire {
         Ok(reply)
     }
 
-    fn matching(&self, echo: u8, limit: &Limit) -> DeviceResult<Vec<u8>> {
+    fn matching(&self, echo: u8, check: &Check<'_>, limit: &Limit) -> DeviceResult<Vec<u8>> {
         let mut report = vec![0; self.info().input_len];
         loop {
             self.check(limit)?;
@@ -198,7 +201,8 @@ impl Wire {
             if let Some(&[command, status, ref data @ ..]) = self.address.reply(&report)
                 && command == echo
             {
-                if status != 0 {
+                // Some keyboards report an already closed handle as 06. A final close must still succeed.
+                if status != 0 && !(echo == 5 && status == 6 && matches!(check, Check::PreliminaryClose)) {
                     return Err(DeviceError::bad_reply(format!("The device rejected command {echo:02X} with status {status:02X}.")));
                 }
                 return Ok(data.to_vec());
@@ -214,22 +218,26 @@ impl Wire {
 
 pub struct Call<'a> {
     pub(super) wire: &'a Wire,
-    pub(super) limit: &'a Limit,
+    budget: &'a Limit,
+    pub(super) limit: Limit,
     pub(super) wait: Duration,
 }
 
 impl<'a> Call<'a> {
     pub(super) fn acquire(&mut self) -> DeviceResult<Turn<'a>> {
         let start = Instant::now();
-        let held = self.wire.turn(self.wait, false, self.limit)?;
+        let held = self.wire.turn(self.wait, false, self.budget)?;
         self.wait = self.wait.saturating_sub(start.elapsed());
+        // Keep both locks until the transaction ends. Even a silent device must yield the system
+        // mutex before the other cooling drivers' 300 ms wait runs out. Waiting for it costs no hold time.
+        self.limit = self.budget.at_most(Duration::from_millis(225));
         held.ok_or_else(|| DeviceError::timeout("The device is busy."))
     }
     pub(super) fn command(&self, bytes: &[u8]) -> DeviceResult<Vec<u8>> {
-        self.wire.exchange(bytes, false, true, Check::One, self.limit)
+        self.wire.exchange(bytes, false, true, Check::One, &self.limit)
     }
     pub(super) fn write_once(&self, bytes: &[u8]) -> DeviceResult<()> {
-        self.wire.exchange(bytes, false, false, Check::One, self.limit).map(|_| ())
+        self.wire.exchange(bytes, false, false, Check::One, &self.limit).map(|_| ())
     }
 
     /// Passing. Login uses a fresh nonce supplied by the caller.

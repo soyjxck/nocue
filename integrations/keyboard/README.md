@@ -1,6 +1,6 @@
 # Keyboard profiles
 
-Open [index.html](index.html) directly in a current desktop browser. Keep the two JavaScript files and the stylesheet beside it. No server, service connection or build step is needed. To try a sample, choose **Import JSON** and open [the two-profile library](fixtures/library.json).
+Open [index.html](index.html) directly in a current desktop browser. Keep `profile.js`, `editor.js` and `style.css` beside it. Both keyboard editors also need [json.js](../json.js) one level above the `keyboard` folder. If you move the editors, copy the whole `integrations` folder. No server, service connection or build step is needed. To try a sample, choose **Import JSON** and open [the two-profile library](fixtures/library.json).
 
 The page works offline. It never installs a hook, sends input, opens hardware, changes Windows settings or edits a live configuration. The manual links open external pages when selected. The optional recorder runs only inside its focused pad, after you choose **Start recording**.
 
@@ -136,7 +136,7 @@ Check **Device Manager → Properties → Details → Hardware Ids** for `VID_1B
 
 ### Offline keyboard drafts
 
-Open [onboard.html](onboard.html) with `legacy.js`, `onboard.js`, `onboard.css` and `style.css` in the same folder. Choose an **Offline keyboard**, choose **ANSI** or **ISO**, then select **Start offline draft**. No device, Python installation or backup is needed.
+Open [onboard.html](onboard.html) with `legacy.js`, `onboard.js`, `onboard.css` and `style.css` in the same folder and [json.js](../json.js) in its parent folder. Choose an **Offline keyboard**, choose **ANSI** or **ISO**, then select **Start offline draft**. No device, Python installation or backup is needed.
 
 | Keyboard | Product ID | Draft contents |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ The [model list](../../crates/legacy/src/model.rs), [key layout](../../crates/le
 
 In the installed 0.4.0 preview, choose **Settings → Audio and onboard profiles → Edit profiles**. You can also open [onboard.html](onboard.html) directly. Choose **Try a K95 RGB** for a keyboard slot or **Try an M65 PRO RGB** for mouse settings. These samples need no Python or connected device. Exported sample edits are for offline review only.
 
-To generate sample files for other supported devices, use Windows CPython 3.10 or later with its standard library. Copy the keyboard integration folder to a writable location or use absolute paths for the JSON files. For example, in PowerShell from this folder, run
+To generate sample files for other supported devices, use Windows CPython 3.10 or later with its standard library. Copy the whole `integrations` folder to a writable location so that `../json.js` stays available, or use absolute paths for the JSON files. For example, in PowerShell from `integrations\keyboard`, run
 
 ```powershell
 python -B onboard.py demo 1B11 3 sample.json

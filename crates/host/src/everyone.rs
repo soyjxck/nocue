@@ -24,6 +24,9 @@ pub(crate) struct Everyone {
 
 impl Everyone {
     pub fn new(families: Vec<Arc<dyn Cooler>>) -> Self {
+        for family in &families {
+            family.set_rescue_priority(platform::priority);
+        }
         Self { families, next: 0.into(), retry_until: None }
     }
 
@@ -106,6 +109,20 @@ impl CoolerRescue for Everyone {
 
     fn recover(&self, pending: &std::collections::BTreeSet<String>) {
         self.families.iter().for_each(|family| family.recover(pending));
+    }
+
+    fn remember_identities(&self, ids: &std::collections::BTreeSet<String>) {
+        for family in &self.families {
+            family.remember_identities(ids);
+        }
+    }
+
+    fn confirmed_handbacks(&self) -> Vec<String> {
+        self.families.iter().flat_map(|family| family.confirmed_handbacks()).collect()
+    }
+
+    fn forget_absent(&self, id: &str) -> bool {
+        self.families.iter().any(|family| family.forget_absent(id))
     }
 
     fn distrust(&self) {

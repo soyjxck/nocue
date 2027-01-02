@@ -214,6 +214,8 @@ fn what_comes_from_elsewhere_fits_in_here() {
 #[test]
 fn refuses_what_is_not_a_design() {
     let _alone = super::alone();
+    assert_ne!(crate::EXTENSION, "nocue", "reserved for backups");
+    assert!(open(b"").unwrap_err().contains(&format!(".{}.", crate::EXTENSION)));
     let good = pack(&designs()[0], None).unwrap();
     for (file, part) in [
         (b"".as_slice(), "not a noCUE design"),

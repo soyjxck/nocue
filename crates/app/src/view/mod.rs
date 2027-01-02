@@ -3,6 +3,7 @@
 mod cooling;
 mod devices;
 mod dialogs;
+mod frame;
 mod home;
 mod kit;
 mod lighting;
@@ -33,7 +34,7 @@ pub struct Root {
     tabs: [FocusHandle; 8],
     question: FocusHandle,
     previous: Option<FocusHandle>,
-    asking: bool,
+    asking: Option<u32>,
     entry: Option<FocusHandle>,
     scroll: gpui::ScrollHandle,
     grab: std::rc::Rc<std::cell::Cell<Option<f32>>>,
@@ -52,7 +53,7 @@ impl Root {
             tabs,
             question: cx.focus_handle(),
             previous: None,
-            asking: false,
+            asking: None,
             page,
             dragging: false,
             entry: None,
@@ -65,6 +66,7 @@ impl Root {
         if self.main.global::<QuestionData>().get_open() {
             return;
         }
+        self.main.commit_number();
         self.tabs[index].focus(window, cx);
         self.main.global::<ShellData>().invoke_open(PAGES[index].0);
         cx.notify();
@@ -127,7 +129,7 @@ impl Root {
         cx.stop_propagation();
         cx.notify();
     }
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn sidebar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let main = &self.main;
         let shell = main.global::<ShellData>();
         let system = main.global::<System>();
@@ -154,7 +156,7 @@ impl Root {
         } else {
             82.
         };
-        let height = f32::from(window.viewport_size().height) - 2. * edge(&density);
+        let height = main.get_size().1 - 2. * edge(&density);
         let top = if height <= 520. {
             9.
         } else if wide {
@@ -328,14 +330,29 @@ fn content(main: &MainWindow, page: Page) -> kit::Node {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        if !window.is_fullscreen()
+            && let gpui::Decorations::Client { tiling } = window.window_decorations()
+        {
+            self.main.set_size(width, (height - frame::HEIGHT).max(0.));
+            let body = self.body(window, cx);
+            return frame::decorate(body, &self.main, tiling, window).into_any_element();
+        }
+        self.main.set_size(width, height);
+        self.body(window, cx).into_any_element()
+    }
+}
+
+impl Root {
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let w = &self.main;
+        // Only the active field on this frame may leave a commit behind.
+        w.set_pending_number(None);
         let shell = w.global::<ShellData>();
         let page = shell.get_page();
         let system = w.global::<System>();
         let theme = w.global::<Theme>();
-        let size = window.viewport_size();
-        let (width, height) = (f32::from(size.width), f32::from(size.height));
-        w.set_size(width, height);
         w.set_scale_factor(window.scale_factor());
         w.invoke_relight();
         let q = w.global::<QuestionData>();
@@ -375,17 +392,19 @@ impl Render for Root {
             window.with_id("notice", |win| kit::preserve_focus(win, cx));
             // Omit the underlying controls entirely while confirmation is pending.
             // This confines both the tab order and the accessibility tree to the dialog.
-            let opening = !self.asking;
+            let opening = self.asking != Some(q.get_asked());
+            if self.asking.is_none() {
+                self.previous = window.focused(cx);
+            }
             if opening {
                 self.grab.set(None);
-                self.previous = window.focused(cx);
                 self.dialog_scroll = gpui::ScrollHandle::new();
-                self.asking = true;
+                self.asking = Some(q.get_asked());
             }
             let (body, entry) =
                 window.with_id("dialog", |win| kit::render_dialog(dialogs::question(w), w, win, cx, Some(&self.dialog_scroll)));
             self.entry = entry;
-            if opening {
+            if opening || window.focused(cx).is_none() {
                 self.entry.as_ref().unwrap_or(&self.question).focus(window, cx);
             }
             return root.items_center().justify_center().child(
@@ -411,8 +430,7 @@ impl Render for Root {
             self.page = page;
             self.scroll = gpui::ScrollHandle::new();
         }
-        if self.asking {
-            self.asking = false;
+        if self.asking.take().is_some() {
             self.entry = None;
             self.previous.take().filter(|_| !changed).as_ref().unwrap_or(&self.tabs[page as usize]).focus(window, cx);
         } else if changed || window.focused(cx).is_none() {
@@ -467,7 +485,7 @@ impl Render for Root {
             ]);
             right = right.child(window.with_id("notice", |win| kit::render(notice, w, win, cx)));
         }
-        root.child(self.sidebar(window, cx))
+        root.child(self.sidebar(cx))
             .child(right)
             .child(scroll::bar(self.scroll.clone(), self.grab.clone(), home::Palette::new(w).soft, system.get_contrast()))
             .on_drag_move::<ExternalPaths>(cx.listener(|root, _, _, cx| {

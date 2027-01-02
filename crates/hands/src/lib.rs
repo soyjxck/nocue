@@ -39,7 +39,7 @@ pub use job::*;
 pub use remap::TypingMap;
 pub use scan::scan_code;
 pub use shortcut::{describe_shortcut, parse_shortcut};
-pub use storage::{MAX_FILE_BYTES, create_private};
+pub use storage::{MAX_FILE_BYTES, create_private, read_settings, replace_private};
 
 /// For the app to show once alongside the key settings.
 pub const MEDIA_NOTICE: &str =
@@ -300,7 +300,7 @@ impl Hands {
     fn publish(&self, next: Arc<Bindings>) -> Result<(), String> {
         storage::write(&self.folder, &next).map_err(|e| match e.kind() {
             io::ErrorKind::InvalidInput => "The assignments exceed 512 jobs or 1 MiB.",
-            _ => "Windows could not save the key assignments.",
+            _ => "The key assignments could not be saved. Check the settings folder.",
         })?;
         let mut front = lock(&self.front);
         front.jobs = next.clone();

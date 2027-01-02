@@ -19,6 +19,7 @@
   let selected = layers.length - 1, current = 0, zones = [], active = [];
   let devices = null, topology = "", drag = null;
   let live = false, source = null, sending = null, checking = null;
+  let clock = null, releaseLock = null, lastFrame = 0;
   let queuedRefresh = null;
   let motion = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let elapsed = 0, last = performance.now(), dirty = true;
@@ -78,8 +79,50 @@
     byId("pause").disabled = !hasMotion();
   }
 
+  // Hold a Web Lock only during output to discourage the browser freezing this tab.
+  async function holdLiveLock() {
+    try {
+      if (!navigator.locks) return;
+      const held = new Promise(resolve => { releaseLock = resolve; });
+      await navigator.locks.request("noCUE-studio-live",{mode:"shared"},() => held);
+    } catch { /* Storage permissions may also block Web Locks. */ }
+  }
+
+  function startClock() {
+    lastFrame = performance.now();
+    holdLiveLock();
+    // A dedicated timer avoids the long gaps between background page timers.
+    try {
+      const worker = new Worker("/studio/clock.js");
+      clock = worker;
+      let polled = lastFrame;
+      worker.onmessage = () => {
+        if (clock !== worker) return;
+        const now = performance.now();
+        if (now - polled >= 3500) { polled = now; refresh(); }
+        tick();
+        if (clock === worker) worker.postMessage(null);
+      };
+      worker.onerror = () => {
+        if (clock !== worker) return;
+        worker.terminate();
+        clock = null;
+      };
+    } catch { /* Page timers still work in a visible tab without workers. */ }
+  }
+
+  function checkLease() {
+    if (live && performance.now() - lastFrame >= 3000) {
+      stop("Live lighting was interrupted. Check the connected zones and start live lighting again.");
+    }
+  }
+
   function stopOutput() {
     live = false;
+    clock?.terminate();
+    clock = null;
+    releaseLock?.();
+    releaseLock = null;
     sending?.abort();
   }
 
@@ -156,6 +199,7 @@
 
   function upload() {
     if (!live || checking || sending || unavailable()) return;
+    lastFrame = performance.now();
     const controller = new AbortController();
     sending = controller;
     const timer = setTimeout(() => controller.abort(), 2200);
@@ -187,6 +231,7 @@
     if (unavailable() || sending) return;
     notice("");
     live = true;
+    startClock();
     dirty = true;
     status();
   };
@@ -488,6 +533,7 @@
 
   // One write at a time. A slow service drops frames rather than queuing them.
   function tick() {
+    checkLease();
     const now = performance.now();
     const animated = motion && hasMotion();
     if (animated) elapsed += Math.min(0.25,(now-last)/1000);
@@ -503,7 +549,8 @@
   refresh();
   byId("refresh").onclick = () => refresh(true);
   window.addEventListener("resize", () => { dirty = true; });
-  setInterval(tick,84);
-  setInterval(refresh,3500);
+  document.addEventListener("visibilitychange",checkLease);
+  setInterval(() => { if (!clock) tick(); },84);
+  setInterval(() => { if (!clock) return refresh(); checkLease(); },3500);
   tick();
 })();

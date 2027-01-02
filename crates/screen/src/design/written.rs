@@ -164,6 +164,10 @@ type Key = (u8, u8, String, [u32; 5]);
 const KEPT: usize = 2_000_000;
 
 impl Stamps {
+    pub fn plain(&self) -> &Letters {
+        self.typefaces.get(Typeface::Plain)
+    }
+
     /// Before a frame.
     pub fn tidy(&mut self) {
         self.round += 1;

@@ -87,8 +87,8 @@ test("Bad or oversized profiles and codes stay out of the editor", () => {
 
 // Only enough DOM to exercise the real file, editing, clipboard and PNG handlers offline.
 function editor() {
-  const draws = [], downloads = [], ids = new Map();
-  const context = {fillRect(){},fillText(text){ draws.push(text); }};
+  const draws = [], colors = [], downloads = [], ids = new Map();
+  const context = {fillRect(){},fillText(text){ draws.push(text); colors.push(this.fillStyle); }};
   function element() {
     return {children:[],value:"",dataset:{},append(...items){ this.children.push(...items); },
       replaceChildren(...items){ this.children=items; },getContext:()=>context,setAttribute(){},
@@ -105,8 +105,37 @@ function editor() {
   const document = {getElementById:get,createElement:element};
   const env = {document,structuredClone,Option:class {},nexusProfiles:n};
   runInNewContext(readFileSync(join(__dirname,"editor.js"),"utf8"),env);
-  return {get,draws,downloads};
+  return {get,draws,colors,downloads};
 }
+
+test("Preview uses the device's contrast threshold and short default labels", () => {
+  const {get,draws,colors} = editor();
+  const tiles = [n.part("cpu.temp"),{...n.part("fan12"),style:"g"},n.part("text"),n.part("next"),n.part("page2"),
+    n.part("memory4",1,1,"Custom")];
+  for (const [background,ink] of [["#ffffff","#090f1a"],["#969696","#f5f8ff"],["#00ff05","#090f1a"]]) {
+    get("paste").value = n.code({name:"Lab",background,tiles});
+    get("load").onclick();
+    assert.deepEqual(draws.slice(-9),["CPU","42°C","F12 RPM","1240","text","next","page2","Custom","42°C"]);
+    assert.deepEqual(colors.slice(-9),[tiles[0].color,ink,tiles[1].color,ink,tiles[2].color,tiles[3].color,
+      tiles[4].color,tiles[5].color,ink]);
+  }
+});
+
+test("A slow profile cannot overwrite edits made while the file is being read", async () => {
+  for (const edit of [get => get("name").oninput({target:{value:"Edited"}}),
+    get => get("background").oninput({target:{value:"#ffffff"}}), get => get("add").onclick()]) {
+    const {get} = editor();
+    let finish;
+    const file = {size:200,text:()=>new Promise(resolve=>{finish=resolve;})};
+    const pending = get("profile").onchange({target:{files:[file]}});
+    edit(get);
+    const edited = get("code").value;
+    assert.notEqual(edited,sample);
+    finish(JSON.stringify({...desk,name:"Late"}));
+    await pending;
+    assert.equal(get("code").value,edited);
+  }
+});
 
 test("Editing, pasting, clipboard fallback, invalid imports and drawing stay local", async () => {
   const {get,draws} = editor();

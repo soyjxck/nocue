@@ -13,7 +13,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0},
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_FAILED},
         System::{
             Console::SetConsoleCtrlHandler, Memory::*, Power::*, ProcessStatus::K32EnumProcesses, Registry::*,
             RemoteDesktop::WTSGetActiveConsoleSessionId, SystemInformation::GetLocalTime, Threading::*,
@@ -208,13 +208,9 @@ pub fn processes() -> Result<Vec<u32>, String> {
 
 pub struct Process(OwnedHandle);
 impl Process {
-    pub fn open(pid: u32, terminate: bool) -> Option<Self> {
-        let mut access = PROCESS_QUERY_LIMITED_INFORMATION;
-        if terminate {
-            access |= PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
-        }
+    pub fn open(pid: u32) -> Option<Self> {
         // SAFETY: only a successful OpenProcess transfers an owned kernel handle.
-        unsafe { OpenProcess(access, false, pid).ok().map(|h| Self(OwnedHandle::from_raw_handle(h.0))) }
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map(|h| Self(OwnedHandle::from_raw_handle(h.0))) }
     }
     fn handle(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
@@ -228,14 +224,6 @@ impl Process {
         // SAFETY: size is in UTF-16 units, the buffer and process stay live for this query.
         unsafe { QueryFullProcessImageNameW(self.handle(), PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size) }.ok()?;
         Some(OsString::from_wide(buffer.get(..size as usize)?).into())
-    }
-    pub fn terminate(&self) -> bool {
-        // SAFETY: caller verified the executable on this same live process handle.
-        unsafe { TerminateProcess(self.handle(), 0) }.is_ok()
-    }
-    pub fn exited(&self, time: Duration) -> bool {
-        // SAFETY: the process handle stays open until the wait returns.
-        unsafe { WaitForSingleObject(self.handle(), u32::try_from(time.as_millis()).unwrap_or(400)) == WAIT_OBJECT_0 }
     }
 }
 

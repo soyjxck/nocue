@@ -225,6 +225,7 @@ pub(crate) struct Receiver {
     wire: Wire,
     pace: Pace,
     ear: Mutex<Option<Ear>>,
+    listen_after: Mutex<(Instant, Duration)>,
     settings: Mutex<Settings>,
     roster: Mutex<Roster>,
     /// By their numbers. The one who listens has to tell them what it hears.
@@ -251,6 +252,7 @@ impl Receiver {
             wire,
             pace,
             ear: Mutex::new(None),
+            listen_after: Mutex::new((Instant::now(), Duration::from_secs(1))),
             settings: Mutex::new(settings),
             roster: Mutex::default(),
             units: Mutex::default(),
@@ -261,23 +263,51 @@ impl Receiver {
             is_closed: AtomicBool::new(false),
         });
         let result = receiver.ask_who_is_there(limit, None);
-        // Without this it still tells the battery of everybody, but nobody would hear the buttons.
-        if !matches!(dongle.list, List::K57)
-            && let Some(info) = events
-            && let Ok(connection) = hid.open(&info)
-        {
-            if connection.info() == &info {
-                *lock(&receiver.ear) = Ear::start(connection, Arc::downgrade(&receiver) as Weak<dyn Listener>).ok();
-            } else {
-                connection.close();
-            }
+        if let Some(info) = events {
+            receiver.listen(hid, &info);
         }
-        let result = result.and_then(|()| receiver.ask_who_is_awake(limit)).map(|bits| receiver.now_awake(bits, Duration::ZERO));
+        let result = result.and_then(|()| {
+            let bits = receiver.ask_who_is_awake(limit)?;
+            let empty = {
+                let roster = lock(&receiver.roster);
+                roster.checked.is_some() && roster.children.is_empty() && roster.unsupported.is_empty()
+            };
+            if empty && bits & !1 != 0 {
+                let mut roster = Roster { checked: Some(Instant::now()), ..Roster::default() };
+                receiver.identify(&mut roster, bits, limit)?;
+                receiver.replace_roster(roster, bits);
+            }
+            receiver.now_awake(bits, Duration::ZERO);
+            Ok(())
+        });
         if let Err(e) = result {
             receiver.end();
             return Err(e);
         }
         Ok(receiver)
+    }
+
+    /// The event collection can be installed later than the command collection.
+    pub fn listen(self: &Arc<Self>, hid: &dyn HidSystem, info: &HidInfo) {
+        if matches!(self.dongle.list, List::K57) || self.can_hear() || !self.is_open() {
+            return;
+        }
+        let Ok(mut retry) = self.listen_after.try_lock() else { return };
+        if Instant::now() < retry.0 || self.can_hear() {
+            return;
+        }
+        if let Ok(connection) = hid.open(info) {
+            if connection.info() != info {
+                connection.close();
+            } else if let Ok(listener) = Ear::start(connection, Arc::downgrade(self) as Weak<dyn Listener>) {
+                let mut ear = lock(&self.ear);
+                if self.is_open() {
+                    *ear = Some(listener);
+                }
+                return;
+            }
+        }
+        *retry = (Instant::now() + retry.1, (retry.1 * 2).min(Duration::from_secs(30)));
     }
 
     pub fn can_hear(&self) -> bool {
@@ -300,9 +330,16 @@ impl Receiver {
     /// A slot can change owners between roster polls, even without a sleep event.
     /// Check the original pairing again without calling back into units under their control locks.
     pub fn confirm_child(&self, child: &Child, limit: &Limit) -> DeviceResult<()> {
+        if !self.is_awake(child.number) {
+            return Err(DeviceError::lost("The wireless device is not ready."));
+        }
+        self.confirm_pairing(child, limit)
+    }
+
+    pub fn confirm_pairing(&self, child: &Child, limit: &Limit) -> DeviceResult<()> {
         let list = self.wire.call(limit).paired()?;
         if child.key.is_some()
-            && self.is_awake(child.number)
+            && self.connected(child)
             && read_list(&list, self.dongle.list).is_some_and(|roster| roster.children.iter().any(|current| child.same(current)))
         {
             return Ok(());
@@ -432,6 +469,12 @@ impl Receiver {
         }
     }
 
+    /// A handback can be needed during the settling interval. Never address a replacement.
+    pub fn connected(&self, child: &Child) -> bool {
+        !self.is_closed.load(SeqCst)
+            && lock(&self.roster).children.iter().any(|c| c.same(child) && matches!(c.presence, Presence::Awake(_)))
+    }
+
     /// Awake for long enough that it can be talked to.
     pub fn is_awake(&self, number: u8) -> bool {
         matches!(self.presence(number), Presence::Awake(from) if Instant::now() >= from)
@@ -465,10 +508,48 @@ impl Receiver {
                     }
                     list => list?,
                 };
-                read_list(&list, kind).unwrap_or_default()
+                let mut roster = read_list(&list, kind).unwrap_or_default();
+                if let Some(bits) = online
+                    && roster.checked.is_some()
+                    && roster.children.is_empty()
+                    && roster.unsupported.is_empty()
+                {
+                    self.identify(&mut roster, bits, limit)?;
+                }
+                roster
             }
         };
         self.replace_roster(next, online.unwrap_or_default());
+        Ok(())
+    }
+
+    // Some SLIPSTREAM firmware reports zero entries despite an awake mouse.
+    // Require an intact empty list and independent vendor/product replies. Never
+    // infer a serial, verify a new pairing or enable key-only writes from these.
+    fn identify(&self, roster: &mut Roster, bits: u8, limit: &Limit) -> DeviceResult<()> {
+        for number in 1..=7 {
+            if bits & (1 << number) == 0 || matches!(self.dongle.list, List::One) && (number != 1 || bits & !1 != 2) {
+                continue;
+            }
+            let wire = self.wire_to(number)?;
+            let probe = limit.at_most(ANSWER);
+            let identity = || -> DeviceResult<Option<u16>> {
+                if ask::<2>(&wire, 0x11, &probe)? != Some(crate::CORSAIR.to_le_bytes()) {
+                    return Ok(None);
+                }
+                Ok(ask::<2>(&wire, 0x12, &probe)?.map(u16::from_le_bytes))
+            };
+            let product = match identity() {
+                Ok(Some(pid)) => pid,
+                Err(e) if e.is_lost() || e.fault == Fault::Stopped => return Err(e),
+                _ => continue,
+            };
+            let Some(model) = by_product(product).filter(|m| m.has_battery) else { continue };
+            let child = Child { number, model, product, key: None, presence: Presence::Away };
+            if self.dongle.can_verify(&child) {
+                roster.children.push(child);
+            }
+        }
         Ok(())
     }
 
@@ -572,9 +653,8 @@ impl Receiver {
             changed.push(child.number);
         }
         drop(roster);
-        for (_, unit) in self.units().iter().filter(|(number, _)| changed.contains(number)) {
-            // It begins in its own mode when it wakes up.
-            unit.forget();
+        for (_, unit) in self.units().iter().filter(|(number, unit)| changed.contains(number) && unit.is_open()) {
+            unit.link_changed();
         }
     }
 
@@ -680,7 +760,7 @@ impl MeterDevice for Receiver {
 }
 
 /// A damaged list gives no reliable identity, even for slots parsed before the error.
-/// An intact but empty list is different: the receiver has no paired devices.
+/// An intact but empty list can still be checked against the awake targets.
 fn read_list(list: &[u8], kind: List) -> Option<Roster> {
     let count = *list.get(2)?;
     if count > 7 || matches!(kind, List::One) && count > 1 {

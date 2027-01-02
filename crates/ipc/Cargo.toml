@@ -26,4 +26,5 @@ windows = { workspace = true, features = [
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["net", "process"] }
+libc.workspace = true
+rustix = { workspace = true, features = ["event", "net", "process"] }

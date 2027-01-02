@@ -4,7 +4,6 @@ use crate::{Factory, attempt, monitor, ms, platform, runtime, supervisor::Reason
 use std::{
     ffi::{OsStr, c_void},
     os::windows::ffi::OsStrExt,
-    path::Path,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicI32, AtomicPtr, Ordering::SeqCst},
@@ -15,8 +14,8 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_CALL_NOT_IMPLEMENTED, ERROR_MORE_DATA, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NEVER_STARTED,
-            ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR,
+            ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE,
+            ERROR_SERVICE_SPECIFIC_ERROR,
         },
         System::Services::*,
     },
@@ -386,69 +385,4 @@ pub fn is_installed() -> Result<bool, String> {
         Err(e) if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(false),
         Err(e) => Err(format!("Cannot tell whether the noCUE service is installed: {e}")),
     }
-}
-
-pub fn stop_corsair(trusted: fn(&Path) -> bool) -> Result<(), String> {
-    let scm = Service::manager(SC_MANAGER_ENUMERATE_SERVICE).map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + ms(6000);
-    let mut resume = 0;
-    let mut failure = None;
-    let mut buffer = vec![0usize; 262144 / size_of::<usize>()];
-    loop {
-        let (mut needed, mut count) = (0, 0);
-        // SAFETY: the initialized allocation is pointer-aligned and exclusively writable for its byte size.
-        let result = unsafe {
-            let bytes = std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(buffer.as_slice()));
-            EnumServicesStatusExW(
-                scm.0,
-                SC_ENUM_PROCESS_INFO,
-                SERVICE_WIN32,
-                SERVICE_ACTIVE,
-                Some(bytes),
-                &mut needed,
-                &mut count,
-                Some(&mut resume),
-                None,
-            )
-        };
-        if let Err(e) = &result
-            && (e.code() != ERROR_MORE_DATA.to_hresult() || count == 0)
-        {
-            return Err(e.to_string());
-        }
-        if count as usize > std::mem::size_of_val(buffer.as_slice()) / size_of::<ENUM_SERVICE_STATUS_PROCESSW>() {
-            return Err("Invalid service list.".into());
-        }
-        // SAFETY: SCM filled count entries at the beginning of this aligned, size-checked buffer.
-        let entries = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(), count as usize) };
-        for entry in entries {
-            let pid = entry.ServiceStatusProcess.dwProcessId;
-            let Some(process) = platform::Process::open(pid, false) else {
-                continue;
-            };
-            if !process.image().is_some_and(|p| trusted(&p)) {
-                continue;
-            }
-            // SAFETY: each name points to a terminated string in the still live enumeration buffer.
-            let service = unsafe { OpenServiceW(scm.0, PCWSTR(entry.lpServiceName.0), SERVICE_STOP | SERVICE_QUERY_STATUS) }.map(Service);
-            let Ok(service) = service else {
-                failure = Some("Cannot open a Corsair service.".into());
-                continue;
-            };
-            // Keep the process object alive and verify its current service mapping before sending STOP.
-            if !service.status().is_ok_and(|s| s.dwProcessId == pid) {
-                continue;
-            }
-            if Instant::now() >= deadline {
-                return Err("Timed out closing Corsair services.".into());
-            }
-            if let Err(e) = service.stop(deadline) {
-                failure = Some(e);
-            }
-        }
-        if result.is_ok() {
-            break;
-        }
-    }
-    failure.map_or(Ok(()), Err)
 }

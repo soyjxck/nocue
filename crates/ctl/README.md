@@ -2,7 +2,9 @@
 
 Use matching builds of the app, service and command line. Add `--demo` before a command to try it against a fresh simulated PC. Use `--json` for single-line JSON.
 
-The [CLI and MCP guide](../../docs/CONTROL.md) covers setup. The 0.5.1 preview exposes 16 read-only tools with `nocuectl mcp`. Starting it with `mcp --allow-control` adds 18 controls for 34 tools in total. Each change still needs separate approval on the Windows desktop. The command line applies changes directly.
+The [CLI and MCP guide](../../docs/CONTROL.md) covers setup. Run `nocuectl mcp` for 16 read-only tools. On Windows, `mcp --allow-control` adds 18 controls for 34 tools in total. Each change needs separate desktop approval. You can still ask for readings while the dialog is open. Wait for a decision before requesting another change. Cancelling the request or closing the client dismisses a pending dialog.
+
+Check `readOnly` in `status` or `diagnose`. The Linux hardware monitor reports `true`. A successful CLI preference change then reports `saved: true` and `hardwareApplied: false`. The monitor cannot flash a zone with `identify`. Try controls on a simulated PC with `--demo`.
 
 ## Check fan groups and firmware
 
@@ -95,7 +97,7 @@ For HTTP, follow the [loopback API requirements](../../docs/INTEGRATIONS.md#http
 
 Use whole percentages from 0 to 100. Speed and reverse require an effect with the matching capability. Choosing a colour replaces the base effect with static lighting. Fahrenheit changes the app's setting. The dashboard keeps its own preference, and API temperatures stay in Celsius.
 
-The LCD changes apply to screens using the default configuration. Rotation accepts 0, 90, 180 or 270 degrees clockwise. Choose `gauge`, `dual` or `clock`. Use the app for private pictures, designs, slides and individual screen settings.
+The LCD changes apply to screens using the default configuration. Rotation accepts 0, 90, 180 or 270 degrees clockwise. Choose `gauge`, `dual` or `clock`. Use the app for private pictures and individual screen settings.
 
 Replace `ID` with a current ID from `zones`. Identify briefly flashes the chosen zone white. A different effect loads its default colours and speed. Clear removes only that zone's override. A request cannot supply a device path, cooler permission, firmware command or arbitrary fan rule.
 

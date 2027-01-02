@@ -55,7 +55,7 @@ pub use consent::{Answers, Memory};
 /// The whole service in this process, for a PC of simulated devices: `tools/fake-pc`. Console mode without its checks, so nothing in the factory may
 /// reach real hardware, which could be under the control of an installed noCUE. There is no iCUE in such a PC.
 pub fn simulate(factory: Factory, folder: &Path) -> Result<i32, String> {
-    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, |_| Ok(()), Some(folder), true, || Ok(()))
+    runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, |_, _| Ok(()), Some(folder), true, || Ok(()))
 }
 
 /// Returning the pipe guard lets the host shut it down after the cooler is safe.
@@ -148,12 +148,22 @@ pub fn monitor_linux(factory: Factory) -> Result<i32, String> {
     if !(factory.coolers)().is_empty() {
         return Err(READ_ONLY.into());
     }
+    // The preflight used the only cooler list we can trust. A second call could return something different.
+    let factory = Factory { coolers: Vec::new, ..factory };
     runtime::start_beside(|_| Arc::new(monitor::Nobody), factory, only_reads, None, true, || Ok(()))
 }
 
-/// Meters and sensors read. Everything else that drives a device also writes to it, and even its keys need it in another mode.
+/// A meter must explicitly promise read-only operation. Some meters also set fan speeds or device options.
 #[cfg(target_os = "linux")]
-fn only_reads(parts: &Parts) -> Result<(), String> {
-    let writes = parts.firmware.is_some() || !parts.lights.is_empty() || !parts.screens.is_empty() || !parts.keys.is_empty();
-    if writes { Err(READ_ONLY.into()) } else { Ok(()) }
+fn only_reads(parts: &Parts, hub: &telemetry::Hub) -> Result<(), String> {
+    let writes = parts.firmware.is_some()
+        || !parts.lights.is_empty()
+        || !parts.screens.is_empty()
+        || !parts.keys.is_empty()
+        || parts.meters.iter().any(|meter| !meter.is_read_only());
+    if writes {
+        return Err(READ_ONLY.into());
+    }
+    hub.read_only.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }

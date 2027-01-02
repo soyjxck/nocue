@@ -149,9 +149,8 @@ impl Bridge {
         self.check(limit)
     }
 
-    // A8 is the entire serial acknowledgement and the first byte of a
-    // data response. Serial trace: https://bleepitybloopity.com/posts/corsairaxi/
-    // The AX1600i includes a trailing zero terminator on every response.
+    // Serial traces show both bare A8 records and a trailing zero (AX1500i,
+    // liquidctl issue 332). A USB bulk record always includes the terminator.
     fn transfer(&self, data: &[u8], out: &mut [u8], limit: &Limit) -> DeviceResult<()> {
         self.check(limit)?;
         let mut reply = [0; 256];
@@ -171,7 +170,8 @@ impl Bridge {
             break n;
         };
         let end = 1 + 2 * out.len();
-        if n > reply.len() || n != end + usize::from(self.bulk) || reply[0] != 0xa8 || (self.bulk && reply.get(end) != Some(&0)) {
+        let terminated = n == end + 1 && reply.get(end) == Some(&0);
+        if n > reply.len() || reply[0] != 0xa8 || !terminated && (self.bulk || n != end) {
             return Err(invalid());
         }
         for (byte, pair) in out.iter_mut().zip(reply[1..end].as_chunks::<2>().0) {
@@ -285,6 +285,9 @@ impl MeterDevice for Supply {
             if limit.remaining() > Duration::from_millis(210) {
                 sample(0xee, "power.native", "Reported output power", Power, 0.0, self.watts * 1.5)?;
             }
+        } else if self.watts == 1500.0 {
+            // The AX1500i rail sum can even exceed input power. Do not derive load from it.
+            sample(0xee, "power.native", "Reported rail sum", Power, 0.0, self.watts * 1.5)?;
         } else {
             sample(0xee, "power.out", "Total output power", Power, 0.0, self.watts * 1.5)?;
         }

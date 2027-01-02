@@ -47,12 +47,12 @@ fn a_program_in_front_brings_up_its_scene_and_its_keys() {
     let watch = rig.desktop.watch();
     assert_eq!(watch.cues, [front("game.exe"), Cue::Locked]);
     watch.sees(&[]);
-    rig.asked(&["Cued []"]);
+    rig.asked(&["CuedSince []"]);
     watch.sees(&[front("game.exe")]);
     assert_eq!(rig.keys.news(), ["connected", "[game]"], "the keys don't wait for anybody");
-    rig.asked(&["Cued [game]"]);
+    rig.asked(&["CuedSince [game]"]);
     watch.sees(&[]);
-    rig.asked(&["Cued []"]);
+    rig.asked(&["CuedSince []"]);
     assert_eq!(rig.keys.news(), ["[]"]);
     let news = KeyNews { device_id: "kb".into(), key: "g1".into(), change: KeyChange::Clicked, usual: None };
     rig.shared.hear(&ServiceEvent::Key(news));
@@ -67,19 +67,19 @@ fn without_cues_nobody_watches_and_nobody_asks() {
         rig.state();
     }
     rig.scenes(&[("night", &[Cue::Daily { from: 1, until: 2 }])]);
-    rig.asked(&["Cued []"]);
+    rig.asked(&["CuedSince []"]);
     assert!(lock(&rig.desktop.watches).is_empty());
     rig.scenes(&[("night", &[Cue::Dark])]);
     let watch = rig.desktop.watch();
     rig.scenes(&[("night", &[Cue::Dark]), ("other", &[Cue::Locked])]);
     assert!(watch.is_over.load(Ordering::Acquire), "there is one at a time");
     rig.desktop.watch().sees(&[Cue::Locked]);
-    rig.asked(&["Cued [other]"]);
+    rig.asked(&["CuedSince [other]"]);
     // The one before has a last word, and nobody listens any more.
     watch.sees(&[Cue::Dark]);
     rig.scenes(&[]);
     assert!(rig.desktop.watch().is_over.load(Ordering::Acquire));
-    rig.asked(&["Cued []"]);
+    rig.asked(&["CuedSince []"]);
     assert_eq!(rig.keys.news(), ["connected", "[other]", "[]"]);
 }
 
@@ -87,7 +87,7 @@ fn without_cues_nobody_watches_and_nobody_asks() {
 fn keys_choose_and_hold_scenes_also_while_the_service_is_busy() {
     let rig = Rig::new();
     rig.connect(&[("a", &[]), ("b", &[])]);
-    rig.asked(&["Cued []"]);
+    rig.asked(&["CuedSince []"]);
     rig.keys.news();
     let busy = lock(&rig.service.busy);
     for action in [
@@ -101,7 +101,7 @@ fn keys_choose_and_hold_scenes_also_while_the_service_is_busy() {
     until("the keys to follow", || lock(&rig.keys.heard).len() >= 3);
     assert_eq!(rig.keys.news(), ["[b]", "[]", "[a]"]);
     drop(busy);
-    rig.asked(&["Cued [b]", "Cued []", "ChooseScene a"]);
+    rig.asked(&["CuedSince [b]", "CuedSince []", "ChooseScene a"]);
     assert_eq!(rig.service.config().scene.id.as_deref(), Some("a"));
 }
 
@@ -120,7 +120,7 @@ fn what_was_meant_for_a_lost_connection_is_never_sent() {
     watch.sees(&[Cue::Locked]);
     rig.shared.hear(&ServiceEvent::Connected);
     drop(busy);
-    rig.asked(&["Cued [a]", "Cued [a]"]);
+    rig.asked(&["CuedSince [a]", "CuedSince [a]"]);
     assert_eq!(rig.service.config().scene.id, None);
     assert_eq!(rig.keys.news(), ["connected", "[a]", "[]", "[b]", "disconnected", "[a]", "connected"]);
 }
@@ -131,7 +131,7 @@ fn nothing_happens_after_the_end() {
     rig.connect(&[("a", &[Cue::Locked])]);
     let watch = rig.desktop.watch();
     watch.sees(&[]);
-    rig.asked(&["Cued []"]);
+    rig.asked(&["CuedSince []"]);
     rig.keys.news();
     rig.shared.close();
     assert!(watch.is_over.load(Ordering::Acquire));
@@ -147,9 +147,9 @@ fn if_nobody_can_watch_the_other_ways_to_a_scene_still_work() {
     let rig = Rig::new();
     rig.desktop.is_blind.store(true, Ordering::Release);
     rig.connect(&[("a", &[Cue::Locked])]);
-    rig.asked(&["Cued []"]);
+    rig.asked(&["CuedSince []"]);
     rig.actions.send(SceneAction::Hold { id: "a".into(), active: true }).unwrap();
-    rig.asked(&["Cued [a]"]);
+    rig.asked(&["CuedSince [a]"]);
 }
 
 #[test]

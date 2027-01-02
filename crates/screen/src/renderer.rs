@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 
 use nocue_core::{
     config::{MAX_SLIDES, ScreenConfig, ScreenFace},
@@ -13,7 +17,7 @@ use crate::{
     clock::{Clock, until_next_second},
     design::{Composer, Ground, Memory},
     dial::{Dial, Scale},
-    glide::STEP,
+    glide::{Pace, STEP},
     jpeg,
     media::Media,
     painter::Painter,
@@ -28,9 +32,11 @@ const NEVER: Duration = Duration::from_secs(3600);
 const QUALITY: u8 = 85;
 /// What the ready-made pictures of one animation may take.
 const MAX_ROUND: usize = 48 * 1024 * 1024;
+/// Bound the lookup even for short films and rapidly changing readings.
+const MAX_READINGS: usize = 16;
 
-/// Turns an input into a `Scene` and draws only when that differs from the last one. A new reading glides in over 0.6 seconds of
-/// `ScreenInput::time`, and `next_change` asks for the frames that takes.
+/// Draws a scene only when it changes. The preview glides for 600 ms. The device needs at most three new JPEGs
+/// over 300 ms per reading.
 pub struct Renderer {
     painter: Painter,
     memory: Memory,
@@ -67,11 +73,16 @@ struct Decoded {
     pixels: Vec<Pixel>,
 }
 
-/// An animation shows the same pictures for hours. From its second round on they are only looked up, until something else about the
-/// picture changes, such as the reading on it.
+/// The frame and the displayed number often come back. Keep the most recent numbers first, sharing one byte budget.
 #[derive(Default)]
 struct Round {
     of: Option<Job>,
+    readings: VecDeque<Frames>,
+}
+
+#[derive(Default)]
+struct Frames {
+    value: Option<String>,
     pictures: HashMap<usize, Arc<[u8]>>,
     bytes: usize,
 }
@@ -99,6 +110,10 @@ impl Renderer {
     }
 
     pub(crate) fn compose(&mut self, input: &ScreenInput<'_>) -> Scene {
+        self.compose_for(input, Pace::Preview)
+    }
+
+    fn compose_for(&mut self, input: &ScreenInput<'_>, pace: Pace) -> Scene {
         let config = input.config.on_show(input.time).0;
         self.safe.update(config);
         let (safe, memory) = (&self.safe, &mut self.memory);
@@ -106,7 +121,7 @@ impl Renderer {
         memory.keep_histories(elements(input.config).filter(|element| element.kind == ElementKind::Graph), input);
         let media = media(input);
         let picture = media.map(|(shared, media)| Picture { media: Arc::downgrade(shared), frame: media.at(input.time).0 });
-        let mut dial = |id: &str| dial(input, config, id, memory.update(id, reading(input, id), input.time));
+        let mut dial = |id: &str| dial(input, config, id, memory.update(id, reading(input, id), input.time, pace));
         let mut phase = None;
         let face = match config.face {
             ScreenFace::Gauge => Face::Gauge(dial(&config.primary_sensor_id)),
@@ -119,7 +134,7 @@ impl Renderer {
             ScreenFace::Image | ScreenFace::Design => {
                 let reading = (config.face == ScreenFace::Image && config.show_reading).then(|| dial(&config.primary_sensor_id));
                 let (composer, elements) = composer(input, config, safe);
-                composer.update(elements, memory);
+                composer.update(elements, memory, pace);
                 let parts = composer.parts(elements, memory);
                 phase = parts.iter().any(|part| part.is_moving()).then(|| composer.phase());
                 if config.face == ScreenFace::Image {
@@ -154,6 +169,7 @@ impl Renderer {
             && overlay.is_empty()
             && let Some(jpeg) = media(input).and_then(|(_, media)| media.jpeg(picture.frame, *backdrop))
         {
+            self.round = Round::default();
             return jpeg.clone();
         }
         let film = job.scene.picture().filter(|_| media(input).is_some_and(|(_, media)| media.frame_count() > 1));
@@ -183,7 +199,7 @@ impl Renderer {
 impl ScreenRenderer for Renderer {
     fn render_jpeg(&mut self, input: &ScreenInput<'_>) -> Arc<[u8]> {
         let rotation = if matches!(input.config.rotation, 90 | 180 | 270) { input.config.rotation } else { 0 };
-        let job = Job { scene: self.compose(input), rotation };
+        let job = Job { scene: self.compose_for(input, Pace::Device), rotation };
         if let Some((last, jpeg)) = &self.ready
             && *last == job
         {
@@ -256,23 +272,69 @@ impl Decoded {
 }
 
 impl Round {
-    /// Forgets everything as soon as it is asked for a picture that differs in more than its frame.
+    /// Everything else, including the label, unit, rotation and media identity, must still match.
     fn find(&mut self, job: &Job, frame: Option<usize>) -> Option<Arc<[u8]>> {
-        let of = frame.map(|_| Job { scene: job.scene.standing_still(), rotation: job.rotation });
-        if self.of != of {
-            *self = Self { of, ..Self::default() };
+        let Some(frame) = frame else {
+            *self = Self::default();
+            return None;
+        };
+        let mut of = Job { scene: job.scene.standing_still(), rotation: job.rotation };
+        let value = match &mut of.scene.face {
+            Face::Image { reading: Some(dial), .. } => dial.value.take(),
+            _ => None,
+        };
+        if self.of.as_ref() != Some(&of) {
+            self.of = Some(of);
+            self.readings.clear();
         }
-        self.pictures.get(&frame?).cloned()
+        if self.readings.front().is_none_or(|frames| frames.value != value) {
+            let found = self.readings.iter().position(|frames| frames.value == value).and_then(|i| self.readings.remove(i));
+            self.readings.push_front(found.unwrap_or_else(|| Frames { value, ..Frames::default() }));
+            self.readings.truncate(MAX_READINGS);
+        }
+        self.readings.front()?.pictures.get(&frame).cloned()
     }
 
     fn keep(&mut self, frame: Option<usize>, jpeg: &Arc<[u8]>) {
-        if let Some(frame) = frame
-            && self.bytes + jpeg.len() <= MAX_ROUND
+        let Some(frame) = frame else { return };
+        let mut bytes: usize = self.readings.iter().map(|frames| frames.bytes).sum();
+        // Keep the part already cached even when this one film is larger than the budget.
+        while self.readings.len() > 1 && bytes + jpeg.len() > MAX_ROUND {
+            if let Some(oldest) = self.readings.pop_back() {
+                bytes -= oldest.bytes;
+            }
+        }
+        if bytes + jpeg.len() <= MAX_ROUND
+            && let Some(current) = self.readings.front_mut()
         {
-            self.bytes += jpeg.len();
-            self.pictures.insert(frame, jpeg.clone());
+            current.bytes += jpeg.len();
+            current.pictures.insert(frame, jpeg.clone());
         }
     }
+}
+
+#[test]
+fn cached_readings_share_one_memory_limit() {
+    let mut round = Round::default();
+    let job = |value: &str| {
+        let reading = Some(Dial { value: Some(value.into()), ..Dial::default() });
+        let palette = Palette::new(&ScreenConfig::default());
+        let face = Face::Image { backdrop: palette.back, is_missing: false, picture: None, reading, overlay: vec![] };
+        Job { scene: Scene { palette, face, phase: None }, rotation: 0 }
+    };
+    // Sharing one allocation between all frames exercises the budget without spending 48 MiB on the test.
+    let jpeg: Arc<[u8]> = vec![0; 256 * 1024].into();
+    let capacity = MAX_ROUND / jpeg.len();
+    let first = job("32");
+    for frame in 0..capacity {
+        assert!(round.find(&first, Some(frame)).is_none());
+        round.keep(Some(frame), &jpeg);
+    }
+    assert_eq!(Arc::strong_count(&jpeg), 1 + capacity);
+    assert!(round.find(&job("33"), Some(0)).is_none());
+    round.keep(Some(0), &jpeg);
+    assert_eq!(Arc::strong_count(&jpeg), 2);
+    assert!(round.find(&first, Some(0)).is_none());
 }
 
 /// The picture on show, if there is one. Media from another crate cannot be drawn and count as none.

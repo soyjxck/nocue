@@ -61,6 +61,9 @@ impl Model for Hydro {
     fn prefix(&self) -> &str {
         "hydro-platinum"
     }
+    fn serialless_id(&self, info: &HidInfo) -> String {
+        bus::location(info)
+    }
     fn products(&self) -> Vec<u16> {
         models::products()
     }

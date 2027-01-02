@@ -22,6 +22,7 @@ pub(crate) enum Action {
     Brightness(u8),
     Lock,
     Profile,
+    ProfileDown,
     Cycle,
     Up,
     Down,
@@ -171,7 +172,7 @@ impl Bindings {
             self.add(24, "profile", "Profile button", Action::Profile, None);
         } else if kind == Nightsword {
             self.add(24, "profile.up", "Profile up", Action::Profile, None);
-            self.add(25, "profile.down", "Profile down", Action::Profile, None);
+            self.add(25, "profile.down", "Profile down", Action::ProfileDown, None);
         }
         for b in &self.bindings {
             let mode = if matches!(b.action, Action::Sniper | Action::Side) { 0x40 } else { 0xc0 };

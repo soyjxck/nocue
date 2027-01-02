@@ -62,13 +62,11 @@ impl Family<dyn KeyDevice> for KeyFamily {
     fn open(&self, id: &str, _: &Options, limit: &Limit) -> DeviceResult<Option<Arc<dyn KeyDevice>>> {
         let Some(meter) = self.0.meters.all().into_iter().find(|meter| meter.identity.id == id) else { return Ok(None) };
         let mut state = lock_within(&meter.state, limit)?;
-        if !state.settings.as_ref().is_some_and(|s| s.buttons)
-            || state.assignments.events.upgrade().is_some()
-            || state.assignments.mask != 0
-        {
+        if !state.settings.as_ref().is_some_and(|s| s.buttons) || state.assignments.events.upgrade().is_some() {
             return Ok(None);
         }
         meter.wire.check(limit)?;
+        state.assignments.retry(&meter.wire, &limit.at_most(RELEASE))?;
         let events = Arc::new(Events {
             meter: Arc::downgrade(&meter),
             target: meter.wire.target(),
@@ -104,6 +102,8 @@ fn routes(mask: u32) -> [u8; 32] {
 pub(super) struct Assignments {
     events: Weak<Events>,
     mask: u32,
+    // An unacknowledged transition may have left either exact table active.
+    previous: u32,
     until: Option<Instant>,
 }
 
@@ -121,30 +121,39 @@ impl Assignments {
         if actual != routes(self.mask) {
             return Err(unconfirmed());
         }
-        let old = self.mask;
+        self.previous = self.mask;
         // A missing acknowledgement can mean the new map is already in use.
         self.mask = mask;
         if let Err(e) = link.write(&BUTTONS, &routes(mask), limit) {
-            let _ = self.restore(link, old, &limit.cleanup(RELEASE));
+            let _ = self.restore(link, &limit.cleanup(RELEASE));
             return Err(e);
         }
+        self.previous = 0;
         Ok(())
     }
 
     // Never undo another program's change. Only restore our own confirmed routing bytes.
-    fn restore(&mut self, link: &Link, previous: u32, limit: &Limit) -> DeviceResult<()> {
-        if self.mask == 0 && previous == 0 {
+    fn restore(&mut self, link: &Link, limit: &Limit) -> DeviceResult<()> {
+        if self.mask == 0 && self.previous == 0 {
             return Ok(());
         }
         link.onboard(limit)?;
         let current = link.read(&BUTTONS, limit)?;
         if current != [1; 32] {
-            if current != routes(self.mask) && current != routes(previous) {
+            if current != routes(self.mask) && current != routes(self.previous) {
                 return Err(unconfirmed());
             }
             link.write(&BUTTONS, &[1; 32], limit)?;
         }
         self.mask = 0;
+        self.previous = 0;
+        Ok(())
+    }
+
+    pub(super) fn retry(&mut self, link: &Link, limit: &Limit) -> DeviceResult<()> {
+        if self.events.upgrade().is_none() {
+            self.restore(link, limit)?;
+        }
         Ok(())
     }
 
@@ -154,11 +163,12 @@ impl Assignments {
             // Never send a handback to whoever might now occupy an empty receiver slot.
             if lock(&events.pending).offline {
                 self.mask = 0;
+                self.previous = 0;
             }
         }
         self.events = Weak::new();
         self.until = None;
-        self.restore(link, 0, limit)
+        self.restore(link, limit)
     }
 }
 

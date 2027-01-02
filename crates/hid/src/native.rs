@@ -112,11 +112,27 @@ pub(super) fn details(file: &File) -> (Option<Descriptor>, Option<String>) {
             None
         }
     };
-    let mut serial = [0u16; 128];
-    // SAFETY: h stays open and the UTF-16 output is writable for the supplied byte length.
-    let serial_ok = unsafe { HidD_GetSerialNumberString(h, serial.as_mut_ptr().cast(), size_of_val(&serial) as u32) != 0 };
-    let number = serial_ok.then(|| String::from_utf16_lossy(&serial).trim_end_matches('\0').trim().to_owned());
-    (descriptor, number.filter(|s| !s.is_empty()))
+    let number = read_serial(|| {
+        let mut serial = [0u16; 128];
+        // SAFETY: h stays open and the UTF-16 output is writable for the supplied byte length.
+        let ok = unsafe { HidD_GetSerialNumberString(h, serial.as_mut_ptr().cast(), size_of_val(&serial) as u32) != 0 };
+        ok.then(|| String::from_utf16_lossy(&serial).trim_end_matches('\0').trim().to_owned())
+    });
+    (descriptor, number)
+}
+
+// Retry before publishing a port-based identity. Changing it on a later scan
+// could start another controller for a cooler that is already in use.
+pub(super) fn read_serial(mut read: impl FnMut() -> Option<String>) -> Option<String> {
+    for attempt in 0..3 {
+        if attempt != 0 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if let Some(serial) = read().filter(|s| !s.is_empty()) {
+            return Some(serial);
+        }
+    }
+    None
 }
 
 pub(super) struct Consumer {
@@ -187,8 +203,10 @@ fn decode_consumer(
 #[cfg(test)]
 mod consumer_tests;
 
-fn wait_ms(remaining: Duration) -> u32 {
-    if remaining.is_zero() { 0 } else { remaining.as_millis().clamp(1, 10) as u32 }
+fn wait_ms(remaining: Duration, poll: bool) -> u32 {
+    // Round up and never pass INFINITE. A Stop has no Windows handle to wait on.
+    let max = if poll { 10 } else { u32::MAX - 1 };
+    remaining.as_nanos().div_ceil(1_000_000).min(u128::from(max)) as u32
 }
 
 /// Shared by all programs that open one with this name. If Windows does not give it out, everybody goes on without.
@@ -256,7 +274,7 @@ impl SharedMutex {
         let start = Instant::now();
         loop {
             check(closed, limit)?;
-            let ms = wait_ms(wait.saturating_sub(start.elapsed()).min(limit.remaining()));
+            let ms = wait_ms(wait.saturating_sub(start.elapsed()).min(limit.remaining()), true);
             // SAFETY: handle belongs to self and remains live for any returned guard.
             match unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), ms) } {
                 WAIT_OBJECT_0 | WAIT_ABANDONED => return Ok(Some(Guard { handle, _thread: PhantomData })),
@@ -295,16 +313,27 @@ struct Pending<'a> {
     armed: bool,
 }
 
+impl Pending<'_> {
+    fn finish(&mut self, cancel: bool) -> windows::core::Result<usize> {
+        let file = HANDLE(self.file.as_raw_handle());
+        if cancel {
+            // SAFETY: the file and stationary OVERLAPPED still belong to this request.
+            unsafe {
+                let _ = CancelIoEx(file, Some(self.request.get()));
+            }
+        }
+        let mut transferred = 0;
+        // SAFETY: keep the event, buffer and OVERLAPPED alive until completion, even if cancellation lost the race.
+        let result = unsafe { GetOverlappedResult(file, self.request.get(), &mut transferred, true) };
+        self.armed = false;
+        result.map(|()| transferred as usize)
+    }
+}
+
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         if self.armed {
-            let file = HANDLE(self.file.as_raw_handle());
-            // SAFETY: the guard still owns the buffer borrow and event, and borrows the stationary OVERLAPPED.
-            // Even if cancellation loses the race, wait out the original request before releasing any of them.
-            unsafe {
-                let _ = CancelIoEx(file, Some(self.request.get()));
-                let _ = GetOverlappedResult(file, self.request.get(), &mut 0, true);
-            }
+            let _ = self.finish(true);
         }
     }
 }
@@ -339,34 +368,52 @@ pub(super) fn transfer(file: &File, operation: Operation<'_>, limit: &Limit, clo
             Operation::Flush => DeviceIoControl(h, FLUSH_QUEUE, None, 0, None, 0, None, Some(ov)),
         }
     };
+    let mut interrupted = None;
     if let Err(e) = submitted {
         if e.code() != HRESULT::from(ERROR_IO_PENDING) {
             pending.armed = false;
             return Err(failure(e));
         }
         #[cfg(test)]
-        PANIC_ON_PENDING.with(|flag| assert!(!flag.replace(false), "simulated panic during a pending transfer"));
+        if let Some(action) = ON_PENDING.take() {
+            action();
+        }
         loop {
-            check(closed, limit)?;
-            // SAFETY: this event is private to the live request. Short waits also cover a close racing submission.
-            match unsafe { WaitForSingleObject(HANDLE(pending.event.as_raw_handle()), wait_ms(limit.remaining())) } {
+            // A close before submission may have missed us. A later close cancels the pending request itself.
+            if let Err(reason) = check(closed, limit) {
+                interrupted = Some(reason);
+                break;
+            }
+            let ms = wait_ms(limit.remaining(), limit.has_stop());
+            // SAFETY: this event is private to the live request.
+            match unsafe { WaitForSingleObject(HANDLE(pending.event.as_raw_handle()), ms) } {
                 WAIT_OBJECT_0 => break,
                 WAIT_TIMEOUT => continue,
                 _ => return Err(DeviceError::lost("The HID wait failed.")),
             }
         }
     }
-    let mut transferred = 0;
-    // SAFETY: the event signalled or submission completed synchronously. All borrows are still held.
-    unsafe { GetOverlappedResult(h, ov, &mut transferred, true) }.map_err(failure)?;
-    pending.armed = false;
-    check(closed, limit)?;
-    Ok(transferred as usize)
+    // A successful read has already consumed the report, including a key release.
+    // The clock or a stop must never turn that completion into a lost report.
+    let result = pending.finish(interrupted.is_some());
+    if closed.load(Ordering::Acquire) {
+        return Err(DeviceError::lost("The HID connection is closed."));
+    }
+    result.map_err(|error| interrupted.unwrap_or_else(|| failure(error)))
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static PANIC_ON_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static ON_PENDING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[test]
+fn only_stoppable_io_needs_short_waits() {
+    assert_eq!(wait_ms(Duration::from_millis(100), false), 100);
+    assert_eq!(wait_ms(Duration::from_millis(100), true), 10);
+    assert_eq!(wait_ms(Duration::from_nanos(1), false), 1);
+    assert_eq!(wait_ms(Duration::MAX, false), u32::MAX - 1);
 }
 
 #[cfg(test)]

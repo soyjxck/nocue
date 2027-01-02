@@ -95,7 +95,15 @@ impl Firmware for Board {
 
 fn input(pid: u16) -> HidInfo {
     let len = if model(pid).class() == 0xc0 { 21 } else { 10 };
-    HidInfo { path: "buttons".into(), interface: Some(0), usage_page: 0xff00, input_len: len, output_len: 0, ..descriptor(pid) }
+    HidInfo {
+        path: "buttons".into(),
+        interface: Some(0),
+        usage_page: 0xff00 | u16::from(model(pid).class()),
+        usage: 2,
+        input_len: len,
+        output_len: 0,
+        ..descriptor(pid)
+    }
 }
 struct Rig {
     family: LegacyFamily,
@@ -167,7 +175,7 @@ fn products_and_discovery_require_the_right_companion() {
         assert_eq!(rig.device.open_count() + rig.buttons.open_count(), 0);
     }
     let pid = 0x1b2d;
-    for variant in 0..7 {
+    for variant in 0..10 {
         let world = Arc::new(World::new());
         let device = world.plug(descriptor(pid), Board::new(pid));
         let mut second = input(pid);
@@ -177,6 +185,9 @@ fn products_and_discovery_require_the_right_companion() {
             2 => second.serial = Some("different".into()),
             3 => second.input_len = 20,
             4 => second.interface = Some(1),
+            7 => second.usage = 3,
+            8 => second.usage_page = 0xffc1,
+            9 => second.usage_page = 0xffc2,
             5 => {
                 world.plug(HidInfo { path: "ambiguous".into(), ..input(pid) }, Buttons);
             }
@@ -189,6 +200,85 @@ fn products_and_discovery_require_the_right_companion() {
         assert!(Family::<dyn KeyDevice>::find(&family).unwrap().is_empty());
         assert!(Family::<dyn LightingDevice>::find(&family).unwrap().is_empty());
         assert_eq!(device.open_count() + companion.open_count(), 0);
+    }
+}
+
+#[test]
+fn windows_button_collections_are_distinct_from_the_vendor_status_collection() {
+    for &pid in CONTROLS.iter().chain(OPTIONAL).chain(&[0x1b4b, 0x1b51]) {
+        let world = Arc::new(World::new());
+        let main = HidInfo { feature_len: 65, usage: 4, ..descriptor(pid) };
+        world.plug(main, Board::new(pid));
+        let status = HidInfo { path: "status".into(), usage_page: 0xffc2, usage: 3, input_len: 64, ..input(pid) };
+        let status = world.plug(status, Buttons);
+        let keys = HidInfo { input_len: 64, ..input(pid) };
+        world.plug(keys.clone(), Buttons);
+        let family = LegacyFamily::new(world.clone());
+        let found = family.scan(true).unwrap();
+        assert_eq!(found.len(), 1, "{pid:04x}");
+        assert_eq!(found[0].input.as_ref(), Some(&keys));
+        if !model(pid).dark_core() {
+            assert_eq!(family.scan(false).unwrap().len(), 1);
+            let keys = Family::<dyn KeyDevice>::open(&family, "legacy:mock", &Options::new(), &limit()).unwrap().unwrap();
+            assert!(!keys.keys().is_empty());
+            assert_eq!(status.open_count(), 0);
+            keys.close();
+        }
+        world.plug(HidInfo { path: "duplicate".into(), ..keys }, Buttons);
+        assert!(family.scan(true).unwrap().is_empty());
+    }
+}
+
+struct BusyInput {
+    world: Arc<World>,
+    busy: AtomicBool,
+}
+
+impl HidSystem for BusyInput {
+    fn enumerate(&self, vendor: u16) -> DeviceResult<Vec<HidInfo>> {
+        self.world.enumerate(vendor)
+    }
+    fn open(&self, info: &HidInfo) -> DeviceResult<Box<dyn nocue_core::hid::HidConnection>> {
+        if info.interface == Some(0) && self.busy.load(Ordering::Acquire) {
+            return Err(DeviceError::not_allowed("The button collection is busy."));
+        }
+        self.world.open(info)
+    }
+}
+
+#[test]
+fn optional_buttons_can_join_a_running_lighting_job_after_arrival_or_an_open_error() {
+    for &pid in OPTIONAL {
+        let world = Arc::new(World::new());
+        let device = world.plug(descriptor(pid), Board::new(pid));
+        let busy = Arc::new(BusyInput { world: world.clone(), busy: AtomicBool::new(true) });
+        let family = LegacyFamily::new(busy.clone());
+        let buttons = (pid != 0x1b13).then(|| world.plug(input(pid), Buttons));
+        let lights = open(&family);
+        paint(&*lights);
+        assert!(!lights.options().iter().any(|o| o.id == "lock.alt_tab"));
+        let buttons = buttons.unwrap_or_else(|| world.plug(input(pid), Buttons));
+        let saved = Options::from([("lock.alt_tab".into(), OptionValue::Switch(true))]);
+        let open_keys = || Family::<dyn KeyDevice>::open(&family, "legacy:mock", &saved, &limit());
+        assert_eq!(open_keys().err().unwrap().fault, Fault::NotAllowed);
+        assert!(lock(&device.firmware).own);
+        busy.busy.store(false, Ordering::Release);
+        let keys = open_keys().unwrap().unwrap();
+        assert!(!keys.keys().is_empty());
+        assert_eq!((device.open_count(), buttons.open_count()), (1, 1));
+        assert_eq!(val(&*lights, "lock.alt_tab"), OptionValue::Switch(true));
+        paint(&*lights);
+        assert!(lock(&device.firmware).own);
+        keys.take_keys(&BTreeSet::from(["lock".into()]), &limit()).unwrap();
+        listen(&*keys);
+        let mut press = vec![0; buttons.info().input_len];
+        press[0] = 3;
+        press[13] = 1;
+        buttons.inject(press);
+        event(&*keys, "lock", KeyChange::Down);
+        keys.close();
+        paint(&*lights);
+        assert!(lock(&device.firmware).own);
     }
 }
 
@@ -260,7 +350,7 @@ fn optional_keyboard_maps_keep_the_lighting_only_path_and_their_actual_extra_key
             assert!(rig.device.reports().contains(&padded(&[7, 0x48, 0xa1])));
             rig.press(&[96]);
             rig.press(&[]);
-            soon(|| val(&*lights, "lock") == OptionValue::Switch(false));
+            soon(|| lock(&rig.device.firmware).own);
             lights.close();
             assert!(rig.own());
         }
@@ -307,6 +397,20 @@ fn k95_has_eighteen_g_keys_and_four_mode_keys_without_exposing_typing() {
     listen(&*keys);
     keys.close();
     assert!(rig.own());
+}
+
+#[test]
+fn saved_lock_does_not_take_the_keyboard_but_shortcut_choices_survive() {
+    for pid in [0x1b49, 0x1b2d, 0x1b38, 0x1b33] {
+        let rig = Rig::new(pid);
+        let saved = Options::from([("lock".into(), OptionValue::Switch(true)), ("lock.alt_tab".into(), OptionValue::Switch(true))]);
+        let lights = Family::<dyn LightingDevice>::open(&rig.family, "legacy:mock", &saved, &limit()).unwrap().unwrap();
+        paint(&*lights);
+        assert!(!lights.options().iter().any(|o| o.id == "lock"));
+        assert_eq!(val(&*lights, "lock.alt_tab"), OptionValue::Switch(true));
+        assert!(!rig.device.reports().iter().any(|p| p[1..3] == [7, 0x48] && p[3] & 1 != 0));
+        assert_eq!(lock(&rig.device.firmware).own, OPTIONAL.contains(&pid));
+    }
 }
 
 #[test]
@@ -475,6 +579,9 @@ fn the_driver_handles_dpi_and_sniper_even_when_no_app_is_listening() {
             soon(|| val(&*dev, "profile") == OptionValue::Number(2));
             if pid == 0x1b5c {
                 rig.press(&[25]);
+                soon(|| val(&*dev, "profile") == OptionValue::Number(1));
+                rig.press(&[]);
+                rig.press(&[25]);
                 soon(|| val(&*dev, "profile") == OptionValue::Number(3));
             }
         }
@@ -498,7 +605,8 @@ fn brightness_lock_and_profile_are_local_and_typing_is_never_reported() {
         rig.press(&[4, 7, 32, 71, 96]);
         rig.press(&[5, 31, 71, 96]);
         rig.press(&[]);
-        soon(|| val(&*light, "lock") == OptionValue::Switch(true));
+        soon(|| rig.device.reports().contains(&padded(&[7, 0x48, 0xa1])));
+        assert!(!light.options().iter().any(|o| o.id == "lock"));
         assert_eq!(val(&*light, brightness), OptionValue::Number(0));
         assert!(rig.device.reports().contains(&padded(&[7, 0x48, 0xa1])));
         rig.press(&[71]);

@@ -30,6 +30,7 @@ use gate::{Gate, Step};
 
 const INTERRUPTED: &str = "Temperature monitoring was interrupted. The action is off.";
 const CANCELLED: &str = "Cancelled. The action is off.";
+const NOT_SHOWN: &str = "Could not show a warning. The action is off.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -101,6 +102,9 @@ pub(crate) struct Thermal {
     action: Option<Action>,
     gate: Gate,
     last: Option<Duration>,
+    /// A steady stream of hot readings must not extend the wait for a native window.
+    show_by: Option<Duration>,
+    requested: bool,
     due: bool,
     result: String,
 }
@@ -110,13 +114,19 @@ impl Thermal {
         self.enabled && !self.choosing && self.action.is_none()
     }
 
+    #[cfg(windows)]
+    pub fn armed(&self) -> bool {
+        self.action.is_some()
+    }
+
     pub fn warning(&self) -> bool {
         self.gate.warning()
     }
 
     pub fn wake(&self) -> Option<Duration> {
         self.action.as_ref()?;
-        self.last.map(|last| last.saturating_add(gate::STALE))
+        let stale = self.last?.saturating_add(gate::STALE);
+        Some(self.show_by.map_or(stale, |deadline| deadline.min(stale)))
     }
 
     pub fn choose(&mut self, id: &str) {
@@ -284,32 +294,76 @@ pub fn receive(app: &mut App, event: &ServiceEvent, received: Duration) {
             let reason = if value < thermal.rule.limit { "The temperature fell. The action is off." } else { INTERRUPTED };
             disarm(app, reason);
         }
-        Step::Raise => runtime::warn_about_heat(),
+        Step::Raise => {
+            thermal.show_by = Some(now.saturating_add(gate::STALE));
+            runtime::warn_about_heat();
+        }
         Step::Wait => {}
         Step::Due => thermal.due = true,
     }
 }
 
+/// The event loop has requested activation. GPUI may still be waiting for the native
+/// window to appear or finish restoring. Only a visibility report starts the clock.
 pub fn present(app: &mut App) {
-    let now = app.core.now();
-    if let Some(open) = &mut app.open
-        && open.shell.question().is_none()
-        && app.core.thermal.gate.shown(now)
-    {
-        let mut question = Question::new("High temperature", "", "Cancel action", cancel);
-        question.body = Body::Countdown;
-        open.shell.ask(question);
-    } else {
-        disarm(app, "Could not show a warning. The action is off.");
+    if app.core.thermal.show_by.is_some() {
+        app.core.thermal.requested = true;
     }
 }
 
-fn disarm(app: &mut App, result: &str) -> Option<Action> {
+pub fn unavailable(app: &mut App) {
+    if app.core.thermal.warning() {
+        disarm(app, NOT_SHOWN);
+    }
+}
+
+fn show_warning(app: &mut App, now: Duration, deadline: Duration) {
+    if now >= deadline {
+        return unavailable(app);
+    }
+    if !app.core.thermal.requested {
+        return;
+    }
+    let Some(open) = &app.open else { return unavailable(app) };
+    if !open.window.is_visible() || open.window.is_minimized() {
+        return;
+    }
+    if !app.core.thermal.gate.shown(now) {
+        return unavailable(app);
+    }
+    app.core.thermal.show_by = None;
+    app.core.thermal.requested = false;
+    // Refusing the old question also releases any import review it owns.
+    app.refuse_question();
+    let Some(open) = &mut app.open else { return unavailable(app) };
+    let mut question = Question::new("High temperature", "", "Cancel action", cancel);
+    question.body = Body::Countdown;
+    open.shell.ask(question);
+    #[cfg(windows)]
+    if open.window.hwnd() != 0 {
+        let id = WindowId(open.window.hwnd());
+        if !id.in_front() {
+            id.flash_warning();
+        }
+    }
+    if let Some(action) = &app.core.thermal.action {
+        let text = format!("{} in 30 seconds if the warning is in front. Open noCUE to cancel.", action.label());
+        app.core.thermal_notice(Some(("High temperature", text)));
+    }
+}
+
+fn take_action(app: &mut App, result: &str) -> Option<Action> {
     let thermal = &mut app.core.thermal;
     let action = thermal.action.take()?;
+    let shown = thermal.gate.warning() && thermal.show_by.is_none();
     thermal.result = result.into();
     thermal.gate = Gate::default();
+    thermal.show_by = None;
+    thermal.requested = false;
     thermal.due = false;
+    if shown {
+        app.core.thermal_notice(None);
+    }
     if let Some(open) = &mut app.open
         && open.shell.question().is_some_and(|q| matches!(q.body, Body::Countdown))
     {
@@ -319,8 +373,16 @@ fn disarm(app: &mut App, result: &str) -> Option<Action> {
     Some(action)
 }
 
+/// Automatic disarms must be visible even after a disconnect while the app is in the tray.
+fn disarm(app: &mut App, result: &str) {
+    if take_action(app, result).is_some() {
+        app.complain(result);
+        app.core.thermal_notice(Some(("High temperature action is off", format!("{result} Open Settings to arm it again."))));
+    }
+}
+
 pub fn cancel(app: &mut App) {
-    disarm(app, CANCELLED);
+    take_action(app, CANCELLED);
 }
 
 pub fn poll(app: &mut App) {
@@ -338,7 +400,10 @@ pub fn poll(app: &mut App) {
                             open.shell.tell(message, app.core.now());
                         }
                     }
-                    Err(problem) => app.complain(problem),
+                    Err(problem) => {
+                        app.core.thermal_notice(Some(("High temperature action failed", problem.clone())));
+                        app.complain(problem);
+                    }
                 }
             },
         );
@@ -347,7 +412,9 @@ pub fn poll(app: &mut App) {
 
 fn poll_with(app: &mut App, focused: bool, run: impl FnOnce(&mut App, Action, Duration)) {
     let thermal = &app.core.thermal;
-    let Some(action) = &thermal.action else { return };
+    if thermal.action.is_none() {
+        return;
+    }
     let now = app.core.now();
     let Some(value) = thermal.current(&app.core) else {
         disarm(app, INTERRUPTED);
@@ -357,16 +424,19 @@ fn poll_with(app: &mut App, focused: bool, run: impl FnOnce(&mut App, Action, Du
         disarm(app, "An update or transfer is in progress. The action is off.");
         return;
     }
+    if let Some(deadline) = thermal.show_by {
+        show_warning(app, now, deadline);
+    }
+    let thermal = &app.core.thermal;
+    let Some(action) = &thermal.action else { return };
     let Some(left) = thermal.gate.remaining(now) else { return };
-    let quitting = app.quitting();
-    let Some(open) = &mut app.open else {
-        cancel(app);
-        return;
-    };
-    let visible = open.window.is_visible() && !open.window.is_minimized() && !quitting;
+    if app.quitting() {
+        return cancel(app);
+    }
+    let Some(open) = &mut app.open else { return unavailable(app) };
+    let visible = open.window.is_visible() && !open.window.is_minimized();
     let Some(dialog) = open.shell.question().filter(|q| matches!(q.body, Body::Countdown) && visible) else {
-        cancel(app);
-        return;
+        return unavailable(app);
     };
     dialog.title = format!("High temperature · {left} s");
     dialog.text = format!(
@@ -378,14 +448,16 @@ fn poll_with(app: &mut App, focused: bool, run: impl FnOnce(&mut App, Action, Du
     if !thermal.due {
         return;
     }
-    if app.is_saving() || !focused {
-        disarm(app, "The warning was not in focus or a save was pending. The action is off.");
-        return;
+    if !focused {
+        return disarm(app, "The warning was not in front. The action is off.");
+    }
+    if app.is_saving() {
+        return disarm(app, "A save was in progress. The action is off.");
     }
     let Some(expires) = thermal.gate.expires() else {
         disarm(app, INTERRUPTED);
         return;
     };
-    let Some(action) = disarm(app, "Requesting the action…") else { return };
+    let Some(action) = take_action(app, "Requesting the action…") else { return };
     run(app, action, expires);
 }

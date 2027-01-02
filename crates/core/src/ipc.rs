@@ -15,6 +15,9 @@ use crate::{
 pub struct ServiceInfo {
     pub version: String,
     pub memory_driver_installed: bool,
+    /// The service can report hardware readings but cannot control devices.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +158,8 @@ pub enum Request {
     /// The scenes whose program is in front or running, and so on, for whoever is in front of the PC now. Holds until there is another list, or
     /// until the connection ends.
     Cued(Vec<String>),
+    /// Active program cues with their original start times, including after a reconnect.
+    CuedSince(Vec<crate::scene::Cued>),
     /// Everything as it was in a backup. Whether noCUE may control a cooler never comes out of a file.
     Restore(NoCueConfig),
     /// The settings the user saw travel separately as the exact JSON from ConfigRules::to_json.
@@ -189,8 +194,10 @@ pub enum Request {
         zone: String,
         pixels: Vec<crate::color::Rgb>,
     },
-    /// Ends iCUE's processes so noCUE can use the cooler. Only ever sent from a button the user pressed.
+    /// Legacy clients get instructions to quit iCUE from its tray menu.
     CloseIcue,
+    /// Stop retrying handback for a permanently removed cooler. Preserve saved settings and refusals.
+    ForgetAbsent(String),
     /// Release a supported wired device for the owner's browser. Success is Done.
     PauseFirmware(crate::firmware::FirmwareTarget),
     /// The owner has closed the updater. Success is Text with the new runtime version.
@@ -239,12 +246,20 @@ pub trait Handler: Send + Sync {
 
     /// Sent to every client when it is another `Arc` than before.
     fn config(&self) -> Arc<NoCueConfig>;
+    /// During the first load a client must never receive the temporary defaults as saved settings.
+    fn ready_config(&self) -> Option<Arc<NoCueConfig>> {
+        Some(self.config())
+    }
 
     /// For `Request::Hands`, which only the pipe can answer. Whatever the same connection has lent before is over.
     fn lend(&self, hands: Arc<dyn Hands>, jobs: KeyJobs);
 
     /// The same for `Request::Cued`. `app` presses no keys because of this.
     fn cued(&self, app: Arc<dyn Hands>, scenes: Vec<String>);
+
+    fn cued_since(&self, app: Arc<dyn Hands>, scenes: Vec<crate::scene::Cued>) {
+        self.cued(app, scenes.into_iter().map(|cue| cue.id).collect());
+    }
 }
 
 #[derive(Clone, Debug)]

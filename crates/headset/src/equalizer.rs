@@ -158,6 +158,18 @@ impl Equalizer {
         samples
     }
 
+    // Silent packets can continue for hours. Clear inaudible tails before
+    // rounding traps the recursive filter in costly subnormal arithmetic.
+    fn clear_tails(&mut self) {
+        for band in &mut self.bands {
+            for delay in &mut band.delay {
+                if delay.first.abs().max(delay.second.abs()) < 1e-30 {
+                    *delay = Delay::default();
+                }
+            }
+        }
+    }
+
     /// Process full-scale stereo frames in place, preserving filter history across blocks.
     /// Non-finite input is silence. The return value counts clipped output samples.
     pub fn process(&mut self, frames: &mut [[f32; 2]]) -> usize {
@@ -168,6 +180,7 @@ impl Equalizer {
                 sample.clamp(-1.0, 1.0) as f32
             });
         }
+        self.clear_tails();
         clips
     }
 
@@ -232,6 +245,7 @@ impl StreamEqualizer {
             }
             *frame = samples.map(|v| (v * self.level).clamp(-1.0, 1.0) as f32);
         }
+        self.eq.clear_tails();
     }
 
     pub fn counts(&self) -> StreamCounts {
@@ -308,6 +322,21 @@ mod tests {
         assert_eq!(frames, split);
         assert!(frames.iter().all(|[l, r]| l.is_finite() && *r == 0.));
         assert!(frames[1][0] != 0.);
+    }
+
+    #[test]
+    fn silent_packets_clear_filter_history_in_both_processors() {
+        let mut file = Equalizer::from_preset(48_000, DIALOGUE).unwrap();
+        let mut stream = Equalizer::from_preset(48_000, DIALOGUE).unwrap().into_stream();
+        file.process(&mut [[0.8, -0.5]]);
+        stream.process(&mut [[0.8, -0.5]]);
+        let silent = |eq: &Equalizer| eq.bands.iter().flat_map(|b| &b.delay).all(|s| s.first == 0. && s.second == 0.);
+        assert!(!silent(&file) && !silent(&stream.eq));
+        for _ in 0..300 {
+            file.process(&mut [[0.; 2]; 480]);
+            stream.process(&mut [[0.; 2]; 480]);
+        }
+        assert!(silent(&file) && silent(&stream.eq));
     }
 
     #[test]

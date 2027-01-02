@@ -73,8 +73,9 @@ fn nvml_enumerates_past_a_missing_board_and_preserves_units() {
     source.read_into(&mut values);
     assert_eq!(values[ids::GPU_TEMPERATURE], 45.0);
     assert_eq!(values[ids::GPU_POWER], 165.5);
-    assert_eq!(values["gpu.2.temperature"], 61.0);
-    assert_eq!(values["gpu.2.fan.rpm"], 1200.0);
+    assert!(!values.contains_key("gpu.2.temperature"));
+    assert_eq!(values["gpu.3.temperature"], 61.0);
+    assert_eq!(values["gpu.3.fan.rpm"], 1200.0);
     assert_eq!(values.len(), 4);
 }
 

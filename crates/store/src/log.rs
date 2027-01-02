@@ -51,8 +51,8 @@ struct Lines {
     lost: usize,
     writing: bool,
     closing: bool,
-    /// When each problem was last written.
-    problems: HashMap<Arc<str>, Instant>,
+    /// When each problem was last written and how long to suppress repeats.
+    problems: HashMap<Arc<str>, (Instant, Duration)>,
     secrets: VecDeque<String>,
 }
 
@@ -76,16 +76,32 @@ impl Line {
 
 impl FileLog {
     /// Returns at once. Without a folder there are only the lines in memory.
-    pub fn open(folder: Option<Arc<DataFolder>>) -> Self {
+    pub fn open(folder: impl Into<crate::FolderSource>) -> Self {
         Self::with(folder, Duration::from_secs(60))
     }
 
-    pub(crate) fn with(folder: Option<Arc<DataFolder>>, silence: Duration) -> Self {
-        let lines = Lines { waiting: folder.is_some().then(VecDeque::new), ..Default::default() };
+    pub(crate) fn with(folder: impl Into<crate::FolderSource>, silence: Duration) -> Self {
+        let folder = folder.into();
+        let may_open = folder.pending() || folder.get().is_some();
+        let lines = Lines { waiting: may_open.then(VecDeque::new), ..Default::default() };
         let shared = Arc::new(Shared { lines: Mutex::new(lines), changed: Condvar::new(), silence });
-        if let Some(folder) = folder {
+        if may_open {
             let writer = shared.clone();
-            if thread::Builder::new().name("noCUE log".into()).spawn(move || writer.write_lines(&folder)).is_err() {
+            if thread::Builder::new()
+                .name("noCUE log".into())
+                .spawn(move || {
+                    while folder.pending() {
+                        if lock(&writer.lines).closing {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    if let Some(folder) = folder.get() {
+                        writer.write_lines(folder);
+                    }
+                })
+                .is_err()
+            {
                 lock(&shared.lines).waiting = None;
             }
         }
@@ -183,16 +199,29 @@ impl Drop for FileLog {
 impl Lines {
     /// Whether this problem has not been written for a while.
     fn is_news(&mut self, text: &Arc<str>, silence: Duration) -> bool {
-        if self.problems.get(text).is_some_and(|last| last.elapsed() < silence) {
-            return false;
+        self.is_news_at(text, silence, Instant::now())
+    }
+
+    fn is_news_at(&mut self, text: &Arc<str>, silence: Duration, now: Instant) -> bool {
+        let mut delay = silence;
+        if let Some(&(last, previous)) = self.problems.get(text) {
+            let elapsed = now.saturating_duration_since(last);
+            if elapsed < previous {
+                return false;
+            }
+            // A long quiet period means a new incident. A continuing problem
+            // still gets a reminder occasionally without hiding other events.
+            if elapsed < previous.saturating_mul(3) {
+                delay = previous.saturating_mul(2).min(Duration::from_secs(4 * 3600));
+            }
         }
         if self.problems.len() >= PROBLEMS {
-            self.problems.retain(|_, last| last.elapsed() < silence);
+            self.problems.retain(|_, (last, wait)| now.saturating_duration_since(*last) < *wait);
         }
         if self.problems.len() >= PROBLEMS {
             self.problems.clear();
         }
-        self.problems.insert(text.clone(), Instant::now());
+        self.problems.insert(text.clone(), (now, delay));
         true
     }
 }
@@ -289,4 +318,17 @@ pub fn stamp(time: SystemTime) -> String {
     let year = era * 400 + year_of_era + u64::from(month <= 2);
     let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{:03}Z", since.subsec_millis())
+}
+
+#[test]
+fn a_continuous_failure_leaves_room_for_other_diagnostics() {
+    let mut lines = Lines::default();
+    let text: Arc<str> = "connection failed".into();
+    let start = Instant::now();
+    let silence = Duration::from_secs(60);
+    let at = |lines: &mut Lines, minute| lines.is_news_at(&text, silence, start + silence * minute);
+    let reports: Vec<_> = (0..600).filter(|minute| at(&mut lines, *minute)).collect();
+    assert_eq!(reports, [0, 1, 3, 7, 15, 31, 63, 127, 255, 495]);
+    assert!(at(&mut lines, 1800));
+    assert!(at(&mut lines, 1801));
 }

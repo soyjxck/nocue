@@ -150,7 +150,12 @@ impl Cooler {
             return Err(DeviceError::lost("Hydro firmware changed. Reconnect the cooler."));
         }
         let count = cooling::counter(&reply);
-        if count < state.counter || (state.reports_program && state.program.as_ref().is_some_and(|p| !p.matches(&reply, self.fans))) {
+        // Lighting advances the same 16-bit counter between status requests. Only
+        // tolerate a decrease across the wrap boundary, never a changed program.
+        let wrapped = state.counter >= u16::MAX - 1024 && count < 1024;
+        if (count < state.counter && !wrapped)
+            || (state.reports_program && state.program.as_ref().is_some_and(|p| !p.matches(&reply, self.fans)))
+        {
             state.forget();
         }
         state.counter = count;

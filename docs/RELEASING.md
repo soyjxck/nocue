@@ -70,14 +70,14 @@ The official Windows preview uses a detached ECDSA P-256 signature over the SHA-
 Keep the installer and its matching `.exe.sig` in the same folder. To check them without launching the installer, run the [verification script](../tools/verify-update.ps1) from a trusted source checkout. It uses the pinned public key.
 
 ```powershell
-.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.5.1-x64.exe"
+.\tools\verify-update.ps1 -Installer "$HOME\Downloads\noCUE-0.6.0-x64.exe"
 ```
 
 Ordinary local builds do not require a key and cannot be offered as official updates. The [signing script](../tools/sign-update.ps1) opens the non-exportable Windows user key `noCUE.Release.P256.v1` and compares its public half to the pin before signing. Future releases need access to this Windows profile and key. For key rotation, ship a release carrying the new public key signed by the old key first. Loss of the old key requires a new manual install from a trusted source.
 
 ## Check the release
 
-The in-app updater reads the 50 most recent entries in the public GitHub releases feed. Use a tag of the form `v0.5.1` with a matching workspace version and one uploaded installer named `noCUE-0.5.1-x64.exe` plus its matching `.exe.sig`. Verify each asset’s `browser_download_url`, byte count and `sha256:` digest against the build before announcing the release. Missing digests, conflicting versions and files over 100 MiB block updates. Keep drafts unpublished until all assets are ready. Publish a new version for corrections. The updater never downgrades or replaces an equal version.
+The in-app updater reads the 50 most recent entries in the public GitHub releases feed. Use a tag of the form `v0.6.0` with a matching workspace version and one uploaded installer named `noCUE-0.6.0-x64.exe` plus its matching `.exe.sig`. Verify each asset’s `browser_download_url`, byte count and `sha256:` digest against the build before announcing the release. Missing digests, conflicting versions and files over 100 MiB block updates. Keep drafts unpublished until all assets are ready. Publish a new version for corrections. The updater never downgrades or replaces an equal version.
 
 Check **Manual**, **Notify** and **Automatic** with a test account and a simulated service. Confirm that a failed download or cancelled Windows prompt leaves the current installation usable. **Automatic** should open Setup only after an explicit Quit with a verified installer ready. The normal closing, sign-out and shutdown paths must never launch it.
 

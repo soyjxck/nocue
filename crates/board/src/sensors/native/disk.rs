@@ -32,29 +32,31 @@ fn numbers(names: &[u16]) -> Vec<u32> {
     drives
 }
 
-pub(in crate::sensors) fn disks() -> impl Iterator<Item = (u32, impl Disk)> {
+pub(in crate::sensors) fn disks() -> Vec<u32> {
     let mut names = vec![0; 65536];
     // SAFETY: With no name Windows lists DOS devices in this bounded, writable UTF-16 buffer.
     let len = unsafe { QueryDosDeviceW(None, Some(&mut names)) } as usize;
-    numbers(names.get(..len).unwrap_or_default()).into_iter().filter_map(|number| {
-        // Rebuild a fixed path from the number. No drive data access, pass-through or write rights.
-        let path: Vec<_> = format!(r"\\.\PhysicalDrive{number}").encode_utf16().chain([0]).collect();
-        // SAFETY: The path is terminated and borrowed for the call. This is an existing synchronous handle.
-        let file = unsafe {
-            CreateFileW(
-                PCWSTR(path.as_ptr()),
-                0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-        }
-        .ok()?;
-        // SAFETY: A successful CreateFileW returns a uniquely owned handle closed by CloseHandle.
-        Some((number, Drive(unsafe { OwnedHandle::from_raw_handle(file.0) })))
-    })
+    numbers(names.get(..len).unwrap_or_default())
+}
+
+pub(in crate::sensors) fn open_disk(number: u32) -> Option<impl Disk> {
+    // Rebuild a fixed path from the number. No drive data access, pass-through or write rights.
+    let path: Vec<_> = format!(r"\\.\PhysicalDrive{number}").encode_utf16().chain([0]).collect();
+    // SAFETY: The path is terminated and borrowed for the call. This is an existing synchronous handle.
+    let file = unsafe {
+        CreateFileW(
+            PCWSTR(path.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .ok()?;
+    // SAFETY: A successful CreateFileW returns a uniquely owned handle closed by CloseHandle.
+    Some(Drive(unsafe { OwnedHandle::from_raw_handle(file.0) }))
 }
 
 struct Drive(OwnedHandle);

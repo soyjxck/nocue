@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Drive the GPUI view with platform input. Read controls and their states from
 //! the same AccessKit tree that is delivered to the operating system.
+mod controls;
+
 use gpui::{
     AccessibleAction, MouseButton, Pixels, Point, Role, Toggled,
     accesskit::{Node, TreeUpdate},

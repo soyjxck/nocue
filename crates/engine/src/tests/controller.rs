@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use nocue_core::{
     config::{ChannelRule, CoolingConfig, RuleKind, channel_key},
-    cooling::{CoolingController, ProfileCatalog},
-    device::{ChannelKind, CoolingChannel},
+    cooling::{Controlled, CoolingController, OwnRule, ProfileCatalog},
+    device::{Abilities, ChannelKind, CoolingChannel},
     sensor::{SensorSnapshot, ids},
     state::CoolingStatus::{Critical, Failsafe, Normal},
 };
@@ -84,6 +84,62 @@ fn rpm_recovers_at_full_speed_and_remembers_a_stall() {
         assert_eq!(fan(bad), 100);
         assert!(fan(1400.0) >= 99);
     }
+}
+
+#[test]
+fn an_unused_hydro_output_cannot_trip_an_rpm_target_that_the_cooler_replaces() {
+    let channels = [channel(0, ChannelKind::Pump), channel(1, ChannelKind::Fan), channel(2, ChannelKind::Fan)];
+    let hydro = Controlled { self_driving: true, ..controlled(&channels) };
+    let abilities = Abilities { most_points: 7, steps: Default::default() };
+    let balanced = OwnRule::Curve(Catalog.built_in()[1].fans.points.clone());
+    for target in [1200, 3000] {
+        let config = with_fans(rpm(target));
+        let mut controller = Controller::new();
+        for second in 0..60 {
+            let mut sample = coolant(35.0).snapshot(Duration::from_secs(second));
+            sample.values.insert(ids::fan_rpm(1), if second % 2 == 0 { 700.0 } else { 2400.0 });
+            sample.values.insert(ids::fan_rpm(2), 0.0);
+            let decision = controller.decide(&config, hydro, &sample);
+            assert_eq!((decision.status, decision.reason.as_str()), (Normal, ""));
+            assert_eq!(decision.duties, [(0, 100), (1, 42), (2, 42)].into());
+            assert_eq!(decision.follows, [(1, ids::COOLANT.into()), (2, ids::COOLANT.into())].into());
+            let own = controller.rules(&config, hydro, &sample, &abilities);
+            assert_eq!(own.rules[&1], balanced);
+            assert_eq!(own.rules[&2], balanced);
+            assert!(own.reason.contains("an RPM target"));
+        }
+        let hot = coolant(52.0).snapshot(Duration::from_secs(60));
+        assert_eq!(controller.decide(&config, hydro, &hot).status, Critical);
+        // With software feedback the same missing speed still matters.
+        let sample = coolant(35.0).and(&ids::fan_rpm(1), 700.0);
+        assert_eq!(Controller::new().decide(&config, controlled(&channels), &sample).status, Failsafe);
+    }
+}
+
+#[test]
+fn rpm_resumes_at_the_held_duty_after_one_or_two_missing_coolant_readings() {
+    let mut rig = Rig::new(with(fixed(40), fixed(70), &[(1, rpm(1200))]));
+    let tach = ids::fan_rpm(1);
+    let sample = || coolant(35.0).and(&tach, 2000.0);
+    for _ in 0..40 {
+        rig.pass_with(sample());
+    }
+    for gaps in [1, 2] {
+        let before = rig.pass_with(sample());
+        assert_eq!(before.duties[&1], 61 - gaps);
+        for _ in 0..gaps {
+            assert_eq!(rig.pass_with(NOTHING.and(&tach, 2000.0)), before);
+        }
+        assert_eq!(rig.pass_with(sample()), before);
+    }
+    // A genuinely late pass and a failed tachometer still demand a restart at full speed.
+    rig.now += Duration::from_secs(6);
+    assert_eq!(rig.fan_with(sample()), 100);
+    assert_eq!(rig.fan_with(sample()), 99);
+    assert_eq!(rig.fan_with(NOTHING.and(&tach, 2000.0)), 99);
+    let lost = rig.pass(coolant(35.0));
+    assert_eq!(lost.duties[&1], 100);
+    assert!(lost.reason.contains("RPM"));
 }
 
 #[test]
@@ -443,19 +499,40 @@ fn a_coolant_reading_that_cannot_be_true_is_no_reading() {
 /// A broken sensor often says 0, and a curve would take that for a cold chip. A load of 0 is a quiet PC.
 #[test]
 fn no_part_of_a_running_pc_is_as_cold_as_0_degrees() {
-    let speed = |sensor: &str| Rig::new(with_fans(curve(sensor, &[(0.0, 0), (80.0, 80)]))).fan_with(coolant(35.0).and(sensor, 0.0));
+    let decide =
+        |sensor: &str, value| Rig::new(with_fans(curve(sensor, &[(0.0, 0), (80.0, 80)]))).pass_with(coolant(35.0).and(sensor, value));
     for sensor in [
         ids::CPU_TEMPERATURE,
         ids::GPU_TEMPERATURE,
         ids::GPU_HOTSPOT,
+        "gpu.2.hotspot",
         ids::GPU_MEMORY_TEMPERATURE,
         "memory.1.temperature",
         ids::COOLER_PROBE,
+        "cooler.probe1",
+        "cooler.probe2",
+        "cooler.probe3",
+        "cooler.probe4",
         "hub:ONE/probe2",
+        "cooler.link-1-temperature",
+        "hub:ONE/link-1-temperature",
     ] {
-        assert_eq!(speed(sensor), 42, "{sensor}");
+        for value in [0.0, -35.0] {
+            let decision = decide(sensor, value);
+            assert_eq!((decision.duties[&1], decision.follows[&1].as_str()), (42, ids::COOLANT), "{sensor} at {value}");
+            assert!(!decision.reason.is_empty(), "{sensor} at {value}");
+        }
     }
-    assert_eq!([ids::CPU_LOAD, ids::GPU_POWER].map(speed), [0, 0]);
+    assert_eq!([ids::CPU_LOAD, ids::GPU_POWER].map(|id| decide(id, 0.0).duties[&1]), [0, 0]);
+}
+
+#[test]
+fn numbered_probes_respond_without_chip_averaging_with_or_without_a_device_name() {
+    for sensor in ["cooler.probe2", "hub:ONE/probe2"] {
+        let mut rig = Rig::new(with_fans(curve(sensor, &[(20.0, 20), (40.0, 40)])));
+        let mut fan = |value| rig.fan_with(coolant(35.0).and(sensor, value));
+        assert_eq!([fan(30.0), fan(38.0), fan(37.0)], [30, 38, 37], "{sensor}");
+    }
 }
 
 #[test]
@@ -678,13 +755,30 @@ fn without_any_coolant_the_built_in_profiles_follow_the_hotter_chip() {
             }
             let hotter = if cpu > gpu { ids::CPU_TEMPERATURE } else { ids::GPU_TEMPERATURE };
             assert!((0..=6).all(|channel| decision.follows[&channel] == hotter), "{:?}", decision.follows);
-            let reason = "There is no coolant temperature, so the hotter of CPU and GPU is used instead, with a curve for air.";
-            assert_eq!(decision.reason, reason);
+            assert!(decision.reason.is_empty(), "{decision:?}");
         }
     }
     // The processor alone is enough. Many PCs have no graphics card that can be read.
     let mut rig = Rig::case_fans(Rig::profile("balanced").config);
-    assert_eq!(rig.fan(Readings { cpu: Some(75.0), ..NOTHING }), 75);
+    let decision = rig.passes(60, Readings { cpu: Some(75.0), ..NOTHING });
+    assert_eq!((decision.duties[&1], decision.reason.as_str()), (75, ""));
+}
+
+#[test]
+fn air_cooling_only_suppresses_the_warning_for_a_plain_coolant_sensor_never_seen_since_reset() {
+    let mut rig = Rig::case_fans(Rig::profile("balanced").config);
+    let air = chips(50.0, 60.0);
+    assert!(rig.pass(air).reason.is_empty());
+    // Remember coolant even if it was only seen during a critical pass.
+    assert_eq!(rig.pass(coolant(55.0)).status, Critical);
+    let gone = rig.passes(60, air);
+    assert_eq!(gone.status, Normal);
+    assert_eq!(gone.follows[&1], ids::GPU_TEMPERATURE);
+    assert!(gone.reason.starts_with("There is no coolant temperature"));
+    rig.controller.reset();
+    assert!(rig.pass(air).reason.is_empty());
+    rig.config = with_fans(curve("cooler:OTHER/coolant", &[(30.0, 20), (50.0, 100)]));
+    assert!(!rig.pass(air).reason.is_empty());
 }
 
 /// Without coolant and without PawnIO, which reads the temperature of the processor.
@@ -934,15 +1028,16 @@ fn what_steps_in_after_full_speed_for_safety_does_so_at_once() {
 fn critical_coolant_of_another_cooler_sends_case_fans_to_full_speed_too() {
     let mut rig = Rig::case_fans(with(fixed(20), fixed(60), &[]));
     assert_eq!(rig.pass(coolant(51.9)).status, Normal);
-    for readings in [coolant(52.0), coolant(48.0), NOTHING, chips(50.0, 50.0), coolant(47.1)] {
-        let decision = rig.pass(readings);
+    for next in [coolant(48.0), NOTHING, chips(50.0, 50.0), coolant(47.1)] {
+        let decision = rig.pass(coolant(52.0));
         assert_eq!(decision.status, Critical);
         assert!(decision.reason.starts_with("The coolant reached 52 °C"));
         assert_all(100, &decision);
         assert!(decision.follows.is_empty());
+        // The host owns the hold on the individual cooler. The next reading might come from another one.
+        let after = rig.pass(next);
+        assert_eq!((after.status, after.duties[&1], after.reason.as_str()), (Normal, 99, ""));
     }
-    let decision = rig.pass(coolant(47.0));
-    assert_eq!((decision.status, decision.duties[&1]), (Normal, 99));
 }
 
 // Which rule, which sensor

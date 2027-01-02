@@ -25,6 +25,13 @@ pub struct Settings {
     pub problem: Option<Alert>,
 }
 
+impl Settings {
+    /// Defaults that may still be replaced by a pending first load are never safe to edit or apply.
+    pub fn loading(&self) -> bool {
+        !self.usable && self.problem.as_ref().is_none_or(|alert| matches!(alert.code.as_str(), "config-unavailable" | "config-busy"))
+    }
+}
+
 pub trait SettingsStore: Send + Sync {
     /// Never blocks on the disk. Until the first load has finished, the defaults with `usable` false.
     fn current(&self) -> Settings;
@@ -39,8 +46,14 @@ pub trait SettingsStore: Send + Sync {
     fn update(&self, change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String>;
 
     /// As above, but compare the current settings to the reviewed JSON before writing, in the same transaction.
+    /// Apply recovered consent exactly as it was presented for review before comparing. A conflict discards that copy.
     /// Stores without this operation must refuse it.
-    fn update_if_unchanged(&self, _expected: &[u8], _change: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
+    fn update_if_unchanged(
+        &self,
+        _expected: &[u8],
+        _prepare: &dyn Fn(&mut NoCueConfig),
+        _change: &dyn Fn(&mut NoCueConfig),
+    ) -> Result<Settings, String> {
         Err("Update the noCUE service to restore a backup.".into())
     }
 }

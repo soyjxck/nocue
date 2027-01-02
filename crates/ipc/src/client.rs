@@ -150,6 +150,7 @@ impl ServiceClient for Client {
             | Request::RestoreIfUnchanged(_)
             | Request::GetMedia { .. }
             | Request::CloseIcue
+            | Request::ForgetAbsent(_)
             | Request::PauseFirmware(_)
             | Request::ClearFirmwarePause(_)
             | Request::ResumeFirmware(_) => self.shared.call_apart(&text, file.as_deref()),

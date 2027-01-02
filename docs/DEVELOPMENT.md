@@ -1,6 +1,6 @@
-# noCUE 0.5.1 upgrade and feature guide
+# noCUE 0.6.0 upgrade and feature guide
 
-Upgrading from 0.5.0 keeps the same service protocol. The [0.5.1 release notes](releases/0.5.1.md) cover cooling recovery, desktop saves and fan group diagnostics. This guide also covers changes since 0.3.0. Review the [remaining limitations and recovery options](BLOCKERS.md) before changing device settings. Use matching versions of the service, desktop app, CLI and Fan Control plugin. These components use pipe protocol 4. Hardware support below was tested with simulated devices. A matching product ID alone cannot confirm that a particular firmware version will accept a command.
+Upgrading from 0.5.1 keeps the same service protocol. The [0.6.0 release notes](releases/0.6.0.md) cover cooling recovery, desktop controls and the [Linux monitoring preview](LINUX.md). This guide also covers changes since 0.3.0. Review the [remaining limitations and recovery options](BLOCKERS.md) before changing device settings. Use matching versions of the service, desktop app, CLI and Fan Control plugin. These components use pipe protocol 4. Hardware support below was tested with simulated devices. A matching product ID alone cannot confirm that a particular firmware version will accept a command.
 
 ## Set up three radiator fans and three case fans
 

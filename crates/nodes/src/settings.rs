@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU8, Ordering},
+};
 
 use crate::cooling::FanMap;
 use nocue_core::{
@@ -15,6 +18,7 @@ pub(super) struct Control {
     pub seat: Seat,
     pub ports: FanMap,
     pub channels: Vec<CoolingChannel>,
+    pub first_probe: OnceLock<usize>,
     roles: Vec<DeviceOption>,
     speed: AtomicU8,
 }
@@ -25,7 +29,7 @@ impl Control {
         for index in 1..=6 {
             let id = format!("fan{index}.kind");
             let kind = OptionKind::Choice(vec![
-                Choice { id: "unknown".into(), name: "Not sure (at least 50%)".into() },
+                Choice { id: "unknown".into(), name: "Not sure (at least 50%, alarm if no speed signal)".into() },
                 Choice { id: "fan".into(), name: "Fan".into() },
                 Choice { id: "pump".into(), name: "Pump".into() },
             ]);
@@ -52,7 +56,12 @@ impl Control {
             Some(OptionValue::Number(n)) if RANGE.contains(n) => *n as u8,
             _ => 100,
         };
-        Self { seat, ports, channels, roles, speed: AtomicU8::new(speed) }
+        Self { seat, ports, channels, first_probe: OnceLock::new(), roles, speed: AtomicU8::new(speed) }
+    }
+
+    pub fn unidentified(&self, index: u8) -> bool {
+        let Some(slot) = index.checked_sub(1) else { return false };
+        self.channels.iter().any(|c| c.index == index) && self.roles.get(usize::from(slot)).is_some_and(|r| r.value == r.usual)
     }
 
     pub fn options(&self, list: &mut Vec<DeviceOption>) {

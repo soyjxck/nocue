@@ -10,7 +10,7 @@ use nocue_core::{
     config::{ScreenConfig, ScreenFace, Slide},
     screen::{
         Align, Background, ClockStyle, Coloring, Design, Element, ElementKind, Framing, Gradient, MAX_ELEMENTS, MAX_WORDS, Pattern,
-        SCREEN_SIZE, ScreenMedia, ScreenRenderer, Typeface, WallClock,
+        ScreenMedia, ScreenRenderer, Typeface, WallClock,
     },
     sensor::{SensorInfo, SensorKind, ids},
 };
@@ -421,6 +421,26 @@ fn a_movement_is_drawn_once_and_then_repeated() {
 }
 
 #[test]
+fn turning_segmented_arcs_cross_the_loop_boundary_smoothly() {
+    let blue = Rgb::new(0, 100, 255);
+    for (sweep, colors) in [(180, vec![blue]), (360, vec![blue, Rgb::WHITE]), (-360, vec![blue])] {
+        let design = only(Element { kind: ElementKind::Arc, sweep, segments: 10, motion: 1, colors, ..Element::default() });
+        let mut r = Renderer::new();
+        let frame = |n: u16| {
+            let mut shot = at(&design, 0.0, &[]);
+            shot.time = FRAME * u32::from(n);
+            preview(&mut r, &shot)
+        };
+        let [before, last, first] = [LOOP - 2, LOOP - 1, LOOP].map(frame);
+        let difference =
+            |a: &[Pixel], b: &[Pixel]| a.as_flattened().iter().zip(b.as_flattened()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>();
+        let normal = difference(&before, &last);
+        let wrap = difference(&last, &first);
+        assert!(normal > 0 && wrap > 0 && wrap < 2 * normal, "{sweep} degrees, {normal} then {wrap}");
+    }
+}
+
+#[test]
 fn a_liquid_stands_as_high_as_its_reading() {
     let mut r = Renderer::new();
     for (value, part) in [(20.0, 0.0), (30.0, 0.25), (50.0, 0.75), (60.0, 1.0)] {
@@ -726,7 +746,26 @@ fn settings_without_any_of_this_look_as_before() {
 #[test]
 fn showing_a_design_needs_nothing_but_the_design() {
     for design in designs() {
-        let shot = showing_design(design);
-        assert_eq!(preview(&mut Renderer::new(), &shot).len(), SCREEN_SIZE * SCREEN_SIZE);
+        let mut shot = showing_design(design);
+        shot.info.clear();
+        let mut renderer = Renderer::new();
+        let composed = parts(&mut renderer, &shot);
+        let elements = &shot.config.design.elements;
+        assert_eq!(composed.len(), elements.len());
+        for (element, part) in elements.iter().zip(&composed).filter(|(e, _)| e.kind == ElementKind::Number) {
+            let Part::Number(number) = part else { panic!("{part:?}") };
+            let label = element.text.as_deref().unwrap_or_else(|| match element.sensor_id.as_str() {
+                ids::COOLANT => "Coolant",
+                ids::CPU_TEMPERATURE => "CPU",
+                ids::GPU_TEMPERATURE => "GPU",
+                id => panic!("Unexpected unlabelled sensor {id}"),
+            });
+            assert_eq!((number.name.as_str(), number.value.as_deref(), number.unit), (label, None, ""), "{}", shot.name);
+        }
+        // A background alone can light up the whole screen. Check the actual dashes and names.
+        let picture = preview(&mut renderer, &shot);
+        shot.config.design.elements.retain(|e| e.kind != ElementKind::Number);
+        let without = preview(&mut renderer, &shot);
+        assert!(picture.iter().zip(&without).filter(|(a, b)| a != b).count() > 100, "{}", shot.name);
     }
 }

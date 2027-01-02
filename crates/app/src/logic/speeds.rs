@@ -109,7 +109,9 @@ impl Part {
             // Without a rule of its own it does what its first fan would do.
             Part::Group(group) => match (profile.groups.get(&group.id), group.fans.first().and_then(|fan| fan.split_once('/'))) {
                 (Some(rule), _) => (Origin::Own, rule),
-                (None, Some((device, _))) => Part::Of(device.into()).rule(profile),
+                (None, Some((device, _))) => {
+                    profile.overrides.get(device).map_or((Origin::Common, &profile.fans), |rule| (Origin::Device, rule))
+                }
                 (None, None) => (Origin::Common, &profile.fans),
             },
             Part::One(device, key, kind) => origin::rule(profile, device, key, *kind),
@@ -140,6 +142,10 @@ impl Part {
             Part::Group(group) => profile.groups.contains_key(&group.id),
             part => part.rule(profile).0 == Origin::Own,
         }
+    }
+
+    fn has_controller_rule(&self, profile: &CoolingProfile) -> bool {
+        matches!(self, Part::Group(group) if group.fans.iter().filter_map(|fan| fan.split_once('/')).any(|(id, _)| profile.overrides.contains_key(id)))
     }
 
     pub fn is_pump(&self) -> bool {
@@ -219,6 +225,10 @@ impl Part {
                 1 => "1 fan here goes by this, whatever all others do.".into(),
                 _ => format!("{count} fans here go by this, whatever all others do."),
             },
+            (Part::Group(_), _) if self.has_controller_rule(profile) => {
+                "These fans follow their controllers. This shows the first controller's rule. Change it to give the group its own rule."
+                    .into()
+            }
             (Part::Of(_) | Part::Group(_), _) => "They do the same as all fans. Change something, and only these change.".into(),
             (Part::One(..), Origin::Own) => "It has a speed of its own.".into(),
             (Part::One(..), Origin::Group) => {
@@ -236,6 +246,7 @@ impl Part {
     pub fn follow_label(&self, profile: &CoolingProfile, hardware: &SystemState, names: Names<'_>) -> String {
         let is_many = hardware::controllers(hardware).len() > 1;
         match self {
+            Part::Group(_) if self.has_controller_rule(profile) => "Same as their controllers".into(),
             Part::One(_, _, ChannelKind::Pump) => "Same as all pumps".into(),
             Part::One(device, key, ChannelKind::Fan) if profile.of_groups.contains_key(&channel_key(device, key)) => {
                 "Same as its group".into()
@@ -248,9 +259,12 @@ impl Part {
         }
     }
 
-    pub fn fixed_note(&self, followers: usize, percent: u8) -> String {
+    pub fn fixed_note(&self, followers: usize, percent: u8, has_coolant: bool) -> String {
         match (self.is_pump(), percent) {
             (true, _) => format!("The pump never runs below {MIN_PUMP_PERCENT}%."),
+            (false, 0) if !has_coolant && followers == 1 => "At 0% this fan stops.".into(),
+            (false, 0) if !has_coolant => "At 0% the fans stop.".into(),
+            _ if !has_coolant => "The same speed at any temperature.".into(),
             (false, 0) if followers == 1 => "At 0% this fan stops. It still goes to full speed when the coolant gets too hot.".into(),
             (false, 0) => "At 0% the fans stop. They still go to full speed when the coolant gets too hot.".into(),
             _ => "The same speed at any temperature, except when the coolant gets too hot.".into(),
@@ -421,6 +435,23 @@ mod tests {
         starts(one("Hub", 1), &["Hub/1"], "It has a speed of its own.");
         starts(one("Hub", 1), &[], "It does the same as all fans.");
         starts(one("Hub", 0), &["Hub"], "It does the same as all pumps.");
+    }
+
+    #[test]
+    fn a_group_can_borrow_a_rule_from_one_of_several_controllers() {
+        let hardware = hardware(&["Hub", "Case"]);
+        let mut profile = profile(&["Case"]);
+        profile.fans.fixed_percent = 40;
+        for (first, second, origin) in [("Case/1", "Hub/2", Origin::Device), ("Hub/2", "Case/1", Origin::Common)] {
+            let group = Part::Group(FanGroup { id: "front".into(), fans: vec![first.into(), second.into()], ..Default::default() });
+            assert_eq!(group.rule(&profile).0, origin);
+            assert!(!group.has_own(&profile));
+            assert!(group.source(&profile, &hardware, names(&hardware)).contains("follow their controllers"));
+            group.rule_mut(&mut profile).fixed_percent = 50;
+            assert_eq!(group.rule(&profile).0, Origin::Own);
+            assert_eq!(group.follow_label(&profile, &hardware, names(&hardware)), "Same as their controllers");
+            group.forget(&mut profile);
+        }
     }
 
     #[test]

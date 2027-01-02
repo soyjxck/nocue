@@ -151,6 +151,8 @@ impl Bridge {
             .mutex
             .acquire(Duration::from_millis(100), limit, &self.closed)?
             .ok_or_else(|| DeviceError::timeout("The Corsair LINK bridge is busy."))?;
+        // Opening a meter can have a two-second budget. The cooling loops share this guard.
+        let limit = &limit.at_most(Duration::from_millis(150));
         self.check(limit)?;
         self.hid.discard_input()?;
         self.check(limit)?;

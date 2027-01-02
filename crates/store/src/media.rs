@@ -72,7 +72,7 @@ pub struct FileMedia {
 }
 
 struct Shared {
-    folder: Option<Arc<DataFolder>>,
+    folder: crate::FolderSource,
     loader: Arc<dyn MediaLoader>,
     log: Arc<dyn Log>,
     limits: Limits,
@@ -119,14 +119,30 @@ fn is_name(name: &str) -> bool {
 
 impl FileMedia {
     /// Returns at once and reads the library on a thread of its own. Without a folder there is no library.
-    pub fn open(folder: Option<Arc<DataFolder>>, loader: Arc<dyn MediaLoader>, log: Arc<dyn Log>) -> Self {
+    pub fn open(folder: impl Into<crate::FolderSource>, loader: Arc<dyn MediaLoader>, log: Arc<dyn Log>) -> Self {
         Self::with(folder, loader, log, Limits::SERVICE)
     }
 
-    pub(crate) fn with(folder: Option<Arc<DataFolder>>, loader: Arc<dyn MediaLoader>, log: Arc<dyn Log>, limits: Limits) -> Self {
-        let shared = Arc::new(Shared { folder, loader, log, limits, library: Mutex::default(), changed: Condvar::new() });
+    pub(crate) fn with(folder: impl Into<crate::FolderSource>, loader: Arc<dyn MediaLoader>, log: Arc<dyn Log>, limits: Limits) -> Self {
+        let shared = Arc::new(Shared { folder: folder.into(), loader, log, limits, library: Mutex::default(), changed: Condvar::new() });
         let loading = shared.clone();
-        if thread::Builder::new().name("noCUE library".into()).spawn(move || loading.load()).is_err() {
+        if thread::Builder::new()
+            .name("noCUE library".into())
+            .spawn(move || {
+                if loading.folder.pending() {
+                    lock(&loading.library).phase = Phase::Broken;
+                    loading.changed.notify_all();
+                    while loading.folder.pending() {
+                        if Arc::strong_count(&loading) == 1 {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                }
+                loading.load();
+            })
+            .is_err()
+        {
             shared.load();
         }
         Self { shared }
@@ -271,7 +287,7 @@ impl Drop for Turn {
 
 impl Shared {
     fn load(&self) {
-        let found = self.folder.as_ref().map(|folder| self.read_folder(folder));
+        let found = self.folder.get().map(|folder| self.read_folder(folder));
         let mut library = lock(&self.library);
         match found {
             Some(Ok(entries)) => {
@@ -325,7 +341,7 @@ impl Shared {
         let library = lock(&self.library);
         let wait = self.changed.wait_timeout_while(library, self.limits.patience, |library| library.phase == Phase::Loading);
         let library = wait.unwrap_or_else(PoisonError::into_inner).0;
-        match (library.phase, &self.folder) {
+        match (library.phase, self.folder.get()) {
             (Phase::Ready, Some(folder)) => Ok((library, folder)),
             (Phase::Loading, _) => Err(LOADING.into()),
             _ => Err(UNAVAILABLE.into()),
@@ -386,7 +402,7 @@ impl Shared {
     }
 
     fn write(&self, entry: &Entry, content: &[u8]) -> io::Result<()> {
-        let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let folder = self.folder.get().ok_or(io::ErrorKind::NotFound)?;
         let [unfinished, ready] = [UNFINISHED, READY].map(|kind| folder.file(&(entry.item.id.clone() + kind)));
         let json = serde_json::to_vec(entry)?;
         let length = u32::try_from(json.len()).map_err(io::Error::other)?.to_le_bytes();

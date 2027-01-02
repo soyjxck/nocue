@@ -775,6 +775,19 @@ fn nothing_in_a_file_from_somebody_else_is_trusted() {
 }
 
 #[test]
+fn windows_launch_keys_survive_a_backup_on_both_platforms() {
+    let source = Rig::new();
+    let target = r"C:\Apps\Game.exe";
+    *lock(&source.keys.jobs) = Arc::new(keys(&[("", "g4", Job::Open(target.into()))]));
+    let backup = open(&saved(&source));
+    assert_eq!(backup.contents().opens, [target]);
+    assert!(backup.contents().problems.is_empty());
+    let other = Rig::new();
+    bring_back(&other, &backup, Parts::ALL).unwrap();
+    assert!(*lock(&other.keys.jobs) == *lock(&source.keys.jobs));
+}
+
+#[test]
 fn a_backup_without_keys_leaves_those_of_the_user_alone() {
     let rig = Rig::new();
     let shared = crate::user::Shared::start(rig.service.clone(), rig.desktop.clone(), None, None, None);

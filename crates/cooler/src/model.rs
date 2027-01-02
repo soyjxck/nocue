@@ -45,6 +45,10 @@ impl Board {
     pub fn has_coolant(self) -> bool {
         self.layout == Layout::Pump
     }
+    fn accepts_size(self, size: usize) -> bool {
+        // Firmware 1 on 0C1C uses 1024 bytes plus the report ID.
+        size == self.size || (self.pid == 0x0c1c && size == 1025)
+    }
     pub fn connected(self, status: u8) -> bool {
         status == self.spinning || (self.spinning == 7 && status == 2)
     }
@@ -68,8 +72,8 @@ pub(crate) fn with_mutex(hid: Arc<dyn HidSystem>, name: &str) -> CommanderCores 
 
 impl CommanderCore {
     fn wire(&self, voice: Voice) -> DeviceResult<Wire> {
-        let size = Board::of(voice.info()).ok_or_else(|| DeviceError::not_allowed("Unsupported controller."))?.size;
-        if voice.info().input_len != size || voice.info().output_len != size {
+        let board = Board::of(voice.info()).ok_or_else(|| DeviceError::not_allowed("Unsupported controller."))?;
+        if !board.accepts_size(voice.info().input_len) || voice.info().output_len != voice.info().input_len {
             return Err(DeviceError::bad_reply("Unexpected Commander Core report size."));
         }
         Wire::new(Box::new(voice), Wrapping::V1(0), self.mutex.clone())
@@ -124,12 +128,14 @@ impl Model for CommanderCore {
         }
         let lcd = situation.all.iter().any(|d| matches!(d.product_id, 0x0c39 | 0x0c33));
         let identity = data::identify(&mut call, situation, lcd, board)?;
-        let records = call.discover(File::LEDS)?;
-        let zones = if board.has_coolant() {
-            data::zones(&records)?
-        } else {
-            ports::zones(&mut call, board, &records, situation.options, &mut options)?
-        };
+        let layout = call.discover(File::LEDS).and_then(|records| {
+            if board.has_coolant() {
+                data::zones(&records)
+            } else {
+                ports::zones(&mut call, board, &records, situation.options, &mut options)
+            }
+        });
+        let zones = data::optional(layout, "lighting")?.unwrap_or_default();
         limit.check()?;
         Ok(Arc::new(Commander::new(wire, seat, identity, channels, zones, board, options)))
     }
@@ -141,6 +147,8 @@ impl Model for CommanderCore {
     /// Reading and writing endpoints is what whoever controls a cooler does all the time. Its mode and its version are asked for by others as
     /// well, for example by a noCUE that tries to free it.
     fn is_sign_of_control(&self, info: &HidInfo, report: &[u8]) -> bool {
-        Board::of(info).is_some_and(|b| report.len() == b.size) && Wrapping::V1(0).is_control(report)
+        Board::of(info).is_some_and(|b| b.accepts_size(report.len()))
+            && (info.input_len == 0 || report.len() == info.input_len)
+            && Wrapping::V1(0).is_control(report)
     }
 }

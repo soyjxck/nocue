@@ -17,6 +17,7 @@ use readiness::{Recheck, Verification, candidates, target};
 
 use crate::{
     app::{App, Core},
+    logic::session::Link,
     shell::{Body, Question},
 };
 
@@ -76,6 +77,10 @@ pub fn install_block(core: &Core) -> Option<&'static str> {
         Some("Finish pairing in Windows before starting noCUE Setup.")
     } else if pairing_blocked(core) {
         Some("Finish the firmware update in Devices before starting noCUE Setup.")
+    } else if matches!(core.session.link(), Link::WrongVersion | Link::Unreachable) {
+        Some(
+            "The service can’t confirm firmware status. Make sure no firmware update is running, then run Setup from the noCUE releases page on GitHub.",
+        )
     } else if !fw.fresh || !core.session.can_change() || core.session.state().is_none() {
         Some("Waiting for the service to confirm that no device is paused.")
     } else {
@@ -108,7 +113,7 @@ fn unavailable(core: &Core, resume: bool) -> Option<&'static str> {
     } else if !fw.fresh || !core.session.can_change() || core.session.state().is_none() {
         Some("Waiting for the noCUE service.")
     } else if !resume && core.updates.starting_setup {
-        Some("Finish noCUE Setup first. If you cancelled Setup, quit and reopen noCUE.")
+        Some("Finish noCUE Setup first.")
     } else if core.session.state().is_some_and(|s| s.cooling == CoolingStatus::Blocked) {
         Some("Close iCUE first.")
     } else {
@@ -338,7 +343,7 @@ pub fn ask(app: &mut App, action: Action) {
     } else {
         Body::Nothing
     };
-    open.shell.ask(Question {
+    open.shell.ask_local(Question {
         title,
         text,
         accept: button,
@@ -439,4 +444,28 @@ fn open_after_pause(app: &mut App, device: FirmwareTarget, connection: u64) {
             }
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::service::Case;
+
+    #[test]
+    fn an_incompatible_service_keeps_setup_blocked_and_explains_manual_recovery() {
+        let scene = crate::tests::scene(Case::WrongVersion);
+        scene.pass(10);
+        scene.ui.with(|app| {
+            let reason = install_block(&app.core).unwrap();
+            assert!(reason.contains("no firmware update is running") && reason.contains("releases page"));
+        });
+    }
+
+    #[test]
+    fn a_service_timeout_replaces_the_transient_wait_message() {
+        let scene = crate::tests::scene(Case::NoService);
+        assert!(scene.ui.with(|app| install_block(&app.core).unwrap().contains("Waiting")));
+        scene.pass(10);
+        assert!(scene.ui.with(|app| install_block(&app.core).unwrap().contains("releases page")));
+    }
 }

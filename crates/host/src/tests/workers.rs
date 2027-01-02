@@ -920,3 +920,94 @@ fn keys_go_to_the_app_of_whoever_sits_in_front_of_the_pc() {
     assert!(!r.log.all().iter().any(|line| line.contains("dial") || line.contains("g1")), "what is pressed is nobody's business");
     assert!(r.host.halt(Reason::Stop));
 }
+
+#[test]
+fn one_panicking_family_does_not_strand_earlier_or_later_coolers() {
+    struct FamilyProbe(&'static str, AtomicBool);
+    impl Family<dyn CoolingDevice> for FamilyProbe {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn find(&self) -> DeviceResult<Vec<Found>> {
+            assert!(!self.1.swap(false, SeqCst), "discovery failed");
+            Ok(vec![found(self.0)])
+        }
+        fn open(&self, _: &str, _: &Options, _: &Limit) -> DeviceResult<Option<Arc<dyn CoolingDevice>>> {
+            unreachable!()
+        }
+    }
+    impl CoolerRescue for FamilyProbe {
+        nothing_else!();
+        fn hand_back(&self, _: Which, _: &Limit) -> Handback {
+            unreachable!()
+        }
+    }
+    let r = Rig::new();
+    let mut fleet = r.fleet(vec![
+        Arc::new(FamilyProbe("first", false.into())),
+        Arc::new(FamilyProbe("second", true.into())),
+        Arc::new(FamilyProbe("third", false.into())),
+    ]);
+    assert_eq!(fleet.newcomers().len(), 2);
+    assert_eq!(fleet.known, ["first".to_owned(), "third".to_owned()].into());
+    assert!(r.has_alert("cooler-discovery"));
+    let retry = fleet.newcomers();
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0].number, 2);
+    assert!(!r.has_alert("cooler-discovery"));
+    assert!(fleet.newcomers().is_empty());
+}
+
+#[test]
+fn settings_dependent_workers_wait_for_the_saved_values_while_cooling_can_start() {
+    let mut r = Rig::new();
+    lock(&r.hub.settings).usable = false;
+    let called = Stop::new();
+    let seen = called.clone();
+    let hub = r.hub.clone();
+    let job = r.host.configured_job("test lighting", move |run| {
+        assert!(!lock(&hub.settings).config.lighting.enabled);
+        seen.request();
+        run.stop.wait(SECOND);
+    });
+    let thread = job.start().unwrap();
+    r.start();
+    until(|| r.trace.has("target"));
+    assert!(!called.wait(ms(180)));
+    {
+        let mut settings = lock(&r.hub.settings);
+        Arc::make_mut(&mut settings.config).lighting.enabled = false;
+        settings.usable = true;
+    }
+    assert!(called.wait(SECOND * 3));
+    assert!(r.host.halt(Reason::Stop));
+    thread.join().unwrap();
+}
+
+#[test]
+fn shutdown_waits_for_detached_device_cleanup_but_only_within_the_budget() {
+    for stuck in [false, true] {
+        let r = Rig::new();
+        r.guard();
+        let parts = crate::Parts { serve: Box::new(|_| Ok(Box::new(()))), ..parts(&r) };
+        let release = Stop::new();
+        let wait = release.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = finished.clone();
+        let result = crate::runtime::drive(&r.host, vec![], parts, false, || {
+            r.host.poll();
+            assert!(r.host.halt(Reason::Stop));
+            let active = r.hub.devices_running.clone();
+            thread::spawn(move || {
+                let _active = active;
+                wait.wait(if stuck { SECOND * 10 } else { ms(30) });
+                flag.store(true, SeqCst);
+            });
+            Ok(())
+        });
+        assert_eq!(result, Ok(0));
+        assert_eq!(finished.load(SeqCst), !stuck);
+        release.request();
+        until(|| finished.load(SeqCst));
+    }
+}

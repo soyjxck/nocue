@@ -9,7 +9,10 @@ use nocue_core::{
     sensor::SensorKind,
 };
 
-use crate::protocol::{Reply, Turn, Wire};
+use crate::{
+    protocol::{Reply, Turn, Wire},
+    settings::Control,
+};
 
 pub(super) fn firmware(turn: &Turn<'_>, limit: &Limit) -> DeviceResult<String> {
     let [major, minor, build, ..] = turn.ask(&[0x02], limit)?;
@@ -177,7 +180,7 @@ impl Sample<'_> {
     }
 }
 
-pub(super) fn sample(wire: &Wire, expected: FanMap, channels: &[CoolingChannel], limit: &Limit) -> DeviceResult<CoolingReading> {
+pub(super) fn sample(wire: &Wire, control: &Control, limit: &Limit) -> DeviceResult<CoolingReading> {
     let mut parts = Sample { wire, limit, failure: None, broken: None, answered: false };
     let mut reading = CoolingReading::default();
     let probes = parts.part(|turn, limit| {
@@ -188,7 +191,10 @@ pub(super) fn sample(wire: &Wire, expected: FanMap, channels: &[CoolingChannel],
         Ok(reply)
     });
     if let Some(map) = probes {
-        let first = map[..4].iter().position(|&p| p == 1);
+        if let Some(first) = map[..4].iter().position(|&p| p == 1) {
+            // Pin by reported presence, even if that probe's first value is corrupt.
+            let _ = control.first_probe.set(first);
+        }
         for (i, &present) in map[..4].iter().enumerate() {
             if present == 0 {
                 continue;
@@ -200,7 +206,7 @@ pub(super) fn sample(wire: &Wire, expected: FanMap, channels: &[CoolingChannel],
             if (-4000..=12500).contains(&raw) {
                 let value = f64::from(raw) / 100.0;
                 // Also keep the physical sensor ID even when it is the first connected probe.
-                if Some(i) == first {
+                if control.first_probe.get() == Some(&i) {
                     reading.probe = Some(value)
                 }
                 reading.others.push(Measured {
@@ -212,8 +218,8 @@ pub(super) fn sample(wire: &Wire, expected: FanMap, channels: &[CoolingChannel],
             }
         }
     }
-    let map = parts.part(|turn, limit| check_map(turn, expected, limit));
-    for fan in channels {
+    let map = parts.part(|turn, limit| check_map(turn, control.ports, limit));
+    for fan in &control.channels {
         let port = fan.index - 1;
         let rpm = map.and_then(|()| parts.ask(&[0x21, port])).map(|[hi, lo, ..]| u16::from_be_bytes([hi, lo])).filter(|&n| n <= 10000);
         let duty = map

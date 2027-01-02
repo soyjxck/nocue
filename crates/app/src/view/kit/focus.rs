@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use gpui::{FocusHandle, ScrollHandle};
+use gpui::{FocusHandle, ScrollHandle, WeakFocusHandle};
 
 #[derive(Default)]
 pub(super) struct Order {
     pub(super) handles: HashMap<ElementId, FocusHandle>,
-    focused: Option<FocusHandle>,
+    // A snapshot must not keep a removed or disabled control focused.
+    focused: Option<WeakFocusHandle>,
 }
 
 impl Page {
@@ -17,7 +18,7 @@ impl Page {
         let handle = editor.cloned().or_else(|| self.previous.handles.remove(&id)).unwrap_or_else(|| cx.focus_handle().tab_stop(true));
         let mut el = div().id(id.clone()).track_focus(&handle);
         if let Some(scroll) = &self.reveal
-            && self.next.focused.as_ref() == Some(&handle)
+            && self.next.focused.as_ref().is_some_and(|focused| *focused == handle)
         {
             // Only reveal a newly focused control. A later wheel scroll must
             // not snap back to the control that still owns keyboard focus.
@@ -91,7 +92,7 @@ pub(in crate::view) fn render_dialog(
 ) -> (AnyElement, Option<FocusHandle>) {
     let order = order(window, cx);
     let previous = order.update(cx, |order, _| std::mem::take(order));
-    let focused = window.focused(cx);
+    let focused = window.focused(cx).map(|handle| handle.downgrade());
     let reveal = scroll.filter(|_| window.last_input_was_keyboard() && previous.focused != focused).cloned();
     let mut page = Page {
         main: main.clone(),

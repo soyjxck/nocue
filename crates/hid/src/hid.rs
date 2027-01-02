@@ -4,10 +4,10 @@ use std::{
     fs::{File, OpenOptions},
     os::windows::fs::OpenOptionsExt,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nocue_core::{
@@ -24,42 +24,90 @@ use crate::native::{self, Operation};
 
 #[derive(Default)]
 pub struct WindowsHid {
-    /// The vendor somebody asked for last, and all paths that were there. `None` for devices of others. What is known about a path stays the
-    /// same for as long as the device is there, and asking all of them again takes twenty times as long as listing them.
-    seen: Mutex<(u16, HashMap<String, Option<HidInfo>>)>,
+    seen: Mutex<Option<Arc<Listing>>>,
+    share_paths: bool,
+}
+
+type CachedInfo = Arc<OnceLock<Option<HidInfo>>>;
+
+struct Listing {
+    vendor: u16,
+    started: Instant,
+    paths: Vec<(String, CachedInfo)>,
 }
 
 impl WindowsHid {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Lights, screens, meters and keys can share a recent list. Coolers must always check for unplugged devices.
+    pub fn for_peripherals() -> Self {
+        Self { share_paths: true, ..Self::default() }
+    }
+
+    fn list(&self, vendor: u16, fresh: bool, paths: impl FnOnce() -> DeviceResult<Vec<String>>) -> DeviceResult<Arc<Listing>> {
+        let started = Instant::now();
+        if self.share_paths
+            && !fresh
+            && let Some(last) = self.seen.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            && last.vendor == vendor
+            && started.saturating_duration_since(last.started) < Duration::from_secs(1)
+        {
+            return Ok(last.clone());
+        }
+        // Never hold up other cooler families while Windows is listing or inspecting a device.
+        let paths = paths()?;
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let previous = seen.as_ref().filter(|last| !fresh && last.vendor == vendor);
+        if let Some(last) = previous
+            && last.started > started
+        {
+            return Ok(last.clone());
+        }
+        // A path shares its result across overlapping scans only while continuously present.
+        // A firmware reset can reuse the same path, so a fresh scan gets entirely new slots.
+        let known: HashMap<_, _> = previous.into_iter().flat_map(|last| &last.paths).map(|(path, info)| (path, info)).collect();
+        let paths = paths
+            .into_iter()
+            .map(|path| {
+                let slot = known.get(&path).copied().cloned().unwrap_or_default();
+                (path, slot)
+            })
+            .collect();
+        let listing = Arc::new(Listing { vendor, started, paths });
+        *seen = Some(listing.clone());
+        Ok(listing)
+    }
+}
+
+impl Listing {
+    fn devices(&self, mut inspect: impl FnMut(&str, u16) -> Option<HidInfo>) -> Vec<HidInfo> {
+        self.paths
+            .iter()
+            .filter_map(|(path, slot)| {
+                if let Some(info) = slot.get() {
+                    return info.clone();
+                }
+                // Two families can both see a new path. Inspect outside the lock and agree on the first
+                // usable result. An inaccessible collection must be tried again on the next scan.
+                let info = inspect(path, self.vendor);
+                if info.as_ref().is_some_and(|info| info.input_len == 0) {
+                    return slot.get().cloned().unwrap_or(info);
+                }
+                slot.get_or_init(|| info).clone()
+            })
+            .collect()
+    }
 }
 
 impl HidSystem for WindowsHid {
     fn enumerate(&self, vendor_id: u16) -> DeviceResult<Vec<HidInfo>> {
-        let paths = native::paths()?;
-        let (vendor, mut old) = std::mem::take(&mut *self.seen.lock().unwrap_or_else(PoisonError::into_inner));
-        if vendor != vendor_id {
-            old.clear();
-        }
-        let (mut seen, mut found) = (HashMap::new(), Vec::new());
-        for path in paths {
-            let info = old.remove(&path).unwrap_or_else(|| inspect(&path, vendor_id));
-            // One that could not be examined may answer the next time.
-            if info.as_ref().is_none_or(|info| info.input_len != 0) {
-                seen.insert(path, info.clone());
-            }
-            found.extend(info);
-        }
-        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = (vendor_id, seen);
-        Ok(found)
+        Ok(self.list(vendor_id, false, native::paths)?.devices(inspect))
     }
 
     fn enumerate_fresh(&self, vendor_id: u16) -> DeviceResult<Vec<HidInfo>> {
-        // A USB reset need not leave the path absent for an entire polling interval.
-        let found = native::paths()?.into_iter().filter_map(|path| inspect(&path, vendor_id)).collect();
-        self.seen.lock().unwrap_or_else(PoisonError::into_inner).1.clear();
-        Ok(found)
+        Ok(self.list(vendor_id, true, native::paths)?.devices(inspect))
     }
 
     fn open_verified(&self, device: &HidInfo) -> DeviceResult<Box<dyn HidConnection>> {

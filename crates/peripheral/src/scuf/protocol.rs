@@ -43,6 +43,13 @@ pub(super) const CURVES: File<59> = File(0x2b, 1);
 pub(super) const BUTTONS: File<32> = File(2, 1);
 pub(super) const LIGHTS: File<27> = File(1, 0);
 
+// Some Bragi file-info responses have two metadata bytes before the size.
+// Always require the exact known record length, never allocate from the response.
+fn exact_size<const N: usize>(reply: &[u8; 60]) -> bool {
+    let expected = (N as u32).to_le_bytes();
+    reply.starts_with(&expected) || reply[2..].starts_with(&expected)
+}
+
 impl Link {
     pub(super) fn new(hid: Box<dyn HidConnection>, child: Option<u16>) -> Self {
         Self { hid, child, closed: AtomicBool::new(false) }
@@ -112,7 +119,9 @@ impl Link {
     pub(super) fn get<const N: usize>(&self, id: u8, limit: &Limit) -> DeviceResult<[u8; N]> {
         let read = || {
             let reply = self.exchange(&[2, id, 0], limit)?;
-            if N == 1 && id != 0x10 && reply[1..].iter().any(|&b| b != 0) {
+            // Mode and charging are single bytes. Padding can contain a previous reply.
+            // Keep the width check on writable settings before a read-modify-write.
+            if N == 1 && !matches!(id, 3 | 0x10) && reply[1..].iter().any(|&b| b != 0) {
                 return Err(unconfirmed());
             }
             reply.first_chunk().copied().ok_or_else(unconfirmed)
@@ -182,7 +191,7 @@ impl Link {
         let read = || {
             self.access(file, limit, || {
                 let size = self.exchange(&[9, file.1], limit)?;
-                if u32::from_le_bytes(*size.first_chunk().ok_or_else(unconfirmed)?) as usize != N {
+                if !exact_size::<N>(&size) {
                     return Err(unconfirmed());
                 }
                 let data = self.exchange(&[8, file.1], limit)?;
@@ -206,7 +215,7 @@ impl Link {
         self.access(file, limit, || {
             if file.0 == CURVES.0 {
                 let size = self.exchange(&[9, file.1], limit)?;
-                if u32::from_le_bytes(*size.first_chunk().ok_or_else(unconfirmed)?) as usize != N {
+                if !exact_size::<N>(&size) {
                     return Err(unconfirmed());
                 }
             }

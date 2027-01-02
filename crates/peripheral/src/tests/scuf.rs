@@ -492,6 +492,9 @@ struct Configurable {
     chunk: Vec<u8>,
     ignore: bool,
     fail_set: bool,
+    strict_onboard: bool,
+    metadata: bool,
+    silent: bool,
     stop_at_chunk: Option<Stop>,
 }
 
@@ -517,6 +520,9 @@ impl Configurable {
             chunk: vec![],
             ignore: false,
             fail_set: false,
+            strict_onboard: false,
+            metadata: false,
+            silent: false,
             stop_at_chunk: None,
         }
     }
@@ -539,6 +545,16 @@ impl Firmware for Configurable {
         let q = &request[2..];
         let mut reply = vec![0; 64];
         reply[..4].copy_from_slice(&[1, target, q[0], 0]);
+        if self.silent {
+            return Vec::new();
+        }
+        if self.strict_onboard && matches!(q[0], 1 | 0x0d) {
+            reply[3] = 3;
+            return vec![reply];
+        }
+        if self.metadata && q[..2] == [2, 3] {
+            reply[5] = 0x80;
+        }
         let empty = |bytes: &[u8]| assert!(bytes.iter().all(|&b| b == 0));
         match q[0] {
             2 => {
@@ -577,7 +593,13 @@ impl Firmware for Configurable {
             }
             9 => {
                 empty(&q[2..]);
-                reply[4..8].copy_from_slice(&(self.data(q[1]).len() as u32).to_le_bytes());
+                let at = if self.metadata {
+                    reply[4..6].copy_from_slice(&[8, 14]);
+                    6
+                } else {
+                    4
+                };
+                reply[at..at + 4].copy_from_slice(&(self.data(q[1]).len() as u32).to_le_bytes());
             }
             8 => {
                 empty(&q[2..]);
@@ -725,5 +747,46 @@ fn both_generations_and_receivers_adjust_only_the_chosen_axis_or_motor() {
             plug.clear();
         }
         assert_eq!(meter.read(&soon()).unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn mode_padding_and_file_metadata_do_not_change_onboard_interlocks() {
+    let (family, plug, meter) = fixture(0x434D);
+    plug.firmware.lock().unwrap().metadata = true;
+    allow(&meter);
+    assert_eq!(meter.options().len(), 28);
+    meter.set_option("stick.left.response.20", &OptionValue::Number(21), &soon()).unwrap();
+    assert_eq!(plug.firmware.lock().unwrap().curves[8], 21);
+    assert_eq!(family.keys().find().unwrap().len(), 1);
+    let (family, plug, meter) = fixture(0x434D);
+    plug.firmware.lock().unwrap().strict_onboard = true;
+    assert!(meter.set_option("scuf.control", &consent(&meter), &soon()).is_err());
+    assert!(meter.options().is_empty());
+    assert!(family.keys().find().unwrap().is_empty());
+    assert_eq!(meter.read(&soon()).unwrap().len(), 2);
+    assert!(writes(&plug).is_empty());
+}
+
+#[test]
+fn a_failed_paddle_handback_is_retried_by_the_meter_or_next_listener() {
+    for by_meter in [false, true] {
+        let (family, plug, meter) = fixture(0x434E);
+        allow(&meter);
+        let keys = family.keys();
+        let open = || keys.open(&meter.identity().id, &Options::new(), &soon()).unwrap().unwrap();
+        let device = open();
+        device.take_keys(&BTreeSet::from(["p1".into(), "g2".into()]), &soon()).unwrap();
+        plug.firmware.lock().unwrap().silent = true;
+        assert!(device.take_keys(&BTreeSet::new(), &soon()).is_err());
+        device.close();
+        assert_eq!(plug.firmware.lock().unwrap().buttons[18], 0);
+        plug.firmware.lock().unwrap().silent = false;
+        if by_meter {
+            meter.read(&soon()).unwrap();
+        } else {
+            open().close();
+        }
+        assert_eq!(plug.firmware.lock().unwrap().buttons, [1; 32]);
     }
 }

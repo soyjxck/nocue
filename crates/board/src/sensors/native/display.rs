@@ -5,9 +5,10 @@ use crate::sensors::{
 };
 use std::sync::Arc;
 use windows::Wdk::Graphics::Direct3D::{
-    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERINFO, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2, D3DKMT_PHYSICAL_ADAPTER_COUNT,
-    D3DKMT_QUERY_DEVICE_IDS, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo,
-    KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_PHYSICALADAPTERCOUNT, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, KMTQUERYADAPTERINFOTYPE,
+    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERADDRESS, D3DKMT_ADAPTERINFO, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2,
+    D3DKMT_PHYSICAL_ADAPTER_COUNT, D3DKMT_QUERY_DEVICE_IDS, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter, D3DKMTEnumAdapters2,
+    D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_PHYSICALADAPTERCOUNT,
+    KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, KMTQUERYADAPTERINFOTYPE,
 };
 
 struct Adapter(u32);
@@ -27,7 +28,7 @@ impl Adapter {
             pPrivateDriverData: std::ptr::from_mut(data).cast(),
             PrivateDriverDataSize: u32::try_from(size_of::<T>()).ok()?,
         };
-        // SAFETY: The three private calls pair each query with its documented integer-only WDK structure.
+        // SAFETY: The private calls pair each query with its documented integer-only WDK structure.
         // The handle, request and writable data remain live throughout this synchronous call.
         unsafe { D3DKMTQueryAdapterInfo(&mut request) }.ok().ok()
     }
@@ -43,6 +44,9 @@ impl Adapter {
         if self.query(KMTQAITYPE_PHYSICALADAPTERCOUNT, &mut count).is_none() || count.Count as usize > MAX_CARDS {
             return;
         }
+        let mut address = D3DKMT_ADAPTERADDRESS::default();
+        let pci =
+            self.query(KMTQAITYPE_ADAPTERADDRESS, &mut address).map(|()| (address.BusNumber, address.DeviceNumber, address.FunctionNumber));
         let adapter = Arc::new(self);
         for physical in 0..count.Count {
             if result.len() == MAX_CARDS {
@@ -57,7 +61,8 @@ impl Adapter {
                 continue;
             }
             let handle = adapter.clone();
-            result.entry(Key { vendor, luid, physical }).or_insert_with(|| Box::new(move || handle.temperature(physical)));
+            let key = Key::new(vendor, ids.DeviceIds.DeviceID, pci, luid, physical);
+            result.entry(key).or_insert_with(|| Box::new(move || handle.temperature(physical)));
         }
     }
 }

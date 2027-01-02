@@ -3,7 +3,7 @@
 //! reservation lives outside settings so restoring a backup cannot undo it.
 use std::{
     io::{self, Write},
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -21,21 +21,21 @@ const UNAVAILABLE: &str = "noCUE cannot read the firmware pause. Wait for any up
 const NOT_SAVED: &str = "noCUE could not save the firmware pause. Check free space and try again.";
 
 pub struct FileFirmware {
-    folder: Option<Arc<DataFolder>>,
+    folder: crate::FolderSource,
 }
 
 // The service owns the data directory. Serialize even separate handles opened in the same process.
 static WRITER: Mutex<()> = Mutex::new(());
 
 impl FileFirmware {
-    pub fn open(folder: Option<Arc<DataFolder>>) -> Self {
-        Self { folder }
+    pub fn open(folder: impl Into<crate::FolderSource>) -> Self {
+        Self { folder: folder.into() }
     }
 }
 
 impl FirmwareStore for FileFirmware {
     fn load(&self) -> Result<Option<FirmwareTarget>, String> {
-        let folder = self.folder.clone().ok_or(UNAVAILABLE)?;
+        let folder = self.folder.get().cloned().ok_or(UNAVAILABLE)?;
         // A disk stall during startup must not hold up the rest of the service.
         files::in_time(Duration::from_secs(2), move || read(&folder)).ok_or(UNAVAILABLE)?
     }
@@ -51,7 +51,7 @@ impl FirmwareStore for FileFirmware {
 
 impl FileFirmware {
     fn change(&self, target: &FirmwareTarget, paused: Option<&FirmwareTarget>) -> Result<(), String> {
-        let folder = self.folder.as_ref().ok_or(UNAVAILABLE)?;
+        let folder = self.folder.get().ok_or(UNAVAILABLE)?;
         if !target.valid() {
             return Err("Choose a supported wired device first.".into());
         }
@@ -97,6 +97,14 @@ fn checksum(bytes: &[u8]) -> [u8; 8] {
 }
 
 fn publish(folder: &DataFolder, payload: &[u8]) -> io::Result<()> {
+    publish_with(folder, payload, win::replace_durably)
+}
+
+pub(super) fn publish_with(
+    folder: &DataFolder,
+    payload: &[u8],
+    replace: impl Fn(&std::path::Path, &std::path::Path) -> io::Result<()>,
+) -> io::Result<()> {
     let (next, current) = (folder.file(NEXT), folder.file(CURRENT));
     // A previous crash might have left a temporary file. Never truncate it in place.
     files::remove(&next)?;
@@ -106,7 +114,7 @@ fn publish(folder: &DataFolder, payload: &[u8]) -> io::Result<()> {
         file.write_all(&checksum(payload))?;
         file.sync_all()?;
         drop(file);
-        files::patiently(files::MOMENT, || win::replace_durably(&next, &current))
+        files::patiently(files::MOMENT, || replace(&next, &current))
     };
     let result = write();
     if result.is_err() {

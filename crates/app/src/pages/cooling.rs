@@ -59,8 +59,8 @@ const RPM: &str = "rpm";
 
 /// Coolant stays in a narrow band; chips don't. The axis reaches every point, and doesn't shrink under a point that is being dragged.
 struct Axis {
-    /// What it was made for: the profile, the part and the sensor.
-    of: (String, Part, String),
+    /// A point is held only while the same scene, profile, part and sensor are on show.
+    of: (Option<String>, String, Part, String),
     from: f64,
     to: f64,
 }
@@ -72,20 +72,23 @@ impl Default for Axis {
 }
 
 impl Axis {
-    fn fit(&mut self, profile: &str, part: &Part, rule: &ChannelRule, limit: f64) {
+    fn fit(&mut self, scene: Option<&str>, profile: &str, part: &Part, rule: &ChannelRule, limit: f64) -> bool {
         let usual = match rule.sensor_id.as_str() {
             id if hardware::is_coolant(id) => (limit + 5.0).max(60.0),
             ids::COOLER_PROBE => 60.0,
             _ => 100.0,
         };
-        if (self.of.0.as_str(), &self.of.1, self.of.2.as_str()) != (profile, part, rule.sensor_id.as_str()) {
-            *self = Self { of: (profile.into(), part.clone(), rule.sensor_id.clone()), from: COLDEST, to: usual };
+        let changed =
+            (self.of.0.as_deref(), self.of.1.as_str(), &self.of.2, self.of.3.as_str()) != (scene, profile, part, rule.sensor_id.as_str());
+        if changed {
+            *self = Self { of: (scene.map(Into::into), profile.into(), part.clone(), rule.sensor_id.clone()), from: COLDEST, to: usual };
         }
         self.to = self.to.max(usual);
         if let (Some(first), Some(last)) = (rule.points.first(), rule.points.last()) {
             self.from = self.from.min((first.temperature / 10.0).floor() * 10.0);
             self.to = self.to.max((last.temperature / 10.0).ceil() * 10.0);
         }
+        changed
     }
 }
 
@@ -188,10 +191,25 @@ impl CoolingPage {
         }
         let Some(config) = cx.core.session.cooling() else { return };
         let name = profiles::free_name(&*cx.core.parts.profiles, config, "My profile");
-        ask_for_name(cx, "New profile", "It starts out like Balanced, and noCUE uses it right away.", "Create", name, None, |app, name| {
-            let Some(balanced) = app.core.parts.profiles.built_in().iter().find(|p| p.id == profiles::BALANCED).cloned() else { return };
-            app.cooling(|_, cx| add_profile(cx, balanced, name));
-        });
+        let scene = cx.core.session.profile_scene().map(|s| s.id.clone());
+        ask_for_name(
+            cx,
+            "New profile",
+            "It starts out like Balanced, and noCUE uses it right away.",
+            "Create",
+            name,
+            None,
+            move |app, name| {
+                if app.core.session.profile_scene().map(|s| &s.id) != scene.as_ref() {
+                    app.complain("The scene changed. Check which profile you want to use and try again.");
+                    return;
+                }
+                let Some(balanced) = app.core.parts.profiles.built_in().iter().find(|p| p.id == profiles::BALANCED).cloned() else {
+                    return;
+                };
+                app.cooling(|_, cx| add_profile(cx, balanced, name));
+            },
+        );
     }
 
     pub fn copy(&mut self, cx: &mut Cx<'_>) {
@@ -220,19 +238,25 @@ impl CoolingPage {
 
     pub fn delete(&mut self, cx: &mut Cx<'_>) {
         let Some(profile) = shown_profile(cx.core).filter(|p| !p.built_in) else { return };
-        let is_of_scene = cx.core.session.profile_scene().is_some_and(|scene| scene.profile_id.is_some());
-        let then = if is_of_scene { "The scene goes back to the usual one" } else { "noCUE switches to Balanced" };
-        let text = format!("{then}. You can still undo this while the window is open.");
+        let session = &cx.core.session;
+        let affected: Vec<_> =
+            session.scenes().iter().filter(|s| s.profile_id.as_ref() == Some(&profile.id)).map(|s| s.name.clone()).collect();
+        let mut text = String::new();
+        if session.cooling().is_some_and(|c| c.active_profile_id == profile.id) {
+            text.push_str("Balanced becomes the usual profile. ");
+        }
+        if !affected.is_empty() {
+            let verb = if affected.len() == 1 { "goes" } else { "go" };
+            let _ = write!(text, "{} {verb} back to the usual profile. ", names::list_all(&affected));
+        }
+        text.push_str("You can undo this in Cooling.");
         cx.shell.ask(Question::new(format!("Delete {}?", profile.name), text, "Delete", move |app| {
             let (now, session) = (app.core.now(), &mut app.core.session);
-            session.change_cooling(Pace::Click, now, |config| {
+            session.change_profiles(now, |config, scenes| {
                 config.profiles.retain(|p| p.id != profile.id);
                 if config.active_profile_id == profile.id {
                     config.active_profile_id = profiles::BALANCED.into();
                 }
-            });
-            // Scenes that used it as well.
-            session.change_scenes(Pace::Click, now, |scenes| {
                 for scene in scenes.iter_mut().filter(|scene| scene.profile_id.as_ref() == Some(&profile.id)) {
                     scene.profile_id = None;
                 }
@@ -246,6 +270,8 @@ impl CoolingPage {
         if !has_room(cx) {
             return;
         }
+        let scene = cx.core.session.profile_scene().map(|s| s.id.clone());
+        let part = self.part(cx.core);
         cx.shell.ask(Question::new(
             format!("Make your own copy of {}?", profile.name),
             format!(
@@ -253,8 +279,18 @@ impl CoolingPage {
                 profile.name
             ),
             "Make a copy",
-            |app: &mut App| {
+            move |app: &mut App| {
                 app.cooling(|page, cx| {
+                    if cx.core.session.profile_scene().map(|s| &s.id) != scene.as_ref()
+                        || page.part(cx.core) != part
+                        || shown_profile(cx.core).is_none_or(|shown| shown.id != profile.id)
+                    {
+                        cx.shell.complain("The profile or selection changed. Check the cooling settings and try again.");
+                        return;
+                    }
+                    if !has_room(cx) {
+                        return;
+                    }
                     page.copy(cx);
                     then(page, cx);
                 });
@@ -423,10 +459,21 @@ impl CoolingPage {
 
     // The curve
 
+    fn fit_curve(&mut self, core: &Core, profile: &CoolingProfile, part: &Part, rule: &ChannelRule) {
+        let scene = core.session.profile_scene().map(|s| s.id.as_str());
+        if let Some(config) = core.session.cooling()
+            && self.axis.fit(scene, &profile.id, part, rule, config.critical_coolant)
+        {
+            self.editor.release();
+            self.editor.leave();
+        }
+    }
+
     /// Hands the curve on show to the editor, and does what comes out of it.
     fn edit(&mut self, cx: &mut Cx<'_>, pace: Pace, step: impl FnOnce(&mut Editor, Sheet<'_>) -> Edit) {
         let Some(profile) = shown_profile(cx.core) else { return };
         let part = self.part(cx.core);
+        self.fit_curve(cx.core, &profile, &part, part.rule(&profile).1);
         let range = Range { from: self.axis.from, to: self.axis.to, least: part.least() };
         let sheet =
             Sheet { points: &part.rule(&profile).1.points, range, fahrenheit: cx.core.session.fahrenheit(), read_only: profile.built_in };
@@ -514,6 +561,8 @@ impl CoolingPage {
         let fahrenheit = session.fahrenheit();
         let nothing = SystemState::default();
         let (hardware, names) = (session.hardware().unwrap_or(&nothing), session.names());
+        let has_coolant = hardware.sensors.iter().any(|s| s.kind == SensorKind::Temperature && hardware::is_coolant(&s.id));
+        data.set_has_coolant(has_coolant);
         let controllers = hardware::controllers(hardware);
         // A long row of pictures would push the curve off the edge of a small window.
         let is_many = controllers.len() > 1 || hardware.channels.len() > 7 || session.groups().len() > 3;
@@ -570,17 +619,21 @@ impl CoolingPage {
         if rule.kind == RuleKind::Rpm {
             let range = nocue_core::config::FAN_RPM;
             data.set_fixed(number(rule.target_rpm.unwrap_or(1200).into(), (*range.start()).into(), (*range.end()).into(), "RPM"));
-            data.set_fixed_note("Each fan adjusts within 20–100%. Missing speed readings and overheating force full speed. Onboard controllers use a coolant curve instead.".into());
+            data.set_fixed_note(if has_coolant {
+                "Each fan adjusts within 20–100%. Missing speed readings and overheating force full speed. Onboard controllers use a coolant curve instead."
+            } else {
+                "Each fan adjusts within 20–100%. Missing speed readings force full speed."
+            }.into());
         } else {
             data.set_fixed(number(rule.fixed_percent.into(), part.least().into(), 100, "%"));
-            data.set_fixed_note(part.fixed_note(followers.len(), rule.fixed_percent));
+            data.set_fixed_note(part.fixed_note(followers.len(), rule.fixed_percent, has_coolant));
         }
 
         let shown = |celsius| units::from_celsius(celsius, fahrenheit);
         let (coldest, hottest) = (shown(*CRITICAL_COOLANT.start()).ceil() as i32, shown(*CRITICAL_COOLANT.end()).floor() as i32);
         data.set_limit(number(shown(config.critical_coolant).round() as i32, coldest, hottest, units::symbol(fahrenheit)));
 
-        self.axis.fit(&profile.id, &part, rule, config.critical_coolant);
+        self.fit_curve(core, &profile, &part, rule);
         self.editor.keep_within(rule.points.len());
         let selected = match rule.kind {
             RuleKind::Curve => self.editor.selected().and_then(|i| rule.points.get(i)).map(|p| p.percent),
@@ -733,7 +786,9 @@ impl CoolingPage {
         data.set_least_text(format!("The pump never runs below {MIN_PUMP_PERCENT}%"));
 
         // Only drawn when the curve follows the coolant itself: the limit means nothing on another sensor's axis.
-        let limit = (hardware::is_coolant(&rule.sensor_id) && config.critical_coolant < range.to)
+        let limit = (window.global::<CoolingData>().get_has_coolant()
+            && hardware::is_coolant(&rule.sensor_id)
+            && config.critical_coolant < range.to)
             .then(|| sheet.part(CurvePoint::new(config.critical_coolant, 0)).0);
         data.set_limit(limit.unwrap_or(1.0));
         data.set_limit_text("Full speed".into());
@@ -940,15 +995,16 @@ fn add_profile(cx: &mut Cx<'_>, source: CoolingProfile, name: String) {
     let (now, session) = (cx.now(), &mut cx.core.session);
     let Some(id) = session.cooling().map(profiles::free_id) else { return };
     let scene = session.profile_scene().map(|scene| scene.id.clone());
-    session.change_cooling(Pace::Click, now, |config| {
+    session.change_profiles(now, |config, scenes| {
         config.profiles.push(CoolingProfile { id: id.clone(), name, built_in: false, ..source });
-        if scene.is_none() {
-            config.active_profile_id.clone_from(&id);
+        if let Some(scene) = scene {
+            if let Some(scene) = scenes.iter_mut().find(|s| s.id == scene) {
+                scene.profile_id = Some(id);
+            }
+        } else {
+            config.active_profile_id = id;
         }
     });
-    if let Some(scene) = scene {
-        session.change_scene(&scene, Pace::Click, now, |scene| scene.profile_id = Some(id));
-    }
 }
 
 fn ask_for_name(
@@ -977,4 +1033,80 @@ fn ask_for_name(
             }
         }),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        demo::{data, service::Case},
+        tests::scene,
+    };
+    use nocue_window::{Page, QuestionData, ShellData, WhoseData};
+
+    #[test]
+    fn a_changed_profile_ends_the_drag_before_it_can_touch_another_curve() {
+        let demo = scene(Case::Normal);
+        demo.service.set_config(|c| {
+            c.cooling.active_profile_id = data::OWN_PROFILE.into();
+            let mut second = c.cooling.profiles[0].clone();
+            second.id = "user-2".into();
+            second.name = "Loud".into();
+            second.fans.points[0].percent = 20;
+            c.cooling.profiles.push(second);
+            c.scenes = data::scenes();
+            c.scenes[1].profile_id = Some("user-2".into());
+        });
+        demo.catch_up();
+        demo.act(|app| app.go_to(Page::Cooling));
+        let second = demo.service.config().cooling.profiles[1].fans.clone();
+        let point = |y| PlotSpot { x: 200.0, y, width: 400.0, height: 400.0 };
+        let curve = demo.window.global::<CurveData>();
+        curve.invoke_press(point(248.0));
+        curve.invoke_move(point(216.0), true);
+        demo.window.global::<nocue_window::SceneData>().invoke_choose("game".into());
+        demo.pass(1);
+        assert_eq!(demo.window.global::<CoolingData>().get_name(), "Loud");
+        curve.invoke_move(point(124.0), true);
+        curve.invoke_release();
+        demo.pass(1);
+        assert_eq!(demo.service.config().cooling.profiles[1].fans, second);
+    }
+
+    #[test]
+    fn accepting_a_copy_requires_the_original_profile_and_scene() {
+        let demo = scene(Case::Normal);
+        demo.service.set_config(|c| c.scenes = data::scenes());
+        demo.act(|app| app.go_to(Page::Cooling));
+        let question = demo.window.global::<QuestionData>();
+        let cooling = demo.window.global::<CoolingData>();
+        cooling.invoke_set_fixed(40);
+        assert!(question.get_open());
+        demo.act(|app| app.choose_whose("game"));
+        question.invoke_accepted();
+        demo.catch_up();
+        assert_eq!(demo.service.config().cooling.profiles.len(), 1);
+        assert!(demo.window.global::<ShellData>().get_notice().contains("changed"));
+    }
+
+    #[test]
+    fn undo_restores_scene_references_after_service_normalization() {
+        let demo = scene(Case::Normal);
+        demo.service.set_config(|c| c.scenes = data::scenes());
+        demo.act(|app| app.go_to(Page::Cooling));
+        demo.window.global::<WhoseData>().invoke_choose("game".into());
+        let cooling = demo.window.global::<CoolingData>();
+        cooling.invoke_copy();
+        let copy = demo.service.config().scenes[1].profile_id.clone();
+        assert_ne!(copy.as_deref(), Some("performance"));
+        cooling.invoke_delete();
+        let question = demo.window.global::<QuestionData>();
+        assert!(question.get_text().contains("Game"));
+        question.invoke_accepted();
+        assert_eq!(demo.service.config().scenes[1].profile_id, None);
+        cooling.invoke_undo();
+        assert_eq!(demo.service.config().scenes[1].profile_id, copy);
+        cooling.invoke_undo();
+        assert_eq!(demo.service.config().scenes[1].profile_id.as_deref(), Some("performance"));
+    }
 }

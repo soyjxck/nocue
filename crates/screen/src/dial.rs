@@ -39,6 +39,8 @@ impl Scale {
         match id {
             _ if !device.is_empty() && own == "coolant" => Self::of(ids::COOLANT, known),
             _ if !device.is_empty() && own == "probe" => Self::of(ids::COOLER_PROBE, known),
+            // Mains input can reach 300 V. The usual voltage scale is for the output rails.
+            _ if own == "voltage.in" => Self::plain("Input voltage", SensorKind::Voltage).between(None, Some(300.0)),
             ids::COOLANT => Self::new("Coolant", Temperature, (20.0, 60.0), (40.0, 52.0)),
             ids::COOLER_PROBE => Self::new("Probe", Temperature, (20.0, 60.0), (40.0, 52.0)),
             ids::CPU_TEMPERATURE => Self::new("CPU", Temperature, (20.0, 100.0), (72.0, 95.0)),

@@ -45,12 +45,20 @@ impl SettingsStore for Store {
         drop(cfg);
         Ok(self.current())
     }
-    fn update_if_unchanged(&self, expected: &[u8], f: &dyn Fn(&mut NoCueConfig)) -> Result<Settings, String> {
+    fn update_if_unchanged(
+        &self,
+        expected: &[u8],
+        prepare: &dyn Fn(&mut NoCueConfig),
+        f: &dyn Fn(&mut NoCueConfig),
+    ) -> Result<Settings, String> {
         let mut cfg = lock(&self.config);
-        if expected != nocue_engine::Rules.to_json(&cfg).as_bytes() {
+        let mut next = (**cfg).clone();
+        prepare(&mut next);
+        if expected != nocue_engine::Rules.to_json(&next).as_bytes() {
             return Err(RESTORE_CONFLICT.into());
         }
-        f(Arc::make_mut(&mut cfg));
+        f(&mut next);
+        *cfg = Arc::new(next);
         drop(cfg);
         Ok(self.current())
     }
@@ -85,6 +93,7 @@ fn api(r: &Rig, s: &Arc<Store>) -> Api {
 
 mod calibration;
 mod firmware;
+mod recovery;
 
 #[test]
 fn handler_publishes_arc_identity_until_an_update_and_returns_saved_settings() {
@@ -182,7 +191,7 @@ fn request_panic_returns_no_internal_details_and_config_has_a_fallback() {
     assert!(Arc::ptr_eq(&api.config(), &lock(&r.hub.settings).config));
 }
 #[test]
-fn close_request_is_only_effective_while_blocked_and_waits_for_rescue() {
+fn even_legacy_requests_leave_icue_and_its_coolers_alone() {
     let r = Rig::new();
     r.guard();
     let api = api(&r, &Arc::default());
@@ -190,8 +199,14 @@ fn close_request_is_only_effective_while_blocked_and_waits_for_rescue() {
     assert!(r.clients.trace.all().is_empty());
     r.clients.running.store(true, SeqCst);
     r.host.poll();
-    assert_eq!(kept(&r.host, || api.handle(Request::CloseIcue, None).0), Response::Done);
-    assert!(!r.is_left() && r.host.active().is_none());
+    r.board.software.store(true, SeqCst);
+    for _ in 0..2 {
+        assert!(matches!(api.handle(Request::CloseIcue, None).0, Response::Error(message) if message.contains("Quit")));
+        assert!(r.clients.running.load(SeqCst));
+        assert!(r.is_left() && r.host.active().is_none());
+        assert_eq!(api.state().cooling, CoolingStatus::Blocked);
+        assert!(matches!(api.handle(Request::Info, None).0, Response::Info(_)));
+    }
 }
 #[test]
 fn diagnostics_contains_recent_events_and_no_device_id() {
@@ -313,23 +328,7 @@ fn local_commands_do_not_construct_parts_unnecessarily_and_log_real_errors() {
 
 #[test]
 #[cfg(windows)]
-fn official_install_location_is_required_for_termination_or_skipping_release() {
-    let root = Path::new(r"C:\Program Files");
-    for path in [r"C:\Program Files\Corsair\iCUE.exe", r"c:\PROGRAM FILES\CORSAIR\iCUE 5\iCUE.exe", r"C:\Program Files\Corsair\Service.exe"]
-    {
-        assert!(monitor::under_corsair(Path::new(path), root));
-    }
-    for path in [
-        r"iCUE.exe",
-        r"C:\Program Files\CorsairX\iCUE.exe",
-        r"C:\Program Files\Corsair\..\iCUE.exe",
-        r"C:\Program Files\Corsair\x:foo.exe",
-        r"C:\Program Files\Corsair\x.dll",
-        r"C:\Temp\ICUE.EXE",
-        r"D:\Program Files\Corsair\iCUE.exe",
-    ] {
-        assert!(!monitor::under_corsair(Path::new(path), root));
-    }
+fn icue_detection_does_not_depend_on_install_location_or_case() {
     assert!(monitor::is_client(Path::new(r"C:\Temp\ICUE.EXE")));
     assert!(!monitor::is_client(Path::new(r"C:\Program Files\Corsair\Other.exe")));
 }
@@ -613,25 +612,6 @@ fn reject_paths_and_control_characters_in_media_labels() {
         assert!(matches!(api.handle(req, Some(vec![1])).0, Response::Error(_)));
     }
     assert_eq!(api.handle(Request::ListMedia, None).0, Response::Media(vec![]));
-}
-#[test]
-fn simultaneous_handlers_can_read_state_while_the_other_closes_icue() {
-    let r = Rig::new();
-    r.guard();
-    r.clients.running.store(true, SeqCst);
-    r.host.poll();
-    let gate = Stop::new();
-    *lock(&r.clients.stop_gate) = Some(gate.clone());
-    let api = Arc::new(api(&r, &Arc::default()));
-    let a = api.clone();
-    let close = thread::spawn(move || a.handle(Request::CloseIcue, None));
-    until(|| r.clients.trace.has("services"));
-    assert_eq!(api.state().cooling, CoolingStatus::Blocked);
-    assert!(matches!(api.handle(Request::CloseIcue, None).0, Response::Error(_)));
-    assert!(matches!(api.handle(Request::Info, None).0, Response::Info(_)));
-    gate.request();
-    assert!(kept(&r.host, || close.join()).is_ok_and(|reply| reply.0 == Response::Done));
-    assert!(!r.is_left());
 }
 #[test]
 fn a_stalled_or_panicking_settings_publisher_cannot_take_the_cooling_thread_with_it() {

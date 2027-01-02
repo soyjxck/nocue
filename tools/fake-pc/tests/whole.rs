@@ -378,10 +378,17 @@ struct App {
 
 impl App {
     fn of(pc: &Pc) -> Self {
+        Self::observing(pc, |_| {})
+    }
+
+    fn observing(pc: &Pc, observed: impl Fn(&ServiceEvent) + Send + Sync + 'static) -> Self {
         let client = Arc::new(Client::without_check(&pc.pipe));
         let user = Arc::new(User::start_in(client.clone(), pc.folder.join("user")));
         let hearing = user.clone();
-        client.listen(Box::new(move |event| hearing.hear(&event)));
+        client.listen(Box::new(move |event| {
+            hearing.hear(&event);
+            observed(&event);
+        }));
         let start = Instant::now();
         while client.call(Request::Info, None).is_err() {
             assert!(start.elapsed() < Duration::from_secs(5));
@@ -539,12 +546,24 @@ fn a_program_that_runs_brings_up_its_scene_until_the_user_says_otherwise() {
     pc.until("the user has the last word", is_over);
     // Also when the app is started again while the program goes on. The service hears of it at once, and looks once a second.
     drop(app);
-    let app = App::of(&pc);
+    let (seen, received) = std::sync::mpsc::channel();
+    let app = App::observing(&pc, move |event| {
+        if let ServiceEvent::Config(config) = event
+            && config
+                .scenes
+                .iter()
+                .flat_map(|scene| &scene.cues)
+                .any(|cue| matches!(cue, Cue::Running(name) if name == "no such program.exe"))
+        {
+            let _ = seen.send(());
+        }
+    });
     thread::sleep(Duration::from_millis(2500));
     assert!(is_over(&pc.heard()));
     // Without its program it ends, and then it can begin again.
     pc.ask(Request::SetScenes(vec![scene(Cue::Running("no such program.exe".into()))]));
-    thread::sleep(Duration::from_millis(500));
+    // The app has a separate connection. Two updates can otherwise fall within one push interval.
+    received.recv_timeout(Duration::from_secs(10)).expect("the app saw the inactive cue");
     pc.ask(Request::SetScenes(vec![scene(Cue::Running(own))]));
     pc.until("it has begun again", is_on);
     drop(app);

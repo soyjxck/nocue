@@ -12,7 +12,11 @@ mod readings;
 mod supply;
 mod time_warp;
 
-use crate::{chain::Chain, device::Hub, lighting::Lighting};
+use crate::{
+    chain::Chain,
+    device::Hub,
+    lighting::{Lighting, Refused},
+};
 use nocue_bragi::{File, Wire, Wrapping};
 use nocue_core::{
     device::{CoolingDevice, DeviceError, DeviceIdentity, DeviceMode, DeviceResult},
@@ -29,11 +33,15 @@ const ADDRESS: Wrapping = Wrapping::Link(0);
 pub struct LinkHub {
     mutex: Arc<SharedMutex>,
     settle: Duration,
+    refused: Refused,
 }
 pub type LinkHubs = Coolers<LinkHub>;
 
 pub fn link_hubs(hid: Arc<dyn HidSystem>) -> LinkHubs {
-    Coolers::new(LinkHub { mutex: Arc::new(SharedMutex::new(CORSAIR_MUTEX)), settle: Duration::from_millis(500) }, hid)
+    Coolers::new(
+        LinkHub { mutex: Arc::new(SharedMutex::new(CORSAIR_MUTEX)), settle: Duration::from_millis(500), refused: Refused::default() },
+        hid,
+    )
 }
 
 impl LinkHub {
@@ -91,7 +99,6 @@ impl Model for LinkHub {
             wire.check(limit)?;
             thread::sleep(limit.remaining().min(Duration::from_millis(5)));
         }
-        let leds = call.discover(File::LEDS)?;
         let mut chain = Chain::parse(&call.discover(File::DEVICES)?, major < 2)?;
         if !chain.channels.is_empty() {
             let full = chain.channels.iter().map(|c| (c.index, 100)).collect();
@@ -99,8 +106,9 @@ impl Model for LinkHub {
             call.passing(File::DUTIES, &packet)?;
         }
         // All speed channels are safe before asking individual devices their names or changing lights.
-        chain.identify(&wire, &leds, limit)?;
-        let lights = Lighting::new(&mut chain, &mut call, situation.options)?;
+        let layout = call.discover(File::LEDS).and_then(|leds| chain.identify(&wire, &leds, limit));
+        let known = lighting::optional(layout)?.is_some();
+        let lights = Lighting::new(&mut chain, &mut call, situation, known, &self.refused)?;
         let identity = DeviceIdentity { id: situation.id.to_owned(), name: NAME.into(), firmware, is_tested: false };
         wire.check(limit)?;
         Ok(Arc::new(Hub::new(wire, seat, identity, chain, lights)))

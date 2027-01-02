@@ -88,6 +88,7 @@ struct WindowState {
     light: Handler<Light>,
     drop_files: Handler<dyn Fn(Vec<PathBuf>)>,
     hold_file: Handler<dyn Fn(bool)>,
+    pending_number: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 impl MainWindow {
     pub fn global<T: Global>(&self) -> T {
@@ -155,6 +156,16 @@ impl MainWindow {
     }
     pub fn on_hold_file(&self, f: impl Fn(bool) + 'static) {
         self.0.hold_file.replace(Some(Rc::new(f)));
+    }
+    pub(crate) fn set_pending_number(&self, commit: Option<Box<dyn FnOnce()>>) {
+        self.0.pending_number.replace(commit);
+    }
+    /// Navigation and window close can discard the editor before GPUI delivers blur.
+    pub fn commit_number(&self) {
+        let commit = self.0.pending_number.take();
+        if let Some(commit) = commit {
+            commit();
+        }
     }
     pub(crate) fn drop_files(&self, files: Vec<PathBuf>) {
         let f = self.0.drop_files.borrow().clone();

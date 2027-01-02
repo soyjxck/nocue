@@ -22,6 +22,7 @@ struct Fake {
     length: usize,
     closes: usize,
     stop: Option<Stop>,
+    silent: Option<std::sync::mpsc::Sender<Duration>>,
 }
 
 struct System {
@@ -88,6 +89,12 @@ impl HidConnection for Handle {
         limit.check()?;
         let mut board = self.board.lock().unwrap();
         report.copy_from_slice(&board.pending.take().unwrap());
+        if let Some(ready) = board.silent.take() {
+            drop(board);
+            ready.send(limit.remaining()).unwrap();
+            thread::sleep(limit.remaining());
+            return Err(DeviceError::timeout("No meter reply."));
+        }
         Ok(board.length)
     }
 
@@ -131,6 +138,7 @@ fn rig(devices: Vec<HidInfo>) -> (CoolitFamily, Arc<Mutex<Fake>>) {
         length: 65,
         closes: 0,
         stop: None,
+        silent: None,
     }));
     let hid = Arc::new(System { devices, board: board.clone() });
     (CoolitFamily { hid, mutex: Arc::new(SharedMutex::new(&name)) }, board)
@@ -230,6 +238,30 @@ fn cancellation_after_the_model_query_closes_without_further_traffic() {
     let board = board.lock().unwrap();
     assert_eq!(board.sent.len(), 1);
     assert_eq!(board.closes, 1);
+}
+
+#[test]
+fn a_silent_meter_gives_the_shared_mutex_back_before_hydro_times_out() {
+    let hydro = crate::tests::fake::Rig::new(0x0c18);
+    let dev = hydro.open().unwrap();
+    let (mut family, board) = rig(vec![info()]);
+    family.mutex = Arc::new(SharedMutex::new(&hydro.guard));
+    let meter = open(&family).unwrap();
+    for opening in [false, true] {
+        let (ready, started) = std::sync::mpsc::channel();
+        board.lock().unwrap().silent = Some(ready);
+        thread::scope(|scope| {
+            let silent = scope.spawn(|| {
+                let error = if opening { open(&family).err().unwrap() } else { meter.read(&limit()).unwrap_err() };
+                assert_eq!(error.fault, Fault::Timeout);
+            });
+            let budget = started.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(budget <= Duration::from_millis(150));
+            assert!(dev.read(&limit()).unwrap().coolant.is_some());
+            silent.join().unwrap();
+        });
+    }
+    assert_eq!(hydro.opens(), 1);
 }
 
 #[test]

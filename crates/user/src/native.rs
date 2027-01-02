@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The only Windows boundary of this crate. It looks at windows and processes from outside: nothing is loaded into another program, and nobody's
 //! keyboard is listened to.
-mod programs;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -35,7 +34,6 @@ use windows::{
     core::{PCWSTR, PWSTR, w},
 };
 
-pub(crate) use programs::windows as program_windows;
 pub(crate) use watch::watch;
 
 /// Around the window of a store app, which belongs to another process.

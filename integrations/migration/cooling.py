@@ -5,7 +5,7 @@ import hashlib
 import math
 import re
 
-from backup import clean, require
+from backup import clean, require, valid_name
 from icue import MAX_ITEMS, _field, cereal
 
 # crates/engine/src/{catalog,curves,rules}.rs, crates/core/src/{config,device}.rs
@@ -58,7 +58,7 @@ def targets(settings):
     seen = set(PRESETS)
     for profile in profiles:
         require(isinstance(profile, dict) and clean(profile.get("id"), 64)
-                and clean(profile.get("name"), 60), "Invalid cooling profile ID or name.")
+                and valid_name(profile.get("name")), "Invalid cooling profile ID or name.")
         key = profile["id"]
         require(key.casefold() not in seen, "Ambiguous cooling profile ID. Save a fresh backup.")
         seen.add(key.casefold())

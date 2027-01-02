@@ -44,6 +44,8 @@ impl Editor {
         let value = value.replace(['\r', '\n', '\t'], " ");
         let start = range.start;
         self.text.replace_range(range, &value);
+        self.committed = false;
+        self.remember(window);
         let end = start + value.len();
         self.marked = (composing && !value.is_empty()).then_some(start..end);
         if let Some(selected) = selected {

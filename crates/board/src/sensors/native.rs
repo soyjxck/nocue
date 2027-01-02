@@ -26,7 +26,7 @@ use windows::{
 mod disk;
 mod display;
 mod wmi;
-pub(super) use disk::disks;
+pub(super) use disk::{disks, open_disk};
 pub(super) use display::adapters;
 pub(super) use wmi::fan_headers;
 
@@ -109,7 +109,7 @@ type Fields = unsafe extern "C" fn(Handle, i32, *mut Field) -> i32;
 
 pub(super) struct Nvidia {
     _dll: Dll,
-    cards: Vec<Handle>,
+    cards: Vec<Option<Handle>>,
     init: Control,
     shutdown: Control,
     count: Count,
@@ -179,19 +179,18 @@ impl Graphics for Nvidia {
             }
             for index in 0..count {
                 let mut device = ptr::null_mut();
-                if (self.device)(index, &mut device) == 0 && !device.is_null() && !self.cards.contains(&device) {
-                    self.cards.push(device);
-                }
+                let valid = (self.device)(index, &mut device) == 0 && !device.is_null() && !self.cards.contains(&Some(device));
+                self.cards.push(valid.then_some(device));
             }
         }
         self.cards.len()
     }
     fn supports(&self, device: usize, metric: Metric) -> bool {
         // An exported query may still be unsupported by this board. Check it once at enumeration.
-        self.cards.get(device).and_then(|&card| self.sample(card, metric)).is_some_and(|v| metric.valid(v))
+        self.cards.get(device).and_then(|&card| self.sample(card?, metric)).is_some_and(|v| metric.valid(v))
     }
     fn read(&mut self, device: usize, metric: Metric) -> Option<f64> {
-        self.sample(*self.cards.get(device)?, metric)
+        self.sample((*self.cards.get(device)?)?, metric)
     }
     fn shutdown(&mut self) {
         self.cards.clear();
@@ -346,7 +345,10 @@ fn handles(query: impl Fn(&mut u32, *mut Handle) -> i32) -> Vec<Handle> {
         return vec![];
     }
     result.truncate(count as usize);
-    result.retain(|v| !v.is_null());
+    // Compacting a partial list can make the next card inherit a missing one's index.
+    if result.iter().any(|v| v.is_null()) {
+        return vec![];
+    }
     result
 }
 
@@ -411,7 +413,11 @@ impl Intel {
     fn card(&self, device: Handle) -> Option<IntelCard> {
         let mut props = DeviceProperties::request();
         // SAFETY: This handle came from zesDeviceGet. The properties and its nested core specify both structure types.
-        if unsafe { (self.properties)(device, &mut props) } != 0 || !props.intel_gpu() {
+        if unsafe { (self.properties)(device, &mut props) } != 0 {
+            // Keep the enumeration position until the next successful probe.
+            return Some(IntelCard::default());
+        }
+        if !props.intel_gpu() {
             return None;
         }
         let find = |list: &[(u32, Handle)], kind| list.iter().find(|(t, _)| *t == kind).map(|(_, h)| *h);

@@ -87,6 +87,7 @@ ShellData, ShellDataState {
 section! {
 QuestionData, QuestionDataState {
     open: bool = Default::default() => get_open, set_open;
+    asked: u32 = 0 => get_asked, set_asked;
     title: String = Default::default() => get_title, set_title;
     text: String = Default::default() => get_text, set_text;
     accept: String = Default::default() => get_accept, set_accept;
@@ -289,6 +290,7 @@ CoolingData, CoolingDataState {
     sensors: Choices = Default::default() => get_sensors, set_sensors;
     fixed: Number = Default::default() => get_fixed, set_fixed;
     fixed_note: String = Default::default() => get_fixed_note, set_fixed_note;
+    has_coolant: bool = false => get_has_coolant, set_has_coolant;
     limit: Number = Default::default() => get_limit, set_limit;
 } actions {
     reset_calibration() => on_reset_calibration, invoke_reset_calibration;

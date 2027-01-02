@@ -3,7 +3,11 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{Mutex, MutexGuard, Once, PoisonError, mpsc},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -42,7 +46,7 @@ pub struct Toasts {
     app: HSTRING,
     activator: GUID,
     on_click: OnClick,
-    listening: Once,
+    listening: AtomicBool,
     /// The tags of the alarms that may still be there.
     shown: Mutex<BTreeSet<String>>,
 }
@@ -53,7 +57,7 @@ impl Toasts {
     }
 
     fn of(app: &str, activator: GUID, on_click: OnClick) -> Self {
-        Self { app: app.into(), activator, on_click, listening: Once::new(), shown: Mutex::default() }
+        Self { app: app.into(), activator, on_click, listening: AtomicBool::new(false), shown: Mutex::default() }
     }
 
     fn shown(&self) -> MutexGuard<'_, BTreeSet<String>> {
@@ -80,11 +84,13 @@ impl Toasts {
 
     /// Not before there is something to click.
     fn listen(&self) {
-        self.listening.call_once(|| {
-            if let Err(problem) = desktop::listen_for_clicks(&self.activator, self.on_click) {
-                note("Clicks on notifications", &problem);
-            }
-        });
+        // Never make a replacement worker wait on a stuck COM registration.
+        if !self.listening.swap(true, Ordering::Relaxed)
+            && let Err(problem) = desktop::listen_for_clicks(&self.activator, self.on_click)
+        {
+            self.listening.store(false, Ordering::Relaxed);
+            note("Clicks on notifications", &problem);
+        }
     }
 
     fn hand_over(&self, message: &Message, is_quiet: bool) -> Result<()> {
@@ -160,10 +166,10 @@ fn note(what: &str, problem: &windows::core::Error) {
 fn target(message: &Message) -> &'static str {
     match message.fix {
         _ if message.code == TEST => TEST,
-        _ if message.code == "update" => "settings",
+        _ if matches!(message.code.as_str(), "update" | "thermal") => "settings",
         Fix::OpenCooling => "cooling",
         Fix::OpenScreen => "screen",
-        Fix::None | Fix::CloseIcue | Fix::SaveAgain | Fix::Allow(_) | Fix::Forbid(_) => "home",
+        Fix::None | Fix::SaveAgain | Fix::Allow(_) | Fix::Forbid(_) => "home",
         Fix::OpenDevice(_) => "devices",
     }
 }
@@ -250,9 +256,16 @@ mod tests {
     fn every_click_leads_to_a_page() {
         let device = String::from("hub:1");
         let of_device = [Fix::Allow(device.clone()), Fix::Forbid(device.clone()), Fix::OpenDevice(device)];
-        for fix in [Fix::None, Fix::CloseIcue, Fix::OpenCooling, Fix::OpenScreen, Fix::SaveAgain].into_iter().chain(of_device) {
+        for fix in [Fix::None, Fix::OpenCooling, Fix::OpenScreen, Fix::SaveAgain].into_iter().chain(of_device) {
             assert!(crate::app::page_named(target(&message(Mood::Critical, "A", "B", fix.clone()))).is_some(), "{fix:?}");
         }
+    }
+
+    #[test]
+    fn thermal_warnings_lead_to_the_action_settings() {
+        let mut warning = message(Mood::Critical, "High temperature", "Open noCUE to cancel.", Fix::None);
+        warning.code = "thermal".into();
+        assert_eq!(target(&warning), "settings");
     }
 
     #[test]

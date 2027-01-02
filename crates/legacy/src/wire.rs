@@ -49,6 +49,7 @@ pub(crate) struct Link {
 pub(crate) struct State {
     next: Instant,
     pub active: bool,
+    pub response_written: bool,
     // Retain the original colours so changing brightness or its source can repaint a static effect.
     pub frame: Vec<Rgb>,
     pub keys: KeyState,
@@ -80,7 +81,13 @@ impl Link {
             hid,
             closed: AtomicBool::new(false),
             input_waiting: AtomicBool::new(false),
-            state: Mutex::new(State { next: Instant::now(), active: false, frame: vec![], keys: KeyState::default() }),
+            state: Mutex::new(State {
+                next: Instant::now(),
+                active: false,
+                response_written: false,
+                frame: vec![],
+                keys: KeyState::default(),
+            }),
         }
     }
     fn lock(&self, limit: &Limit, priority: bool) -> DeviceResult<Session<'_>> {

@@ -31,6 +31,7 @@ pub(crate) struct State {
     pub(crate) reply_size: Option<usize>,
     pub(crate) override_reply: Option<u64>,
     pub(crate) busy: bool,
+    pub(crate) busy_for_ms: u32,
     pub(crate) abandoned: bool,
     pub(crate) held: bool,
     pub(crate) waits: usize,

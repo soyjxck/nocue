@@ -24,6 +24,7 @@ use std::{
 #[derive(Default)]
 struct Session {
     last_read: Option<Instant>,
+    first_probe: Option<u8>,
     ready: bool,
     warp: Applied,
 }
@@ -85,6 +86,9 @@ impl CoolingDevice for Hub {
     fn channels(&self) -> &[CoolingChannel] {
         &self.chain.channels
     }
+    fn is_unidentified_port(&self, index: u8) -> bool {
+        self.chain.items.iter().any(|item| item.index == index && item.unidentified)
+    }
     fn has_coolant(&self) -> bool {
         self.chain.items.iter().any(|i| i.model.coolant())
     }
@@ -119,7 +123,7 @@ impl CoolingDevice for Hub {
         let mut call = self.wire.call(limit);
         self.chain.verify(&call.discover(File::DEVICES)?)?;
         let stale = session.last_read.take().is_none_or(|t| t.elapsed() > Duration::from_secs(2));
-        let mut result = self.chain.sample(&mut call, stale)?;
+        let mut result = self.chain.sample(&mut call, stale, &mut session.first_probe)?;
         self.chain.read_supply(&self.wire, limit, &mut result);
         session.last_read = Some(Instant::now());
         Ok(result)

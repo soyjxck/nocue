@@ -67,7 +67,7 @@ Look for **noCUE** in the [Fan Control log](https://github.com/Rem0o/FanControl.
 
 | Fan Control source | What it means |
 | --- | --- |
-| **noCUE hottest coolant** | Highest current device-qualified coolant reading, including supported CoolIT monitors. Each LINK hub already reports its hottest loop. |
+| **noCUE hottest coolant** | Highest current device-qualified coolant reading, including the XC7 Elite LCD water block and supported CoolIT monitors. Each LINK hub already reports its hottest loop. |
 | **noCUE hottest PSU** | Highest current VRM or case temperature across direct HXi, RMi and AXi supplies, plus the single temperatures from identified LINK HX1000i, HX1200i and HX1500i supplies. |
 | **noCUE coolant curve (100 °C on fault)** | Control input for the coolant curve. Follows the hottest coolant when healthy. |
 | **noCUE PSU curve (100 °C on fault)** | Control input for the PSU curve. Follows the hottest PSU reading when healthy. |

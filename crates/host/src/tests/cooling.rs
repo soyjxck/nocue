@@ -1294,9 +1294,9 @@ fn a_controller_without_coolant_follows_the_hottest_there_is() {
     for (first, second, hottest) in [
         (Some(30.), Some(41.), Some(41.)),
         (Some(42.), Some(31.), Some(42.)),
-        (None, Some(33.), Some(33.)),
-        // A sensor that has failed.
-        (Some(0.), Some(29.), Some(29.)),
+        // A lower reading cannot cover for a missing member of the pair.
+        (None, Some(33.), None),
+        (Some(0.), Some(29.), None),
         (Some(f64::NAN), None, None),
     ] {
         neighbour(&r, "first", first);
@@ -1304,12 +1304,16 @@ fn a_controller_without_coolant_follows_the_hottest_there_is() {
         r.tick();
         assert_eq!(seen(&r), hottest);
     }
-    // Whoever has said nothing for more than three seconds does not count any more.
+    // After a minute the remaining sensor can stand in, with a warning.
+    r.clock.advance(60_000);
     neighbour(&r, "first", Some(33.));
     r.clock.advance(2000);
     r.tick();
     assert_eq!(seen(&r), Some(33.));
+    assert!(r.has_alert("sensor-fallback"));
     r.clock.advance(1000);
     r.tick();
     assert_eq!(seen(&r), None);
 }
+
+mod protection;

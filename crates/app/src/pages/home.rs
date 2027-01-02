@@ -84,7 +84,8 @@ impl HomePage {
         // Without a cooler there is no coolant, and nothing to choose a profile for.
         let has_cooler = session.hardware().is_none_or(hardware::has_cooler);
         let tiles = [(coolant.as_str(), "Coolant"), (ids::CPU_TEMPERATURE, "CPU"), (ids::GPU_TEMPERATURE, "GPU")];
-        let tiles = tiles.into_iter().skip(usize::from(!has_cooler)).filter(|_| !is_hopeless);
+        let measures_coolant = session.hardware().is_none_or(|h| h.sensors.iter().any(|s| hardware::is_coolant(&s.id)));
+        let tiles = tiles.into_iter().skip(usize::from(!measures_coolant)).filter(|_| !is_hopeless);
         data.set_temperatures(self.temperatures.show(tiles.map(|(id, name)| temperature(id, name, whose.as_deref(), session))));
 
         let list = cooling.filter(|_| has_cooler).into_iter().flat_map(|c| profiles::all(&*core.parts.profiles, c));

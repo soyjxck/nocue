@@ -345,25 +345,54 @@ fn adapter_subdevices_keep_the_same_power_budget_and_do_not_gain_motors_or_time_
 #[test]
 fn a_bad_adapter_table_prevents_writes_and_failed_readback_never_repeats_one() {
     for after_write in [false, true] {
-        let rig = Rig::new(&[(5, 2, "case")]);
+        let rig = Rig::new(&[(5, 2, "case"), (7, 0, "pump")]);
         let initial = rig.connect();
         let id = initial.options().remove(0).id;
         give_back(&initial);
         if after_write {
-            // Open without motors, recheck chain, read two tables, update both, reset LEDs.
+            // Open at full speed, recheck chain, read two tables, update both, reset LEDs.
             // Corrupt the first port code reported during verification.
-            passes(&rig, 14 + 5 + 6 + 8 + 1 + 1);
+            passes(&rig, 18 + 5 + 6 + 8 + 1 + 1);
             rig.plug.fault(Trouble::Wrong { at: 10, byte: 1 });
         } else {
-            rig.file(0x1d, vec![12, 0, 3, 8, 0, 8, 0, 8, 0]);
+            rig.file(0x1d, vec![12, 0, 2, 8, 0, 8, 0]);
         }
-        let saved = [(id, OptionValue::Choice("5000t.1".into()))].into();
-        assert_eq!(rig.open(&saved).err().unwrap().fault, Fault::BadReply);
+        let saved = [(id.clone(), OptionValue::Choice("5000t.1".into()))].into();
+        for _ in 0..5 {
+            let hub = rig.open(&saved).unwrap();
+            assert!(hub.clone().lights().is_none());
+            assert!(hub.options().iter().any(|o| o.id == id));
+            assert_eq!(hub.read(&limit()).unwrap().coolant, Some(30.0));
+            hub.set_duties(&[(2, 70)].into(), &limit()).unwrap();
+            give_back(&hub);
+            if after_write {
+                // Simulate a hub which stored fewer LEDs than requested.
+                rig.file(0x1d, vec![12, 0, 3, 8, 0, 200, 0, 8, 0]);
+            }
+        }
         let mut fw = rig.plug.firmware.lock().unwrap();
         assert_eq!(fw.main().mode, 1);
         assert_eq!(fw.main().kept_writes, if after_write { 2 } else { 0 });
         assert_eq!(fw.main().commits, usize::from(after_write));
         assert!(!fw.main().files.contains_key(&0x22));
+        drop(fw);
+        if after_write {
+            let key = id.strip_suffix(".lights").unwrap();
+            rig.file(0x1d, vec![12, 0, 3, 8, 0, 204, 0, 8, 0]);
+            let check = rig.open(&[(format!("{key}.case"), OptionValue::Switch(true))].into()).unwrap();
+            assert!(check.clone().lights().is_some());
+            give_back(&check);
+            rig.file(0x1d, vec![12, 0, 3, 8, 0, 200, 0, 8, 0]);
+            let same = rig.open(&saved).unwrap();
+            assert!(same.clone().lights().is_none());
+            give_back(&same);
+            assert_eq!(rig.plug.firmware.lock().unwrap().main().commits, 1);
+
+            let corrected = rig.open(&[(id, OptionValue::Choice("ls430.4".into()))].into()).unwrap();
+            assert_eq!(corrected.clone().lights().unwrap().led_count(), 196 + 20);
+            give_back(&corrected);
+            assert_eq!(rig.plug.firmware.lock().unwrap().main().commits, 2);
+        }
     }
 }
 

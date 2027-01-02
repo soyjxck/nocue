@@ -35,6 +35,12 @@ def clean(text, limit):
             and all(unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text))
 
 
+def valid_name(text):
+    # Match rules.rs text() for display names. Joiners are valid in names, unlike IDs.
+    return (isinstance(text, str) and 0 < len(text) <= 60 and text.strip() == text
+            and all(unicodedata.category(c) not in {"Cc", "Cs", "Zl", "Zp"} for c in text))
+
+
 def device_id(text):
     return clean(text, 200) and "/" not in text and text != "*"
 
@@ -200,6 +206,7 @@ class Backup:
     settings: dict
     keys: dict | None
     sections: list
+    matched_cooling: list[str]
 
     @classmethod
     def read(cls, raw):
@@ -223,12 +230,20 @@ class Backup:
                 and all(isinstance(s, dict) and isinstance(s.get("id"), str) and 1 <= len(s["id"]) <= 64
                         and isinstance(s.get("name"), str) and 1 <= len(s["name"]) <= 60 for s in scenes)
                 and len({s["id"].strip().lower() for s in scenes}) == len(scenes), "Invalid or duplicate scenes.")
+        matched = head.get("matchedCooling", [])
+        scene_ids = {s["id"] for s in scenes}
+        require(isinstance(matched, list) and len(matched) <= len(scene_ids)
+                and all(isinstance(sid, str) and sid in scene_ids for sid in matched)
+                and len(set(matched)) == len(matched), "Invalid or duplicate matched cooling scene IDs.")
         require(all(isinstance(d, dict) and isinstance(d.get("options", {}), dict)
                     and (d.get("control") is None or isinstance(d["control"], bool))
                     for d in settings["devices"].values()), "Invalid device settings.")
         if keys is not None:
             _jobs(keys)
-        return cls(settings, keys, sections)
+        return cls(settings, keys, sections, matched)
+
+    def has_scene(self, sid):
+        return any(s["id"].strip().lower() == sid for s in self.settings.get("scenes", []))
 
     def add(self, scene, assignments):
         """Stage changes in the in-memory snapshot. The original file stays read-only."""
@@ -237,8 +252,7 @@ class Backup:
         require(all(s["name"].casefold() != scene["name"].casefold() for s in scenes),
                 "That scene name is taken. Choose a different --name.")
         sid = scene["id"]
-        require(all(s["id"].strip().lower() != sid for s in scenes)
-                and (self.settings["scene"].get("id") or "").lower() != sid
+        require(not self.has_scene(sid) and (self.settings["scene"].get("id") or "").lower() != sid
                 and (self.keys is None or sid not in self.keys["scenes"]),
                 "This scene ID is already in use. Choose a different --name.")
         scenes.append(scene)
@@ -252,10 +266,11 @@ class Backup:
     def parts(self, keys_changed, matched_scenes):
         """Check the complete output before opening a destination."""
         head = {"version": 1, "program": "noCUE iCUE migration", "made": datetime.now().strftime("%Y-%m-%d %H:%M")}
-        if matched_scenes:
-            # Scene IDs have a fixed length. Even all 50 fit in the 4 KiB header.
-            head["matchedCooling"] = matched_scenes
+        # A previous migration can be the base. Restore must recheck its links too.
+        if self.matched_cooling or matched_scenes:
+            head["matchedCooling"] = self.matched_cooling + matched_scenes
         updates = {b"HEAD": encode(head), b"SETT": encode(self.settings)}
+        require(len(updates[b"HEAD"]) <= LIMITS[b"HEAD"], "The backup header would exceed 4 KiB.")
         if keys_changed:
             updates[b"KEYS"] = encode(self.keys)
         chunks = [MAGIC]

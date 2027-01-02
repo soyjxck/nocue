@@ -78,7 +78,7 @@ fn a_watch_speaks_first_and_ends_with_its_owner() {
     let (heard, words) = channel();
     let alive = Arc::new(());
     let held = alive.clone();
-    let tell = move |met| {
+    let tell = move |met, _: &[(Cue, u64)]| {
         let _ = (&held, heard.send(met));
     };
     let guard = watch(vec![running("no such program.exe"), own.clone()], Box::new(tell)).unwrap();
@@ -226,21 +226,6 @@ fn how_the_real_desktop_answers() {
         desktop.running(&names).unwrap();
     }
     println!("the first list takes {first:?}, the next ones {:?}, all 240 {:?} of processor time", start.elapsed() / 239, busy() - before);
-
-    let start = Instant::now();
-    let programs = crate::programs(32);
-    let count = |is_so: fn(&crate::Program) -> bool| programs.iter().filter(|program| is_so(program)).count();
-    println!(
-        "{} programs with a window in {:?}: {} with an icon, {} with a name of their own, {} from the store",
-        programs.len(),
-        start.elapsed(),
-        count(|program| program.icon.is_some()),
-        count(|program| program.name != program.title),
-        count(|program| program.path.contains("WindowsApps")),
-    );
-    let clear = |program: &crate::Program| nocue_core::scene::is_meant(&program.cue(&programs), &program.path);
-    println!("{} cues that are only the name of a file", programs.iter().filter(|program| !program.cue(&programs).contains('\\')).count());
-    assert!(programs.iter().all(clear));
 }
 
 /// Processor time and memory of this process.

@@ -177,11 +177,13 @@ fn stays_within_its_memory() {
     };
     let media = Loader.load(&files::plasma(4, 4), &Stop::new()).unwrap();
     let (mut renderer, mut designer) = (Renderer::new(), Renderer::new());
-    let mut render = |from: u64, to: u64| {
+    let mut render = |from: u64, to: u64, film_only: bool| {
         for n in from..to {
-            let values = [(ids::COOLANT.to_string(), 20.0 + (n % 37) as f64), (ids::CPU_TEMPERATURE.to_string(), 40.0 + (n % 53) as f64)];
+            let coolant = if film_only { n } else { n % 37 };
+            let values = [(ids::COOLANT.to_string(), 20.0 + coolant as f64), (ids::CPU_TEMPERATURE.to_string(), 40.0 + (n % 53) as f64)];
             let sensors = SensorSnapshot { at: Duration::from_secs(n), values: values.into() };
-            let config = config(n);
+            let config =
+                if film_only { ScreenConfig { face: ScreenFace::Image, show_reading: true, ..ScreenConfig::default() } } else { config(n) };
             let input = ScreenInput {
                 config: &config,
                 sensors: &sensors,
@@ -231,10 +233,16 @@ fn stays_within_its_memory() {
     note(format!("a renderer with designs: {start:.1} MB after 800 pictures, {end:.1} MB later on"));
     assert!(end - start < 5.0 && end < 20.0, "{start} MB grew to {end} MB");
 
-    let start = render(0, 100);
-    let end = render(100, if cfg!(debug_assertions) { 160 } else { 2100 });
-    note(format!("a renderer with an animation: {start:.1} MB after 100 pictures, {end:.1} MB later on"));
+    let start = render(0, 100, false);
+    let end = render(100, if cfg!(debug_assertions) { 160 } else { 2100 }, false);
+    note(format!("a renderer changing faces: {start:.1} MB after 100 pictures, {end:.1} MB later on"));
     assert!((end - start).abs() < 1.0, "{start} MB grew to {end} MB");
+
+    // Switching faces clears the animation cache. Keep one film playing while the number changes every second.
+    let start = render(0, 32, true);
+    let end = render(32, 96, true);
+    note(format!("one animation with changing readings: {start:.1} MB after 32 pictures, {end:.1} MB later on"));
+    assert!((end - start).abs() < 0.5, "{start} MB grew to {end} MB");
 
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/screen-rust");
     fs::create_dir_all(&folder).unwrap();

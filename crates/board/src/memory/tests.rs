@@ -20,6 +20,10 @@ fn ddr5() -> Inventory {
     Inventory { generation: Some(crate::inventory::Generation::Ddr5), tested_kit: true, ..Inventory::default() }
 }
 
+fn scan(bus: Bus, inventory: Inventory, limit: &Limit) -> DeviceResult<Option<Memory>> {
+    scan_with_log(bus, inventory, limit, Arc::new(NoLog))
+}
+
 fn board(addresses: &[u8]) -> Fake {
     let fake = Fake::default();
     for &address in addresses {
@@ -71,7 +75,7 @@ fn wrong_signatures_stop_before_writes_and_bad_identity_never_enables_color() {
     assert_eq!(regs(0x18), [0x43]);
     assert_eq!(regs(0x19), [0x43, 0x44]);
     assert!(state.calls.iter().all(|c| c.read || (c.address >= 0x1A && matches!(c.register, 0x61 | 0x21))));
-    assert_eq!(state.calls.iter().filter(|c| c.register == 0x42).count(), 6);
+    assert_eq!(state.calls.iter().filter(|c| c.register == 0x42).count(), 8); // Two extra tries for the damaged checksum.
 }
 
 #[test]
@@ -208,6 +212,7 @@ fn failed_info_transfer_ends_that_probe_and_never_enables_colors() {
     fake.state().before = Some(Box::new(|c| if c.address == 0x19 && c.register == 0x40 { Err(failure()) } else { Ok(()) }));
     let device = scan(fake.bus(), ddr5(), &limit()).unwrap().unwrap();
     assert_eq!(device.led_count(), 10);
+    assert_eq!(device.zones()[0].id, "dimm2");
     device.show(&[Rgb::BLACK; 10], &limit()).unwrap();
     let state = fake.state();
     assert_eq!(state.calls.iter().rfind(|c| c.address == 0x19).unwrap().register, 0x40);
@@ -225,7 +230,57 @@ fn a_failed_bus_is_different_from_empty_sockets() {
 }
 
 #[test]
-fn three_failures_retire_one_dimm_without_word_writes() {
+fn a_corrupt_identity_recovers_through_a_new_layout_before_its_first_colour() {
+    let fake = board(&[0x19, 0x1B]);
+    fake.state().dimms.get_mut(&0x19).unwrap().corrupt = true;
+    let device = connect(&fake);
+    assert_eq!(device.zones()[0].id, "dimm2");
+    let start = Instant::now();
+    let show = |seconds| device.show_at(&[Rgb::WHITE; 10], &limit(), start + Duration::from_secs(seconds));
+    show(0).unwrap();
+    show(5).unwrap();
+    fake.state().dimms.get_mut(&0x19).unwrap().corrupt = false;
+    show(14).unwrap();
+    assert!(show(15).unwrap_err().is_lost());
+    assert!(!fake.state().calls.iter().any(|c| c.address == 0x19 && c.register == 0x31));
+    device.close();
+    let reopened = connect(&fake);
+    assert!(reopened.zones().iter().map(|z| z.id.as_str()).eq(["dimm1", "dimm2"]));
+    reopened.show(&[Rgb::WHITE; 20], &limit()).unwrap();
+    assert!(fake.state().calls.iter().map(|c| c.address).eq([0x19, 0x1B]));
+}
+
+#[test]
+fn conflict_halfway_through_discovery_never_publishes_a_partial_device() {
+    for code in [170, 1237] {
+        let fake = board(&[0x19, 0x1B]);
+        fake.state().before =
+            Some(Box::new(move |call| if call.address == 0x1B { Err(io::Error::from_raw_os_error(code)) } else { Ok(()) }));
+        assert!(matches!(scan(fake.bus(), ddr5(), &limit()), Err(e) if e.fault == Fault::Timeout));
+        fake.state().before = None;
+        assert_eq!(connect(&fake).zones().len(), 2);
+    }
+}
+
+#[test]
+fn transient_transfer_errors_do_not_move_a_later_zone() {
+    for register in [0x43, 0x44, 0x40, 0x42] {
+        let fake = board(&[0x19, 0x1B]);
+        let mut failures = 0;
+        fake.state().before = Some(Box::new(move |call| {
+            if call.address == 0x19 && call.register == register && failures < 2 {
+                failures += 1;
+                return Err(failure());
+            }
+            Ok(())
+        }));
+        let device = connect(&fake);
+        assert!(device.zones().iter().map(|z| z.id.as_str()).eq(["dimm1", "dimm2"]));
+    }
+}
+
+#[test]
+fn three_failures_pause_one_dimm_without_word_writes() {
     let fake = board(&[0x19, 0x1B]);
     let device = connect(&fake);
     fake.state().before = Some(Box::new(|c| if c.address == 0x19 { Err(failure()) } else { Ok(()) }));
@@ -238,6 +293,46 @@ fn three_failures_retire_one_dimm_without_word_writes() {
     assert_eq!(state.calls.iter().filter(|c| c.address == 0x19).count(), 3);
     assert_eq!(state.calls.iter().filter(|c| c.address == 0x1B).count(), 8);
     assert!(state.calls.iter().all(|c| !c.read && c.register == 0x31 && c.protocol == 5));
+}
+
+#[test]
+fn one_silent_dimm_backs_off_then_resumes_without_interrupting_its_neighbour() {
+    #[derive(Default)]
+    struct Messages(Mutex<Vec<String>>);
+    impl Log for Messages {
+        fn event(&self, line: &str) {
+            self.0.lock().unwrap().push(line.to_owned());
+        }
+        fn problem(&self, line: &str) {
+            self.event(line);
+        }
+        fn keep_out(&self, _: &str) {}
+        fn recent(&self) -> String {
+            self.0.lock().unwrap().join("\n")
+        }
+        fn finish(&self, _: Duration) {}
+    }
+    let fake = board(&[0x19, 0x1B]);
+    let log = Arc::new(Messages::default());
+    let device = scan_with_log(fake.bus(), ddr5(), &limit(), log.clone()).unwrap().unwrap();
+    fake.state().calls.clear();
+    fake.state().before = Some(Box::new(|c| if c.address == 0x19 { Err(failure()) } else { Ok(()) }));
+    let now = Instant::now();
+    let show = |ms: u64| {
+        let frame = [Rgb::new(0, 0, (ms / 50) as u8); 20];
+        device.show_at(&frame, &limit(), now + Duration::from_millis(ms)).unwrap();
+    };
+    for ms in [0, 50, 100, 5050, 5100, 15050] {
+        show(ms);
+    }
+    assert_eq!(fake.state().calls.iter().filter(|c| c.address == 0x19).count(), 4);
+    assert_eq!(log.recent().lines().count(), 1);
+    fake.state().before = None;
+    show(15100);
+    show(15150);
+    assert_eq!(fake.state().calls.iter().filter(|c| c.address == 0x19).count(), 6);
+    assert_eq!(fake.state().calls.iter().filter(|c| c.address == 0x1B).count(), 8);
+    assert_eq!(log.recent().lines().count(), 2);
 }
 
 #[test]
@@ -300,6 +395,7 @@ fn corrupt_and_foreign_neighbors_get_no_color_even_when_one_dimm_passes() {
     }
     let device = connect(&fake);
     assert_eq!(device.led_count(), 10);
+    assert_eq!(device.zones()[0].id, "dimm2");
     device.show(&[Rgb::BLACK; 10], &limit()).unwrap();
     assert!(fake.state().calls.iter().map(|c| (c.address, c.register)).eq([(0x19, 0x31)]));
 }
@@ -409,9 +505,9 @@ fn concurrent_close_stops_a_split_frame_before_its_second_block() {
 
 #[test]
 fn family_discovery_only_looks_at_installation() {
-    let absent = MemoryConnector { installed: || false, inventory: || panic!("No need to ask for the kit") };
+    let absent = MemoryConnector { installed: || false, inventory: || panic!("No need to ask for the kit"), ..MemoryConnector::new() };
     assert!(absent.find().unwrap().is_empty());
-    let present = MemoryConnector { installed: || true, inventory: ddr5 };
+    let present = MemoryConnector { installed: || true, inventory: ddr5, ..MemoryConnector::new() };
     for _ in 0..2 {
         assert_eq!(present.find().unwrap(), [Found { id: "memory".into(), name: "Corsair memory".into(), parent: None, is_tested: true }]);
     }

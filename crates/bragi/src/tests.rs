@@ -15,15 +15,20 @@ use std::{
     time::Duration,
 };
 
+mod recovery;
+mod variants;
+
 fn limit() -> Limit {
     Limit::time_only(Duration::from_secs(2))
 }
-fn setup(format: Format, wrapping: Wrapping) -> (World, Plug<Bragi>, Wire) {
+fn mutex() -> Arc<SharedMutex> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    Arc::new(SharedMutex::new(&format!(r"Local\bragi-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+}
+fn setup(format: Format, wrapping: Wrapping) -> (World, Plug<Bragi>, Wire) {
     let world = World::new();
     let dev = world.plug(info(0x4000, "a", 65), Bragi::new(format, 65));
-    let mutex = SharedMutex::new(&format!(r"Local\bragi-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let wire = Wire::new(world.open(dev.info()).unwrap(), wrapping, Arc::new(mutex)).unwrap();
+    let wire = Wire::new(world.open(dev.info()).unwrap(), wrapping, mutex()).unwrap();
     (world, dev, wire)
 }
 fn full(data: &[u8]) -> Vec<u8> {
@@ -36,8 +41,8 @@ fn full(data: &[u8]) -> Vec<u8> {
 fn exact_wrappings_and_interleaved_input() {
     for (format, wrapping, request, reply) in [
         (Format::V1, Wrapping::V1(2), vec![0, 10, 2, 19], vec![0, 2, 2, 0]),
-        (Format::Link, Wrapping::Link(2), vec![0, 2, 1, 2, 19], vec![0, 2, 1, 2, 0]),
-        (Format::Session, Wrapping::Session { target: 2, session: 1 }, vec![0, 2, 1, 1, 2, 19], vec![0, 2, 1, 1, 2, 0]),
+        (Format::Link, Wrapping::Link(2), vec![0, 2, 1, 2, 19], vec![0, 2, 0, 2, 0]),
+        (Format::Session, Wrapping::Session { target: 2, session: 1 }, vec![0, 2, 1, 1, 2, 19], vec![0, 2, 0, 1, 2, 0]),
         (Format::ReportId, Wrapping::ReportId(1), vec![2, 9, 2, 19], vec![1, 1, 2, 0]),
     ] {
         let (world, plug, wire) = setup(format, wrapping);

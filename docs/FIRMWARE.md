@@ -1,6 +1,6 @@
 # Device firmware without iCUE
 
-**Windows preview 0.5.1.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
+**Windows preview 0.6.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
 
 **Test status** · The Windows handoff has simulated tests only. A spare wired KATAR PRO XT with another input device available is the first hardware test candidate. There is no native flasher. Commander CORE, ELITE LCD, wireless devices and receivers remain read-only for firmware.
 
@@ -94,7 +94,7 @@ python -B tools/firmware_report.py --online
 python -B tools/firmware_report.py --online --pid 0C32
 ```
 
-The [research tool](../tools/firmware_report.py) fetches only the index, its Jcat metadata and the pinned CA. It never opens a device, sends a device list or follows package links. Use `--snapshot FOLDER` instead of `--online` with a saved `firmware.xml.xz`, `firmware.xml.xz.jcat` and `LVFS-CA.pem`. The temporary verification files stay under the project's ignored `artifacts/firmware` directory.
+The [research tool](../tools/firmware_report.py) fetches only the index, its Jcat metadata and the pinned CA. It never opens a device, sends a device list or follows package links. Use `--snapshot FOLDER` instead of `--online` with a saved `firmware.xml.xz`, `firmware.xml.xz.jcat` and `LVFS-CA.pem`. The tool creates a folder in Python's temporary directory for verification and removes it afterwards.
 
 The tool checks the SHA-256 and an LVFS code-signing signature before parsing the index. It matches the [noCUE USB inventory](../crates/known/devices.csv) to [fwupd instance GUIDs](https://fwupd.github.io/libfwupd/func.guid_hash_string.html), the Corsair vendor requirement, the `com.corsair.bp` protocol and triplet versions. It deliberately omits radio children and other protocols. It has no freshness or rollback history and checks one pinned LVFS trust path. It cannot authorize installations.
 

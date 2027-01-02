@@ -47,6 +47,12 @@ impl DataFolder {
             .unwrap_or_else(|| Err("Another program keeps Windows from opening the noCUE folder in ProgramData.".into()))
     }
 
+    /// The retry already runs on a dedicated reader. A stalled disk consumes
+    /// that one thread, never another abandoned thread per attempt.
+    pub(crate) fn reopen() -> Result<Self, String> {
+        Self::open_protected(&Self::protected_path()?, PERMISSIONS, &OWNERS)
+    }
+
     /// Any folder, for tests and console mode. Nothing is checked. Creates it if necessary.
     pub fn at(path: &Path) -> Result<Self, String> {
         let open = || {

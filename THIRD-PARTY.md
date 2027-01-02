@@ -53,22 +53,29 @@ The following references document protocol details used by the Windows drivers.
 
 The app embeds a subset of [Host Grotesk](https://github.com/Element-Type/HostGrotesk), copyright 2023 The Host Grotesk Project Authors.
 The subset is distributed under the [SIL Open Font License, version 1.1](crates/app/ui/fonts/OFL-HostGrotesk.txt).
-The installer includes the copyright notice and full licence in `licenses.txt` beside `noCUE.exe`.
+The Windows installer and the Linux package include the copyright notice and full licence in `licenses.txt` beside the app.
 
 ## Libraries
 
-Both programs are linked statically. The installer puts `licenses.txt` beside them, with every library they contain and its licence text. [tools/licenses.ps1](tools/licenses.ps1) writes it from `Cargo.lock` and fails if a text is missing. These are the libraries noCUE uses directly:
+The programs include statically linked Rust libraries. [tools/licenses.ps1](tools/licenses.ps1) on Windows and [installer/linux/licenses.py](installer/linux/licenses.py) on Linux collect their licence texts in `licenses.txt`. Both use the locked dependencies for the target platform and fail if a text is missing.
+
+### Direct dependencies
 
 | Library | Licence | Used for |
 | --- | --- | --- |
 | [windows](https://crates.io/crates/windows), Microsoft | MIT OR Apache-2.0 | Windows calls |
+| [chrono](https://crates.io/crates/chrono) | MIT OR Apache-2.0 | Local date and time on Linux |
+| [libc](https://crates.io/crates/libc) | MIT OR Apache-2.0 | Linux socket peer credentials |
+| [rustix](https://crates.io/crates/rustix) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux sockets, permissions and clocks |
+| [signal-hook](https://crates.io/crates/signal-hook) | Apache-2.0 OR MIT | Stopping the Linux monitor on a signal |
 | [serde](https://crates.io/crates/serde), [serde_json](https://crates.io/crates/serde_json), [thiserror](https://crates.io/crates/thiserror), David Tolnay and others | MIT OR Apache-2.0 | Settings, messages, errors |
 | [roxmltree](https://crates.io/crates/roxmltree), Yevhenii Reizner | MIT OR Apache-2.0 | Reading iCUE's fan curves |
 | [gif](https://crates.io/crates/gif), [image-webp](https://crates.io/crates/image-webp), [png](https://crates.io/crates/png), the image-rs developers | MIT OR Apache-2.0 | Pictures for the pump screen |
 | [zune-jpeg](https://crates.io/crates/zune-jpeg), Caleb Etemesi | MIT OR Apache-2.0 OR Zlib | Pictures for the pump screen |
 | [jpeg-encoder](https://crates.io/crates/jpeg-encoder), Volker Ströbel | (MIT OR Apache-2.0) AND IJG | What is sent to the pump screen |
-| [skrifa](https://crates.io/crates/skrifa), Google | MIT OR Apache-2.0 | Text on the pump screen, from the fonts of Windows |
+| [skrifa](https://crates.io/crates/skrifa), Google | MIT OR Apache-2.0 | Text on the pump screen, using system fonts |
 | [GPUI and gpui_platform_windows](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1), Zed Industries and contributors | Apache-2.0 | Desktop views, D3D11 rendering and the Windows event loop |
+| [gpui_platform_linux and gpui_renderer_wgpu](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1), Zed Industries and contributors | Apache-2.0 | Linux desktop event loop, Wayland and X11 windows, and Vulkan rendering |
 | [async-channel](https://crates.io/crates/async-channel) | MIT OR Apache-2.0 | Event delivery |
 | [raw-window-handle](https://crates.io/crates/raw-window-handle) | MIT OR Apache-2.0 OR Zlib | Window handles |
 | [svgtypes](https://crates.io/crates/svgtypes) | Apache-2.0 OR MIT | Parsing icons for GPUI |

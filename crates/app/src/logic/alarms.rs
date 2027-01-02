@@ -144,6 +144,15 @@ impl Alarms {
         orders
     }
 
+    /// Windows did not accept the warning. A later visit to the window may already have covered it.
+    pub fn refused(&mut self, tag: &str) {
+        for alarm in &mut self.alarms {
+            if alarm.told == Told::ByNotification && alarm.message.tag() == tag {
+                alarm.told = Told::Nothing;
+            }
+        }
+    }
+
     /// When to look again, if nothing happens before.
     pub fn next_wake(&self) -> Option<Duration> {
         self.next_step.filter(|_| !self.has_said_that_nobody_is_there())
@@ -331,6 +340,19 @@ mod tests {
         assert_eq!(story.report(4, Critical, &[PUMP]), NOTHING);
         assert_eq!(story.report(1, Critical, &[PUMP]), ["show pump-stopped"]);
         assert_eq!(story.report(HOUR, Critical, &[PUMP]), NOTHING);
+    }
+
+    #[test]
+    fn refusal_retries_only_the_affected_alarm_and_never_undoes_a_window_visit() {
+        let mut story = Story::new();
+        assert_eq!(story.report(SURE, Critical, &[PUMP, HOT]), ["show pump-stopped", "show coolant-critical"]);
+        story.alarms.refused(PUMP);
+        assert_eq!(story.report(59, Critical, &[PUMP, HOT]), NOTHING);
+        assert_eq!(story.report(1, Critical, &[PUMP, HOT]), ["show pump-stopped"]);
+        assert_eq!(story.watch(true), ["remove pump-stopped", "remove coolant-critical"]);
+        story.alarms.refused(PUMP);
+        assert_eq!(story.watch(false), NOTHING);
+        assert_eq!(story.report(120, Critical, &[PUMP, HOT]), NOTHING);
     }
 
     #[test]
@@ -548,6 +570,19 @@ mod tests {
         let mut story = Story::new();
         assert_eq!(story.report(10, Blocked, &[RELEASE]), ["show release-failed"]);
         assert_eq!(story.report(60, Blocked, &[]), ["replace release-failed: The cooler is all right"]);
+    }
+
+    #[test]
+    fn a_refused_service_alarm_retries_without_another_report() {
+        let mut story = Story::new();
+        story.fine(10);
+        story.link = Link::Reconnecting;
+        assert_eq!(story.silence(30), ["show service"]);
+        story.alarms.refused("service");
+        assert!(story.alarms.next_wake().is_some());
+        assert_eq!(story.silence(59), NOTHING);
+        assert_eq!(story.silence(2), ["show service"]);
+        assert_eq!(story.alarms.next_wake(), None);
     }
 
     #[test]

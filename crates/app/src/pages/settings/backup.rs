@@ -75,7 +75,8 @@ impl Review {
 }
 
 fn available(app: &mut App) -> bool {
-    !app.is_saving()
+    !app.quitting()
+        && !app.is_saving()
         && app.open.as_mut().is_some_and(|open| {
             open.shell.page == Page::Settings
                 && open.shell.question().is_none()
@@ -219,5 +220,56 @@ fn write(app: &mut App, phase: Phase, work: impl FnOnce(&nocue_user::User) -> Re
 
 fn failed(app: &mut App, message: String) {
     app.core.backups.status.clone_from(&message);
-    app.complain(message);
+    app.backup_failed(message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{demo::service::Case, headless, tests::scene};
+    use nocue_window::ShellData;
+    use std::time::Duration;
+
+    #[test]
+    fn closing_with_a_picker_or_slow_transfer_open_keeps_the_window_and_work_alive() {
+        let s = scene(Case::Normal);
+        for phase in [Phase::Choosing, Phase::Saving, Phase::Restoring] {
+            s.ui.act(move |app| app.core.backups.phase = phase);
+            s.ui.request_quit();
+            headless::pass(Duration::from_secs(5));
+            assert!(s.ui.with(|app| app.open.is_some() && !app.quitting() && !app.ready_to_quit()));
+            let shell = s.window.global::<ShellData>();
+            assert!(shell.get_notice_is_problem() && shell.get_notice().contains("backup"));
+        }
+        s.ui.act(|app| app.core.backups.phase = Phase::Idle);
+        s.ui.request_quit();
+        assert!(s.ui.with(|app| app.ready_to_quit()));
+    }
+
+    #[test]
+    fn tray_quit_waits_for_the_transfer_before_starting_the_exit_deadline() {
+        let s = scene(Case::Normal);
+        s.ui.act(|app| app.core.backups.phase = Phase::Restoring);
+        s.ui.close_window();
+        s.ui.request_quit();
+        headless::pass(Duration::from_secs(5));
+        assert!(s.ui.with(|app| app.open.is_none() && !app.ready_to_quit()));
+        s.ui.act(|app| app.core.backups.phase = Phase::Idle);
+        assert!(s.ui.with(|app| app.ready_to_quit()));
+    }
+
+    #[test]
+    fn a_backup_error_cancels_deferred_quit_and_survives_reopening() {
+        let s = scene(Case::Normal);
+        s.ui.act(|app| app.core.backups.phase = Phase::Saving);
+        s.ui.close_window();
+        s.ui.request_quit();
+        s.ui.act(|app| {
+            app.core.backups.phase = Phase::Idle;
+            failed(app, "The drive is full.".into());
+        });
+        assert!(s.ui.with(|app| !app.quitting()));
+        let window = s.ui.make_window().expect("a second window");
+        assert_eq!(window.global::<ShellData>().get_notice(), "The drive is full.");
+    }
 }

@@ -132,15 +132,15 @@ fn where_there_was_nothing_the_table_has_a_gap() {
     // The PC has slept.
     desk.report(600_000, &[("cpu", 30.0)]);
     // The service has been started again. The second word is about the same.
-    desk.table.take(Note::Pause(Desk::clock(601)));
-    desk.table.take(Note::Pause(Desk::clock(603)));
+    desk.table.take(Note::Pause(Desk::clock(601), desk.start + Duration::from_secs(601)));
+    desk.table.take(Note::Pause(Desk::clock(603), desk.start + Duration::from_secs(603)));
     desk.report(620_000, &[("cpu", 31.0)]);
     desk.report(621_000, &[]);
     let lines: Vec<_> = desk.lines().iter().map(|line| line[14..].to_owned()).collect();
     assert_eq!(lines, ["00:00;40,0;", "00:01;40,0;", "10:00;;", "10:00;30,0;", "10:01;;", "10:20;31,0;", "10:21;;"]);
     // Nothing to interrupt yet.
     let mut desk = Desk::new(1);
-    desk.table.take(Note::Pause(MORNING));
+    desk.table.take(Note::Pause(MORNING, desk.start));
     assert!(!desk.table.recording.folder.exists());
 }
 
@@ -222,6 +222,38 @@ fn a_recording_goes_on_after_a_restart_of_the_app() {
 }
 
 #[test]
+fn a_failed_initial_read_can_resume_and_never_overrides_a_later_choice() {
+    let folder = Folder::new();
+    fs::write(folder.0.join(KEPT_IN), b"bad").unwrap();
+    let recorder = Recorder::start(FakeDesktop::new(), Some(folder.0.clone()));
+    assert!(recorder.state().problem.is_some());
+    keep(&folder.0, Some(&recording(&folder))).unwrap();
+    assert!(recorder.resume());
+    assert_eq!(recorder.state().recording, Some(recording(&folder)));
+    recorder.close();
+    fs::write(folder.0.join(KEPT_IN), b"bad").unwrap();
+    let recorder = Recorder::start(FakeDesktop::new(), Some(folder.0.clone()));
+    recorder.set(None).unwrap();
+    keep(&folder.0, Some(&recording(&folder))).unwrap();
+    assert!(recorder.resume());
+    assert_eq!(recorder.state(), RecordingState::default());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn preferences_and_recordings_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new();
+    let recorder = Recorder::start(FakeDesktop::new(), Some(folder.0.clone()));
+    recorder.set(Some(recording(&folder))).unwrap();
+    recorder.hear(&Arc::default());
+    recorder.close();
+    for file in [folder.0.join(KEPT_IN), recorder.state().file.unwrap()] {
+        assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o077, 0);
+    }
+}
+
+#[test]
 fn everything_is_written_before_a_recording_ends() {
     let folder = Folder::new();
     let recorder = Recorder::start(FakeDesktop::new(), Some(folder.0.clone()));
@@ -265,7 +297,8 @@ fn odd_wishes_and_damaged_settings_are_refused() {
         r#"{"sensors":[{"sensorId":"a","name":"b","kind":"load"}],"every":1,"folder":"x"}"#,
     ] {
         fs::write(folder.0.join(KEPT_IN), damaged).unwrap();
-        assert_eq!(Recorder::start(FakeDesktop::new(), Some(folder.0.clone())).state(), RecordingState::default(), "{damaged}");
+        let state = Recorder::start(FakeDesktop::new(), Some(folder.0.clone())).state();
+        assert!(state.problem.is_some() && state.recording.is_none(), "{damaged}");
     }
     let nowhere = Recorder::start(FakeDesktop::new(), None);
     assert!(nowhere.set(Some(good)).is_err());

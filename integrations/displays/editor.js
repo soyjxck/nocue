@@ -75,6 +75,7 @@
     update();
   }
   function update() {
+    revision++; // Any edit supersedes a profile still being read.
     try {
       const code = n.code(page);
       byId("code").value = code;
@@ -95,17 +96,33 @@
     ctx.font = "bold "+size+"px monospace";
     ctx.fillText(text,x,y,width);
   }
+  // Match crates/lcd/src/nexus/widgets.rs for the example readings below.
+  const titles = {
+    cpu:"CPU 64%", gpu:"GPU 64%", "cpu.temp":"CPU", "gpu.temp":"GPU", "cpu.load":"CPU LOAD", "gpu.load":"GPU LOAD",
+    "cpu.gpu.power":"CPU+GPU W", hottest:"HOTTEST", coolant:"COOLANT", "coolant.delta":"DELTA", pump:"PUMP RPM",
+    memory:"RAM", time:"TIME", time12:"TIME PM", date:"DATE", probe:"PROBE", "cpu.power":"CPU W", "gpu.power":"GPU W",
+    "cpu.clock":"CPU MHZ", "gpu.clock":"GPU MHZ", "gpu.hotspot":"HOTSPOT", "gpu.memory":"GPU VRAM", "gpu.fan":"GPU RPM",
+    "fan.min":"MIN RPM", "fan.max":"MAX RPM", battery:"MIN BATT", temp:"TEMP", rpm:"RPM", percent:"LEVEL",
+    watts:"WATTS", volts:"VOLTS", amps:"AMPS"
+  };
+  function title(kind) {
+    if (/^fan\d+$/.test(kind)) return "F"+kind.slice(3)+" RPM";
+    if (/^memory\d+$/.test(kind)) return "RAM "+kind.slice(6);
+    return titles[kind] ?? kind;
+  }
   function preview() {
     const ctx = byId("preview").getContext("2d");
     ctx.fillStyle = page.background;
     ctx.fillRect(0,0,640,48);
+    const [r,g,b] = [1,3,5].map(i => parseInt(page.background.slice(i,i+2),16));
+    const ink = 299*r + 587*g + 114*b > 150000 ? "#090f1a" : "#f5f8ff";
     const total = page.tiles.reduce((sum,t) => sum+t.width,0);
     let used = 0, left = 0;
     for (const t of page.tiles) {
       used += t.width;
       const right = Math.floor(640*used/total), width = right-left, x = left+width/2;
       if (left) { ctx.fillStyle = "#28374c"; ctx.fillRect(left,6,1,36); }
-      const label = t.label || n.widgets.get(t.kind);
+      const label = t.label || title(t.kind);
       const isText = ["text","prev","next"].includes(t.kind) || t.kind.startsWith("page");
       const clock = {time:"15:24:01",time12:"3:24P",date:"01/01/27"}[t.kind];
       let value = clock || "42°C";
@@ -116,11 +133,11 @@
       if (n.custom.has(t.kind)) value = "--";
       if (t.kind !== "blank") {
         if (isText || t.style === "l") {
-          print(ctx,isText ? label : value,x,24,width-4,t.style === "l" ? 38 : 24,t.color);
+          print(ctx,isText ? label : value,x,24,width-4,t.style === "l" ? 38 : 24,n.custom.has(t.kind) ? "#8091a4" : t.color);
         } else {
           const chart = t.style === "g" && !clock && !n.custom.has(t.kind);
           print(ctx,label,x,10,width-4,15,t.color);
-          print(ctx,value,x,chart ? 26 : 33,width-4,chart ? 15 : 23,"#f5f8ff");
+          print(ctx,value,x,chart ? 26 : 33,width-4,chart ? 15 : 23,n.custom.has(t.kind) ? "#8091a4" : ink);
           if (chart) {
             ctx.fillStyle = t.color;
             for (let j=4;j<width-4;j+=3) {

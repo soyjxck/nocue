@@ -2,13 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # A foreground session, owned by the current user. Demo never starts a monitor.
 set -eu
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+launcher=$(readlink -f -- "$0")
+here=$(dirname -- "$launcher")
 case "$*" in
-  --demo|"--demo --full") exec "$here/noCUE" "$@" ;;
+  --demo|"--demo --full") exec "$here/nocue-app" "$@" ;;
   ""|--no-hardware) ;;
   *) echo "Usage: nocue [--demo [--full] | --no-hardware]" >&2; exit 2 ;;
 esac
-if [ "$(id -u)" = 0 ]; then echo 'Launch noCUE as your desktop user.' >&2; exit 1; fi
+uid=$(id -u)
+if [ "$uid" = 0 ]; then echo 'Launch noCUE as your desktop user.' >&2; exit 1; fi
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    echo 'Open noCUE from a Wayland or X11 desktop. For a terminal, use nocuectl.' >&2
+    exit 1
+fi
 unset NOCUE_PIPE
 window=
 "$here/nocue-service" "$@" &
@@ -20,18 +26,29 @@ stop_session() {
 }
 trap stop_session EXIT
 trap 'exit 1' HUP INT TERM
-# Never attach to an existing controller under the guise of --no-hardware. This service is the only one as soon as it has its lock.
+# The state lock may be in a different XDG_STATE_HOME from another monitor's.
+# /proc/net/unix covers the whole network namespace. Match the listening inode
+# to a descriptor in our child before opening a window, even with --no-hardware.
+listening() {
+    inode=$(awk -v name="@nocue.$uid.noCUE.Service" \
+        '$4 == "00010000" && $5 == "0001" && $8 == name { print $7; exit }' /proc/net/unix) || return 1
+    [ -n "$inode" ] || return 1
+    for fd in /proc/"$service"/fd/*; do
+        if [ "$(readlink -- "$fd" 2>/dev/null)" = "socket:[$inode]" ]; then return 0; fi
+    done
+    return 1
+}
 tries=0
-until grep -qs " WRITE *$service " /proc/locks; do
+until listening; do
     if [ "$tries" -ge 100 ] || ! kill -0 "$service" 2>/dev/null; then
-        echo 'Could not start a private service. If one is already running, open noCUE directly.' >&2
+        echo 'Could not start a private service. If one is already running, open nocue-app directly.' >&2
         exit 1
     fi
     tries=$((tries + 1))
     sleep 0.1
 done
 # In the background, because a shell only reacts to a signal once the program in front has ended.
-"$here/noCUE" &
+"$here/nocue-app" &
 window=$!
 result=0
 wait "$window" || result=$?

@@ -43,8 +43,9 @@ impl Call<'_> {
     /// This endpoint uses connection 2, even though OpenLinkHub uses connection 0 for normal input and lighting.
     fn game_wire(&self) -> Option<Wire> {
         let info = self.wire.info();
+        // The VANGUARD facts list interface 2. Retain the interface 1 layout with the same collection checks.
         if (info.vendor_id, info.product_id, info.input_len, info.output_len) != (0x1b1c, 0x2b0e, 1025, 1025)
-            || (info.usage_page, info.usage, info.interface) != (0xff42, 1, Some(1))
+            || !matches!((info.usage_page, info.usage, info.interface), (0xff42, 1, Some(1 | 2)))
             || self.wire.address != (Wrapping::Session { target: 0, session: 0 })
             || !self.wire.route.software.load(Ordering::Acquire)
         {
@@ -58,7 +59,7 @@ impl Call<'_> {
     pub fn rapid_trigger(&mut self) -> DeviceResult<Option<RapidTrigger>> {
         let _turn = self.acquire()?;
         let Some(wire) = self.game_wire() else { return Ok(None) };
-        let call = wire.call(self.limit);
+        let call = wire.call(&self.limit);
         if call.command(&[2, 0xe1, 0])?.first() != Some(&1) {
             return Ok(None);
         }
@@ -69,7 +70,7 @@ impl Call<'_> {
         let _turn = self.acquire()?;
         let denied = || DeviceError::not_allowed("Choose a supported Rapid Trigger setting in Game Mode.");
         let wire = self.game_wire().ok_or_else(denied)?;
-        let call = wire.call(self.limit);
+        let call = wire.call(&self.limit);
         if call.command(&[2, 0xe1, 0])?.first() != Some(&1) {
             return Err(denied());
         }
@@ -88,7 +89,7 @@ impl Call<'_> {
         let updated = parse(&data)?;
         if updated != old {
             call.access(File::RAPID, false, || {
-                if !call.command(&[9, 2])?.starts_with(&14u32.to_le_bytes()) {
+                if !has_size(&call.command(&[9, 2])?, 14) {
                     return Err(invalid());
                 }
                 let mut packet = vec![6, 2];

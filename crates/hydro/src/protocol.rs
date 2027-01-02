@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::bus::{Port, port};
+use crate::bus::{COOLING_WAIT, Port, port};
 
 /// Offsets in the protocol exclude Windows' zero report id.
 pub(super) type Packet = [u8; 64];
@@ -84,7 +84,7 @@ impl Wire {
     }
 
     pub fn cooling(&self, limit: &Limit) -> DeviceResult<Turn<'_>> {
-        self.turn(TIME, limit)?.ok_or_else(|| DeviceError::timeout("Hydro cooler busy. Close other control software."))
+        self.turn(COOLING_WAIT, limit)?.ok_or_else(|| DeviceError::timeout("Hydro cooler busy. Close other control software."))
     }
 
     pub fn lighting(&self, limit: &Limit) -> DeviceResult<Option<Turn<'_>>> {
@@ -171,7 +171,10 @@ impl Turn<'_> {
         packet[63] = crc(&packet[1..63]);
         let mut request = [0; 65];
         request[1..].copy_from_slice(&packet);
-        let io = limit.at_most(TIME);
+        // Finish just this exchange on ordinary shutdown so the sequence remains
+        // usable for the lighting handback. Yielding ownership still cancels I/O.
+        self.wire.check(limit)?;
+        let io = limit.cleanup(limit.remaining().min(TIME));
         // Also retire the connection if a driver unwinds during a write.
         struct Pending<'a>(Option<&'a Turn<'a>>);
         impl Drop for Pending<'_> {
@@ -185,6 +188,7 @@ impl Turn<'_> {
         let reply = self.exchange(&request, &io)?;
         self.wire.port.accepted(sequence);
         pending.0 = None;
+        self.wire.check(limit)?;
         Ok(reply)
     }
 

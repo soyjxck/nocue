@@ -45,11 +45,14 @@ impl Wrapping {
 
     /// Returns the command, status and data for this address. A Windows report id is always present.
     /// The echo position for Link follows lsh.go getLedDeviceTypes (payload[2] == 08).
+    /// A reply can clear the request flag. The target and session still have to match exactly.
     pub fn reply(self, bytes: &[u8]) -> Option<&[u8]> {
         let matches = match self {
             Self::V1(n) => bytes.starts_with(&[0, n]),
-            Self::Link(n) => bytes.starts_with(&[0, n, 1]),
-            Self::Session { target, session } => bytes.starts_with(&[0, target, 1, session]),
+            Self::Link(n) => matches!(bytes, [0, address, 0 | 1, ..] if *address == n),
+            Self::Session { target, session } => {
+                matches!(bytes, [0, address, 0 | 1, number, ..] if *address == target && *number == session)
+            }
             Self::ReportId(n) => bytes.starts_with(&[1, n]),
         };
         bytes.get(self.prefix_len()..).filter(|r| matches && r.len() >= 2)

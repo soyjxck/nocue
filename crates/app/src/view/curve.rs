@@ -30,9 +30,12 @@ pub(super) fn graph(w: &MainWindow, enabled: bool, height: f32) -> Node {
         if state.read(cx).menu.is_some() && (!enabled || !d.get_can_remove() || d.get_read_only()) {
             state.update(cx, |s, _| s.menu = None);
         }
-        let input = state.read(cx);
-        let focus = input.focus.clone();
-        let menu = input.menu;
+        let focus = state.read(cx).focus.clone();
+        if !enabled && focus.is_focused(window) {
+            // Disabled keyed inputs stay alive even though they leave the focus tree.
+            window.blur(cx);
+        }
+        let menu = state.read(cx).menu;
         let focused = enabled && focus.is_focused(window) && window.last_input_was_keyboard();
         let keys = state.clone();
         let menu_state = state.clone();

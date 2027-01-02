@@ -74,13 +74,13 @@ pub struct FakeDesktop {
 
 pub struct FakeWatch {
     pub cues: Vec<Cue>,
-    tell: Mutex<Box<dyn Fn(Vec<Cue>) + Send>>,
+    tell: Mutex<crate::user::Tell>,
     pub is_over: AtomicBool,
 }
 
 impl FakeWatch {
     pub fn sees(&self, cues: &[Cue]) {
-        lock(&self.tell)(cues.to_vec());
+        lock(&self.tell)(cues.to_vec(), &[]);
     }
 }
 
@@ -125,7 +125,7 @@ impl Desktop for FakeDesktop {
         (self.signs.0.into(), self.signs.1.into())
     }
 
-    fn watch(&self, cues: Vec<Cue>, tell: Box<dyn Fn(Vec<Cue>) + Send>) -> io::Result<Box<dyn Send>> {
+    fn watch(&self, cues: Vec<Cue>, tell: crate::user::Tell) -> io::Result<Box<dyn Send>> {
         if self.is_blind.load(Ordering::Acquire) {
             return Err(io::ErrorKind::OutOfMemory.into());
         }
@@ -244,6 +244,7 @@ impl FakeService {
             name.split(['(', ' ']).next().unwrap_or_default().to_owned()
                 + &match &request {
                     Request::Cued(ids) => format!(" [{}]", ids.join(" ")),
+                    Request::CuedSince(entries) => format!(" [{}]", entries.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(" ")),
                     Request::ChooseScene(id) => format!(" {}", id.clone().unwrap_or_default()),
                     Request::AddMedia { name } => format!(" {name}"),
                     _ => String::new(),
@@ -256,7 +257,7 @@ impl FakeService {
         let mut library = lock(&self.library);
         let place = |id: &str| library.iter().position(|(item, _)| item.id == id).ok_or("This picture is not there any more.");
         let answer = match request {
-            Request::Info => Response::Info(ServiceInfo { version: "1".into(), memory_driver_installed: false }),
+            Request::Info => Response::Info(ServiceInfo { version: "1".into(), read_only: false, memory_driver_installed: false }),
             Request::Config => Response::Config(self.config()),
             Request::ListMedia => Response::Media(library.iter().map(|(item, _)| item.clone()).collect()),
             Request::GetMedia { id } => return Ok((Response::File, Some(library[place(&id)?].1.clone()))),
@@ -289,7 +290,7 @@ impl FakeService {
             Request::PauseFirmware(_) | Request::ResumeFirmware(_) | Request::ClearFirmwarePause(_) => {
                 Response::Error("No wired device.".into())
             }
-            Request::StreamZone { .. } | Request::Cued(_) | Request::Hands(_) => Response::Done,
+            Request::StreamZone { .. } | Request::Cued(_) | Request::CuedSince(_) | Request::Hands(_) => Response::Done,
             other => panic!("nobody has asked for {other:?}"),
         };
         Ok((answer, None))

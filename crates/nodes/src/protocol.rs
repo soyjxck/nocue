@@ -64,7 +64,8 @@ impl Wire {
 
     pub fn cooling(&self, limit: &Limit, rescue: bool) -> DeviceResult<Turn<'_>> {
         self.check(limit)?;
-        let wait = if rescue { Duration::from_millis(40).min(limit.remaining() / 5) } else { Duration::from_millis(150) };
+        // A neighbouring meter can hold the shared mutex through a 150 ms timeout.
+        let wait = if rescue { Duration::from_millis(40).min(limit.remaining() / 5) } else { Duration::from_millis(300) };
         let guard = self.mutex.acquire(wait, limit, &self.closed)?;
         self.check(limit)?;
         // A stalled first handle can still own the Windows mutex. Only an emergency
@@ -77,7 +78,7 @@ impl Wire {
 
     pub fn light(&self, command: &[u8], limit: &Limit) -> DeviceResult<bool> {
         self.check(limit)?;
-        let Some(guard) = self.mutex.acquire(Duration::from_millis(5), limit, &self.closed)? else {
+        let Some(guard) = self.mutex.acquire(Duration::from_millis(40), limit, &self.closed)? else {
             self.check(limit)?;
             return Ok(false);
         };

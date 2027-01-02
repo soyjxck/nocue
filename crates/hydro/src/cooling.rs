@@ -69,8 +69,8 @@ pub(super) fn reading(reply: &Packet, fans: u8, reports_program: bool) -> Coolin
     CoolingReading { coolant: (1.0..=99.0).contains(&temp).then_some(temp), channels, ..Default::default() }
 }
 
-/// Captures have a little-endian running count here. A decrease can mean a
-/// reset during sleep. On wrap it costs one extra installation of the rules.
+/// Captures have a little-endian running count here. A decrease can mean
+/// either a reset during sleep or a wrap of this 16-bit field.
 pub(super) fn counter(reply: &Packet) -> u16 {
     u16::from_le_bytes([reply[5], reply[6]])
 }

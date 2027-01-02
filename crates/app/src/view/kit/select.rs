@@ -256,7 +256,8 @@ fn chooser(
                         _ => return,
                     };
                     cx.stop_propagation();
-                    if cursor.is_some() {
+                    // Browsing an action list must not add anything until confirmed.
+                    if cursor.is_some() || add {
                         highlight(&keys, Some(target), cx);
                     } else if let Some(item) = keys_list.row_data(target) {
                         keys_pick(item.id);
@@ -289,7 +290,7 @@ fn chooser(
 
 #[derive(Default, Clone)]
 struct Drag {
-    active: Rc<Cell<bool>>,
+    last: Rc<Cell<Option<i32>>>,
     track: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -336,10 +337,12 @@ fn range(
     let enabled = enabled && max > min;
     let value = value.clamp(min, max);
     let fraction = ((value as f64 - min as f64) / (max as f64 - min as f64).max(1.)) as f32;
+    let callback = Rc::new(callback);
+    let step = callback.clone();
     let change = Rc::new(move |next: i32| {
         let next = next.clamp(min, max);
         if next != value {
-            callback(next);
+            step(next);
         }
     });
     Node(Box::new(move |page, window, cx| {
@@ -347,10 +350,12 @@ fn range(
         let id = page.id("slider", &name);
         let drag = window.use_keyed_state(id.clone(), cx, |_, _| Drag::default()).read(cx).clone();
         let press = drag.clone();
-        let release = drag.active.clone();
-        let outside = drag.active.clone();
+        if !enabled {
+            drag.last.set(None);
+        }
+        let release = drag.last.clone();
+        let outside = drag.last.clone();
         let on_down = change.clone();
-        let on_move = change.clone();
         let up = change.clone();
         let down = change.clone();
         let tone = if enabled { c.accent } else { c.disabled };
@@ -388,11 +393,15 @@ fn range(
                         move |bounds, _, window, _| {
                             // Keep tracking outside the rail until release. No global listener survives the frame.
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
-                                if phase.capture() && drag.active.get() {
+                                if phase.capture() && drag.last.get().is_some() {
                                     if event.dragging() {
-                                        on_move(at_pointer(bounds, event.position.x, min, max));
+                                        // Several moves can arrive before the next frame is drawn.
+                                        let next = at_pointer(bounds, event.position.x, min, max);
+                                        if drag.last.replace(Some(next)) != Some(next) {
+                                            callback(next);
+                                        }
                                     } else {
-                                        drag.active.set(false);
+                                        drag.last.set(None);
                                     }
                                 }
                             });
@@ -424,11 +433,12 @@ fn range(
                 el.focus_visible(move |style| style.border_1().border_color(c.focus))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |event, _, _| {
-                        press.active.set(true);
-                        on_down(at_pointer(press.track.get(), event.position.x, min, max));
+                        let next = at_pointer(press.track.get(), event.position.x, min, max);
+                        press.last.set(Some(next));
+                        on_down(next);
                     })
-                    .on_mouse_up(MouseButton::Left, move |_, _, _| release.set(false))
-                    .on_mouse_up_out(MouseButton::Left, move |_, _, _| outside.set(false))
+                    .on_mouse_up(MouseButton::Left, move |_, _, _| release.set(None))
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, _| outside.set(None))
                     .on_a11y_action(AccessibleAction::Increment, move |_, _, _| up(value.saturating_add(1)))
                     .on_a11y_action(AccessibleAction::Decrement, move |_, _, _| down(value.saturating_sub(1)))
                     .on_key_down(move |event, _, cx| {

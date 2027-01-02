@@ -17,7 +17,7 @@ use crate::{
     cooling::{Cooling, Fleet},
     emergency::{CALM, Guard, URGENT},
     lock,
-    monitor::{Client, Clients},
+    monitor::Clients,
     ms,
     supervisor::{Patience, Reason, Run, Supervisor},
     telemetry::Hub,
@@ -69,18 +69,6 @@ fn until(mut f: impl FnMut() -> bool) {
         assert!(start.elapsed() < ms(4500), "Timed out waiting for fake hardware.");
         thread::sleep(ms(2));
     }
-}
-
-/// Does something that waits for the keeper.
-fn kept<T: Send>(host: &Supervisor, work: impl FnOnce() -> T + Send) -> T {
-    thread::scope(|scope| {
-        let work = scope.spawn(work);
-        while !work.is_finished() {
-            host.poll();
-            thread::sleep(ms(5));
-        }
-        work.join().unwrap()
-    })
 }
 
 #[derive(Default)]
@@ -349,6 +337,7 @@ impl CoolerRescue for Both {
 
 struct Rescue {
     board: Arc<Board>,
+    missing: AtomicBool,
     fails: AtomicBool,
     hangs: Mutex<Option<Stop>>,
     panics: AtomicBool,
@@ -395,6 +384,9 @@ impl CoolerRescue for Rescue {
         }
     }
     fn hand_back_one(&self, _: &str, limit: &Limit) -> Handback {
+        if self.missing.load(SeqCst) {
+            return Handback::NoCooler;
+        }
         self.hand_back(Which::All, limit)
     }
     fn is_concerned(&self) -> bool {
@@ -462,29 +454,11 @@ impl LightingEngine for Engine {
 #[derive(Default)]
 struct FakeClients {
     running: Arc<AtomicBool>,
-    service_error: AtomicBool,
     /// Nobody can say whether any is running.
     unknown: AtomicBool,
-    /// One of them may not be ended.
-    untrusted: AtomicBool,
     trace: Arc<Trace>,
-    stop_gate: Mutex<Option<Stop>>,
     /// Nobody gets the list of processes before that.
     hangs: Mutex<Option<Stop>>,
-    /// It takes that long to find out which ones may be ended, and that long until they are gone.
-    slow_close: Mutex<(Duration, Duration)>,
-}
-struct FakeClient(Arc<AtomicBool>, Arc<Trace>, Duration);
-impl Client for FakeClient {
-    fn end(&self) -> bool {
-        self.1.push("close");
-        self.0.store(false, SeqCst);
-        true
-    }
-    fn is_gone(&self, _: Duration) -> bool {
-        thread::sleep(self.2);
-        true
-    }
 }
 impl Clients for FakeClients {
     fn forget(&self) {
@@ -499,22 +473,6 @@ impl Clients for FakeClients {
             gate.wait(ms(6000));
         }
         if self.unknown.load(SeqCst) { Err("no answer".into()) } else { Ok(answer) }
-    }
-    fn stop_services(&self) -> bool {
-        self.trace.push("services");
-        if let Some(stop) = lock(&self.stop_gate).clone() {
-            stop.wait(ms(6000));
-        }
-        !self.service_error.load(SeqCst)
-    }
-    fn find_clients(&self) -> (Vec<Box<dyn Client>>, bool) {
-        self.trace.push("find");
-        let (find, gone) = *lock(&self.slow_close);
-        thread::sleep(find);
-        if self.untrusted.load(SeqCst) {
-            return (vec![], false);
-        }
-        (vec![Box::new(FakeClient(self.running.clone(), self.trace.clone(), gone))], true)
     }
 }
 
@@ -563,6 +521,7 @@ impl Rig {
         let plug = Arc::new(Plug(Mutex::new(Some(board.clone())), board.clone()));
         let rescue = Arc::new(Rescue {
             board: board.clone(),
+            missing: false.into(),
             fails: false.into(),
             panics: false.into(),
             hangs: Mutex::default(),

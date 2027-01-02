@@ -82,7 +82,7 @@ impl Controller {
     }
 
     fn pass(&mut self, config: &CoolingConfig, controlled: Controlled<'_>, sensors: &SensorSnapshot) -> CoolingDecision {
-        let Controlled { device_id, channels, has_coolant } = controlled;
+        let Controlled { device_id, channels, has_coolant, self_driving } = controlled;
         let since = match self.last_pass {
             Some(last) if sensors.at > last => sensors.at.saturating_sub(last).as_secs_f64(),
             _ => 1.0,
@@ -91,11 +91,11 @@ impl Controller {
         self.read_settings(config);
         // One that is gone may have been doing anything by the time it comes back.
         self.channels.retain(|index, _| channels.iter().any(|channel| channel.index == *index));
-        self.spare.look(sensors);
+        let coolant = read(sensors, ids::COOLANT);
+        self.spare.look(sensors, coolant);
         let is_early = self.patience > 0;
         self.patience = if self.spare.processor().is_some() { 0 } else { self.patience.saturating_sub(1) };
-        let coolant = read(sensors, ids::COOLANT);
-        if let Some(limit) = self.critical(coolant) {
+        if let Some(limit) = self.critical(coolant, has_coolant) {
             return self.full_speed(channels, CoolingStatus::Critical, too_hot(limit));
         }
         if has_coolant && coolant.is_none() {
@@ -104,9 +104,15 @@ impl Controller {
 
         let now = Now { sensors, spare: &self.spare, is_early, seconds: since.min(LATE), late: since > LATE };
         let profile = &self.plan.profile;
+        let onboard = self_driving.then(|| catalog::preset(&profile.id));
         let mut lost = Lost::default();
         let duties = whole(channels.iter().map(|channel| {
             let rule = profile.rule(device_id, channel);
+            // Use the same replacement as own::rules. An unused output at zero RPM must not trip a feedback loop we never run.
+            let rule = match (rule.kind, onboard) {
+                (RuleKind::Rpm, Some(preset)) => own::preset_rule(preset, channel.kind),
+                _ => rule,
+            };
             let state = self.channels.entry(channel.index).or_default();
             let duty = if rule.kind == RuleKind::Rpm {
                 state.regulate(rule, channel, &now, &mut lost)
@@ -133,10 +139,15 @@ impl Controller {
     }
 
     /// The limit that was reached, for as long as the coolant is critical. If it was changed on the way, the lowest one counts, so raising
-    /// it does not end full speed while the coolant is still hot. Without a reading everything stays as it is.
-    fn critical(&mut self, coolant: Option<f64>) -> Option<f64> {
+    /// it does not end full speed while the coolant is still hot. A missing reading cannot clear a trip on our own sensor.
+    fn critical(&mut self, coolant: Option<f64>, has_coolant: bool) -> Option<f64> {
+        let limit = self.plan.critical;
+        if !has_coolant {
+            // The hottest reading can belong to a different cooler on every pass. Only the host tracks each source and its timeout.
+            self.critical = None;
+            return coolant.is_some_and(|temperature| temperature >= limit).then_some(limit);
+        }
         if let Some(temperature) = coolant {
-            let limit = self.plan.critical;
             if temperature >= limit {
                 self.critical = Some(self.critical.map_or(limit, |lowest| lowest.min(limit)));
             }
@@ -240,14 +251,16 @@ struct Now<'a> {
 #[derive(Debug, Default)]
 struct Spare {
     coolant: Kept,
+    had_coolant: bool,
     cpu: Kept,
     load: Kept,
     gpu: Kept,
 }
 
 impl Spare {
-    fn look(&mut self, sensors: &SensorSnapshot) {
-        self.coolant.see(read(sensors, ids::COOLANT));
+    fn look(&mut self, sensors: &SensorSnapshot, coolant: Option<f64>) {
+        self.had_coolant |= coolant.is_some();
+        self.coolant.see(coolant);
         self.cpu.see(read(sensors, ids::CPU_TEMPERATURE));
         self.load.see(read(sensors, ids::CPU_LOAD));
         self.gpu.see(read(sensors, ids::GPU_TEMPERATURE));
@@ -373,8 +386,11 @@ impl Channel {
             lost.speed = true;
             return 100.0;
         };
-        if now.late || self.misses > 0 {
+        if now.late {
             self.duty = Some(100.0);
+        }
+        // A short gap in coolant readings held this duty. Give the fan time to settle before adjusting it again.
+        if now.late || self.misses > 0 {
             self.adjusted_at = Some(now.sensors.at);
             self.misses = 0;
         }
@@ -426,8 +442,9 @@ impl Channel {
                 }
                 return 100.0;
             };
-            // What it said a moment ago can stand in for itself, when the rule is new. There is nothing to tell about that.
-            if stand_in.sensor != rule.sensor_id {
+            // Measured chip temperatures are normal for an air-cooled PC. Still warn if a known or explicitly named cooler disappears.
+            let air = rule.sensor_id == ids::COOLANT && !now.spare.had_coolant && stand_in.instead == Instead::Chips;
+            if stand_in.sensor != rule.sensor_id && !air {
                 lost.note(&rule.sensor_id, stand_in.instead);
             }
             self.replace(rule, kind, &stand_in, now.seconds)
@@ -563,7 +580,6 @@ impl Lost {
                         "The coolant temperature of a curve cannot be read, so that of another cooler is used instead.".into()
                     }
                     Instead::Load => format!("There is no coolant temperature, and {CPU} cannot be read, {so}"),
-                    // Many PCs have none, so this is not called a failure.
                     _ => format!("There is no coolant temperature, {so}"),
                 });
             }
@@ -590,11 +606,10 @@ enum Part {
 
 /// Every sensor of a cooler also has a name with the id of its device in front, for example "commander-core:SERIAL/coolant".
 fn part(sensor: &str) -> Part {
-    match sensor.rsplit_once('/') {
-        _ if sensor == ids::COOLANT => Part::Coolant,
-        _ if sensor == ids::COOLER_PROBE => Part::Probe,
-        Some((_, "coolant")) => Part::Coolant,
-        Some((_, name)) if name.starts_with("probe") => Part::Probe,
+    let name = sensor.rsplit_once('/').map(|(_, name)| name).or_else(|| sensor.strip_prefix("cooler."));
+    match name {
+        Some("coolant") => Part::Coolant,
+        Some(name) if name.starts_with("probe") => Part::Probe,
         _ => Part::Other,
     }
 }
@@ -647,7 +662,7 @@ fn too_hot(limit: f64) -> String {
 pub(crate) fn read(sensors: &SensorSnapshot, id: &str) -> Option<f64> {
     let value = sensors.get(id).filter(|value| !value.is_nan() && *value != f64::NEG_INFINITY)?;
     // In a running PC a temperature never gets down to zero. A sensor that says so has failed.
-    let failed = value <= 0.0 && (part(id) != Part::Other || id.ends_with(".temperature") || id == ids::GPU_HOTSPOT);
+    let failed = value <= 0.0 && (part(id) != Part::Other || id.ends_with("temperature") || id.ends_with("hotspot"));
     (!failed).then_some(value.clamp(-1e6, 1e6))
 }
 

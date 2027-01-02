@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One abstract socket per user. Linux releases the name even after a crash.
 //! Names are public, so authenticate both endpoints before the wire handshake.
-use crate::lock;
-use rustix::{net::sockopt::socket_peercred, process::geteuid};
+use nocue_core::limit::Stop;
+use rustix::{
+    event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
+    io::Errno,
+    net::{RecvFlags, SendFlags, recv, send},
+    process::geteuid,
+};
 use std::{
-    io::{self, Read, Write},
+    io,
     net::Shutdown,
+    os::fd::{AsRawFd, OwnedFd},
     os::linux::net::SocketAddrExt,
     os::unix::net::{SocketAddr, UnixListener, UnixStream},
-    sync::{Arc, Condvar, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,54 +22,87 @@ fn address(name: &str) -> io::Result<SocketAddr> {
     SocketAddr::from_abstract_name(format!("nocue.{}.{}", geteuid().as_raw(), name))
 }
 fn peer(s: &UnixStream) -> io::Result<u32> {
-    let cred = socket_peercred(s)?;
-    if cred.uid != geteuid() {
+    // Across PID namespaces Linux can return zero, which rustix 1.1.7's UCred cannot represent.
+    let mut cred = libc::ucred { pid: -1, uid: 0, gid: 0 };
+    let size = size_of::<libc::ucred>() as libc::socklen_t;
+    let mut len = size;
+    // SAFETY: the borrowed socket stays open. The kernel receives a writable ucred of exactly
+    // the supplied length and a writable socklen_t. Every bit pattern of its integer fields is valid.
+    let result = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len != size {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    check_peer(cred.uid, cred.pid)
+}
+
+fn check_peer(uid: u32, pid: i32) -> io::Result<u32> {
+    if uid != geteuid().as_raw() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(cred.pid.as_raw_nonzero().get() as u32)
+    // All peers whose processes are invisible share the same per-process connection limit.
+    u32::try_from(pid).map_err(|_| io::ErrorKind::InvalidData.into())
 }
-#[derive(Default)]
-pub struct Event(Mutex<bool>, Condvar);
+
+pub struct Event(Stop, OwnedFd);
 impl Event {
     pub fn new() -> io::Result<Self> {
-        Ok(Self::default())
+        Ok(Self(Stop::new(), eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?))
     }
     pub fn set(&self) {
-        *lock(&self.0) = true;
-        self.1.notify_all()
+        self.0.request();
+        // Leave it readable forever, also if shutdown happened just before poll.
+        while rustix::io::write(&self.1, &1u64.to_ne_bytes()) == Err(Errno::INTR) {}
     }
     pub fn is_set(&self) -> bool {
-        *lock(&self.0)
+        self.0.is_requested()
     }
     pub fn wait(&self, t: Duration) -> bool {
-        let _ = self.1.wait_timeout_while(lock(&self.0), t, |v| !*v);
-        self.is_set()
+        self.0.wait(t)
     }
 }
-pub struct Link(UnixStream, Event);
+pub struct Link(UnixStream, Stop);
 impl Link {
-    /// One read or write. `prepare` sets how long it may take, and fails once there is no time left.
-    fn transfer(&self, prepare: impl Fn() -> io::Result<()>, mut act: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {
+    /// The socket calls themselves never wait. A slow reader must not restart a send timeout
+    /// every time it makes a little room in the socket buffer.
+    fn transfer(
+        &self,
+        interest: PollFlags,
+        until: Option<Instant>,
+        mut act: impl FnMut() -> rustix::io::Result<usize>,
+    ) -> io::Result<usize> {
         loop {
-            prepare()?;
+            if self.1.is_requested() {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            if let Some(deadline) = until {
+                remaining(deadline)?;
+            }
             let result = act();
-            if self.1.is_set() {
+            if self.1.is_requested() {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
             match result {
-                // A signal, or the process was stopped for a while. The connection is as good as before.
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
-                other => return other,
+                Err(Errno::INTR) => continue,
+                Err(Errno::AGAIN) => {}
+                other => return other.map_err(Into::into),
+            }
+            let timeout = until.map(remaining).transpose()?.map(Timespec::try_from).transpose().map_err(|_| io::ErrorKind::InvalidInput)?;
+            match poll(&mut [PollFd::new(&self.0, interest)], timeout.as_ref()) {
+                Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
             }
         }
     }
     pub fn close(&self) {
-        self.1.set();
+        self.1.request();
         let _ = self.0.shutdown(Shutdown::Both);
     }
     pub fn wait_closed(&self, t: Duration) -> bool {
-        self.1.wait(t)
+        if t.is_zero() { self.1.is_requested() } else { self.1.wait(t) }
     }
 }
 pub struct Ends {
@@ -73,7 +112,7 @@ pub struct Ends {
 }
 impl Ends {
     fn new(s: UnixStream) -> Self {
-        let link = Arc::new(Link(s, Event::default()));
+        let link = Arc::new(Link(s, Stop::new()));
         Self { reader: Reader(link.clone()), writer: Writer(link.clone()), link }
     }
 }
@@ -83,8 +122,7 @@ fn remaining(t: Instant) -> io::Result<Duration> {
 pub struct Reader(Arc<Link>);
 impl Reader {
     pub fn read(&mut self, b: &mut [u8], until: Option<Instant>) -> io::Result<usize> {
-        let mut stream = &self.0.0;
-        match self.0.transfer(|| stream.set_read_timeout(until.map(remaining).transpose()?), || stream.read(b))? {
+        match self.0.transfer(PollFlags::IN, until, || recv(&self.0.0, &mut *b, RecvFlags::DONTWAIT).map(|(_, n)| n))? {
             0 => Err(io::ErrorKind::UnexpectedEof.into()),
             n => Ok(n),
         }
@@ -101,8 +139,8 @@ pub struct Writer(Arc<Link>);
 impl Writer {
     pub fn write_all(&mut self, mut b: &[u8], until: Instant) -> io::Result<()> {
         while !b.is_empty() {
-            let mut stream = &self.0.0;
-            let n = self.0.transfer(|| stream.set_write_timeout(Some(remaining(until)?)), || stream.write(b))?;
+            let piece = &b[..b.len().min(64 * 1024)];
+            let n = self.0.transfer(PollFlags::OUT, Some(until), || send(&self.0.0, piece, SendFlags::DONTWAIT | SendFlags::NOSIGNAL))?;
             if n == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
@@ -126,8 +164,13 @@ impl Listener {
                     self.1 = Some(s);
                     return Ok(true);
                 }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    closing.wait(Duration::from_millis(25));
+                    let mut wait = [PollFd::new(&self.0, PollFlags::IN), PollFd::new(&closing.1, PollFlags::IN)];
+                    match poll(&mut wait, None) {
+                        Ok(_) | Err(Errno::INTR) => {}
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -152,11 +195,14 @@ pub fn connect(name: &str) -> io::Result<(Ends, u32)> {
     // A saturated accept queue must not block client shutdown.
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
     let addr = address(name)?;
-    let addr = SocketAddrUnix::new_abstract_name(addr.as_abstract_name().unwrap())?;
+    let addr = SocketAddrUnix::new_abstract_name(addr.as_abstract_name().ok_or(io::ErrorKind::InvalidInput)?)?;
     let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
-    connect(&fd, &addr)?;
+    match connect(&fd, &addr) {
+        // No listener owns this name. Let the client use its ordinary offline backoff.
+        Err(Errno::CONNREFUSED) => return Err(io::ErrorKind::NotFound.into()),
+        other => other?,
+    }
     let s = UnixStream::from(fd);
-    s.set_nonblocking(false)?;
     let pid = peer(&s)?;
     Ok((Ends::new(s), pid))
 }
@@ -165,6 +211,60 @@ pub fn connect(name: &str) -> io::Result<(Ends, u32)> {
 mod tests {
     use super::*;
     use crate::wire;
+    use std::{io::Read, thread};
+
+    #[test]
+    fn a_hidden_pid_still_requires_the_same_uid() {
+        let uid = geteuid().as_raw();
+        assert_eq!(check_peer(uid, 0).unwrap(), 0);
+        assert_eq!(check_peer(uid, -1).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        for pid in [0, 1] {
+            assert_eq!(check_peer(uid ^ 1, pid).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn a_missing_service_uses_the_offline_backoff() {
+        let name = format!("absent.{}", std::process::id());
+        assert!(matches!(connect(&name), Err(e) if e.kind() == io::ErrorKind::NotFound));
+    }
+
+    #[test]
+    fn shutting_down_wakes_an_idle_listener_and_stays_set() {
+        let name = format!("idle.{}", std::process::id());
+        let mut listener = Listener::create(&name, true).unwrap();
+        let closing = Event::new().unwrap();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| listener.accept(&closing));
+            thread::sleep(Duration::from_millis(20));
+            closing.set();
+            assert!(!waiting.join().unwrap().unwrap());
+        });
+        assert!(!listener.accept(&closing).unwrap());
+        // A poll started after shutdown also sees the wakeup.
+        assert_eq!(poll(&mut [PollFd::new(&closing.1, PollFlags::IN)], Some(&Timespec::default())).unwrap(), 1);
+    }
+
+    #[test]
+    fn slow_progress_does_not_extend_a_write_deadline() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let mut sender = Ends::new(a);
+        let reader = thread::spawn(move || {
+            let mut buf = [0; 32 * 1024];
+            while let Ok(1..) = b.read(&mut buf) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let data = vec![0; 8 * 1024 * 1024];
+        let start = Instant::now();
+        let result = sender.writer.write_all(&data, start + Duration::from_millis(100));
+        let elapsed = start.elapsed();
+        sender.link.close();
+        reader.join().unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!((Duration::from_millis(90)..Duration::from_secs(1)).contains(&elapsed), "{elapsed:?}");
+    }
+
     #[test]
     fn credential_handshake_ownership_and_teardown() {
         let name = format!("test.{}", std::process::id());
@@ -172,7 +272,7 @@ mod tests {
         assert!(Listener::create(&name, true).is_err());
         let (mut client, pid) = connect(&name).unwrap();
         assert_eq!(pid, std::process::id());
-        assert!(listener.accept(&Event::default()).unwrap());
+        assert!(listener.accept(&Event::new().unwrap()).unwrap());
         assert_eq!(listener.client_process(), pid);
         let mut server = listener.take_ends().unwrap();
         let until = Instant::now() + Duration::from_secs(1);
@@ -211,7 +311,7 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        assert!(listener.accept(&Event::default()).unwrap());
+        assert!(listener.accept(&Event::new().unwrap()).unwrap());
         let mut server = listener.take_ends().unwrap();
         server.reader.read_exact(&mut [0; 5], Some(until)).unwrap();
         let state = || std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap().rsplit(')').next().unwrap().as_bytes()[1];

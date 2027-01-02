@@ -13,7 +13,7 @@ use std::{
 };
 
 const INTERVAL: Duration = Duration::from_secs(3);
-const RESCAN: Duration = Duration::from_secs(60);
+const MAX_RESCAN: Duration = Duration::from_secs(30 * 60);
 pub(super) const MAX_ROWS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,30 +156,58 @@ impl Provider {
     }
 }
 
-fn poll(active: &mut Option<Provider>, mut query: impl FnMut(Provider) -> Option<Vec<Header>>) -> Vec<Header> {
-    // Different providers can refer to the same physical header without sharing any identity.
-    // Keep one publisher until it goes away. Never reuse its IDs for a replacement.
-    let previous = active.take();
-    let all = [Provider::Hp, Provider::Dell, Provider::Lenovo, Provider::Libre, Provider::Open];
-    for provider in previous.into_iter().chain(all.into_iter().filter(|p| Some(*p) != previous)) {
-        let Some(mut rows) = query(provider) else { continue };
-        if rows.is_empty() || rows.len() > MAX_ROWS {
-            continue;
-        }
-        rows.sort_unstable_by(|a, b| a.info.id.cmp(&b.info.id));
-        let headers: Vec<_> = rows
-            .chunk_by(|a, b| a.info.id == b.info.id)
-            .filter_map(|group| match group {
-                [one] => Some(one.clone()),
-                _ => None,
-            })
-            .collect();
-        if !headers.is_empty() {
-            *active = Some(provider);
-            return headers;
+#[derive(Default)]
+struct Discovery {
+    active: Option<Provider>,
+    misses: u8,
+    firmware: Option<Provider>,
+}
+
+impl Discovery {
+    fn poll(&mut self, query: impl FnMut(Provider) -> Option<Vec<Header>>) -> (Vec<Header>, Duration) {
+        let headers = self.headers(query);
+        if headers.is_empty() {
+            let wait = Duration::from_secs(60 << self.misses.min(5)).min(MAX_RESCAN);
+            self.misses = self.misses.saturating_add(1);
+            (headers, wait)
+        } else {
+            self.misses = 0;
+            if matches!(self.active, Some(Provider::Hp | Provider::Lenovo)) {
+                self.firmware = self.active;
+            }
+            (headers, INTERVAL)
         }
     }
-    Vec::new()
+
+    fn headers(&mut self, mut query: impl FnMut(Provider) -> Option<Vec<Header>>) -> Vec<Header> {
+        // Different providers can refer to the same physical header without sharing any identity.
+        // Keep one publisher until it goes away. Never reuse its IDs for a replacement.
+        let previous = self.active.take();
+        let all = [Provider::Hp, Provider::Dell, Provider::Lenovo, Provider::Libre, Provider::Open];
+        for provider in previous.into_iter().chain(all.into_iter().filter(|p| Some(*p) != previous)) {
+            // Firmware classes do not appear with a newly installed monitoring app.
+            if self.misses >= 3 && matches!(provider, Provider::Hp | Provider::Lenovo) && self.firmware != Some(provider) {
+                continue;
+            }
+            let Some(mut rows) = query(provider) else { continue };
+            if rows.is_empty() || rows.len() > MAX_ROWS {
+                continue;
+            }
+            rows.sort_unstable_by(|a, b| a.info.id.cmp(&b.info.id));
+            let headers: Vec<_> = rows
+                .chunk_by(|a, b| a.info.id == b.info.id)
+                .filter_map(|group| match group {
+                    [one] => Some(one.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !headers.is_empty() {
+                self.active = Some(provider);
+                return headers;
+            }
+        }
+        Vec::new()
+    }
 }
 
 type Report = (Instant, Vec<Header>);
@@ -202,11 +230,10 @@ impl Headers {
         thread::Builder::new()
             .name("Motherboard fans".into())
             .spawn(move || {
-                let mut active = None;
+                let mut discovery = Discovery::default();
                 loop {
                     let at = Instant::now();
-                    let headers = poll(&mut active, &mut query);
-                    let wait = if headers.is_empty() { RESCAN } else { INTERVAL };
+                    let (headers, wait) = discovery.poll(&mut query);
                     if send.send((at, headers)).is_err() || stop.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
                         break;
                     }

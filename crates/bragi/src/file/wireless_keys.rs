@@ -49,7 +49,7 @@ impl Wire {
 impl Call<'_> {
     fn in_wireless_mode(&self, mode: SoftwareMode) -> DeviceResult<bool> {
         Ok(self.wire.route.software.load(Ordering::Acquire)
-            && self.wire.exchange(&[2, 3, 0], false, true, Check::Mode, self.limit)?.first() == Some(&(mode as u8)))
+            && self.wire.exchange(&[2, 3, 0], false, true, Check::Mode, &self.limit)?.first() == Some(&(mode as u8)))
     }
 
     /// Only change ownership of known extra keys. Read both before and after under the same turn.
@@ -109,10 +109,10 @@ impl Call<'_> {
         let size = 2 + 5 * ids.len();
         let read = || {
             self.with_handle(File::STATUS, true, false, || {
-                if !self.command(&[9, 0])?.starts_with(&(size as u32).to_le_bytes()) {
+                if !has_size(&self.command(&[9, 0])?, size) {
                     return Err(invalid());
                 }
-                let reply = self.wire.exchange(&[8, 0], false, false, Check::One, self.limit)?;
+                let reply = self.wire.exchange(&[8, 0], false, false, Check::One, &self.limit)?;
                 let record = File::STATUS.decode(reply.get(..size).ok_or_else(invalid)?.to_vec())?;
                 // Five bytes per entry. Keep every other indicator and all opacity bytes intact.
                 if !record.iter().step_by(5).eq(ids) || record.get(led * 5 + 4) != Some(&0xff) {

@@ -23,8 +23,48 @@ use crate::{
 use nocue_core::{
     device::{CoolerRescue, Handback},
     limit::Stop,
+    state::{Alert, AlertLevel},
     store::SettingsStore,
 };
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// Windows can refuse a thread temporarily. Keep its inputs on the caller's side
+/// until the new thread has actually started, including any assigned watchdog slot.
+pub(crate) struct Job {
+    name: &'static str,
+    work: Arc<Mutex<Option<Work>>>,
+}
+
+impl Job {
+    pub fn new(name: &'static str, work: impl FnOnce() + Send + 'static) -> Self {
+        Self { name, work: Arc::new(Mutex::new(Some(Box::new(work)))) }
+    }
+
+    pub fn start(&self) -> Result<thread::JoinHandle<()>, String> {
+        self.start_with(spawn)
+    }
+
+    fn start_with(
+        &self,
+        launch: impl FnOnce(&str, Work) -> Result<thread::JoinHandle<()>, String>,
+    ) -> Result<thread::JoinHandle<()>, String> {
+        let pending = self.work.clone();
+        launch(
+            self.name,
+            Box::new(move || {
+                let work = lock(&pending).take();
+                if let Some(work) = work {
+                    work();
+                }
+            }),
+        )
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(target_os = "linux", allow(dead_code, reason = "every signal counts as a closed console"))]
@@ -188,7 +228,6 @@ pub(crate) struct Supervisor {
     state: Mutex<Control>,
     /// Told when there is a new run, and when there will be no more.
     changed: Condvar,
-    closing: AtomicBool,
     keeper: OnceLock<Thread>,
     /// Who has to know what the user allows.
     rescue: OnceLock<Arc<dyn CoolerRescue>>,
@@ -207,7 +246,6 @@ impl Supervisor {
             firmware_change: Mutex::new(()),
             state: Mutex::default(),
             changed: Condvar::new(),
-            closing: false.into(),
             keeper: OnceLock::new(),
             rescue: OnceLock::new(),
         })
@@ -288,6 +326,17 @@ impl Supervisor {
     pub fn refresh(&self, store: &dyn SettingsStore) {
         self.hub.refresh(store);
         if let Some(rescue) = self.rescue.get() {
+            let config = lock(&self.hub.settings).config.clone();
+            let mut ids: std::collections::BTreeSet<_> = config.devices.keys().cloned().collect();
+            let channels = config
+                .cooling
+                .profiles
+                .iter()
+                .flat_map(|p| p.overrides.keys())
+                .chain(config.groups.iter().flat_map(|g| &g.fans))
+                .chain(config.lighting.zone_overrides.keys());
+            ids.extend(channels.map(|key| key.split_once('/').map_or_else(|| key.clone(), |(id, _)| id.to_owned())));
+            rescue.remember_identities(&ids);
             rescue.permit(self.hub.consent.known().as_ref());
         }
     }
@@ -303,11 +352,26 @@ impl Supervisor {
     pub fn start(self: &Arc<Self>, mut fleet: Fleet) -> Result<(), String> {
         let host = self.clone();
         spawn("find coolers", move || {
+            let mut pending = Vec::new();
             while let Some(run) = host.next_run(|run| host.goes_on(run)) {
-                // Windows may get stuck in this. Then there are no new ones, and those that are there have loops of their own.
+                // A failed thread launch must never strand an already-known cooler.
+                pending.retain(|job: &Job| job.start().is_err());
+                // Windows may get stuck in this. Existing controllers have independent loops.
                 for cooling in attempt(|| fleet.newcomers()).unwrap_or_default() {
-                    host.control(cooling);
+                    let job = host.cooling_job(cooling);
+                    if let Err(e) = job.start() {
+                        host.hub.log.problem(&format!("Could not start a cooling thread. Retrying. {e}"));
+                        pending.push(job);
+                    }
                 }
+                let problem = (!pending.is_empty()).then(|| {
+                    Alert::new(
+                        "cooling-thread",
+                        AlertLevel::Critical,
+                        "A cooling thread could not start. Check your cooler now. noCUE will keep trying.",
+                    )
+                });
+                host.hub.alert("cooling-thread", problem);
                 run.stop.wait(ms(1500));
             }
         })?;
@@ -322,9 +386,9 @@ impl Supervisor {
     }
 
     /// One cooler, for as long as noCUE runs, also while it is gone.
-    pub fn control(self: &Arc<Self>, mut cooling: Cooling) {
+    fn cooling_job(self: &Arc<Self>, mut cooling: Cooling) -> Job {
         let host = self.clone();
-        let started = spawn("cooling", move || {
+        Job::new("cooling", move || {
             let ended = attempt(|| {
                 platform::priority();
                 while let Some(run) = host.next_run(|run| host.goes_on(run)) {
@@ -335,10 +399,12 @@ impl Supervisor {
             if ended.is_none() {
                 host.guard.alarm();
             }
-        });
-        if let Err(e) = started {
-            self.hub.log.problem(&format!("A cooler stays in its own mode, because Windows has no thread for it. {e}"));
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub fn control(self: &Arc<Self>, cooling: Cooling) {
+        self.cooling_job(cooling).start().unwrap();
     }
 
     fn cool(&self, cooling: &mut Cooling, run: &Arc<Run>) {
@@ -365,13 +431,32 @@ impl Supervisor {
         pulse.park();
     }
 
+    #[cfg(test)]
     pub fn worker(
         self: &Arc<Self>,
         name: &'static str,
-        mut work: impl FnMut(&Arc<Run>) + Send + 'static,
+        work: impl FnMut(&Arc<Run>) + Send + 'static,
     ) -> Result<thread::JoinHandle<()>, String> {
+        self.job(name, work).start()
+    }
+
+    /// Let cooling and system sensors start immediately. Devices that would apply a
+    /// colour, a screen or a binding must wait for the first settings read.
+    pub fn configured_job(self: &Arc<Self>, name: &'static str, mut work: impl FnMut(&Arc<Run>) + Send + 'static) -> Job {
+        let hub = self.hub.clone();
+        self.job(name, move |run| {
+            let loading = lock(&hub.settings).loading();
+            if loading {
+                run.stop.wait(ms(100));
+            } else {
+                work(run);
+            }
+        })
+    }
+
+    pub fn job(self: &Arc<Self>, name: &'static str, mut work: impl FnMut(&Arc<Run>) + Send + 'static) -> Job {
         let supervisor = self.clone();
-        spawn(name, move || {
+        Job::new(name, move || {
             while let Some(run) = supervisor.next_run(|run| supervisor.goes_on(run)) {
                 if attempt(|| work(&run)).is_none() {
                     supervisor.hub.log.problem(&format!("{name} worker failed. Retrying."));
@@ -413,7 +498,7 @@ impl Supervisor {
         }
         let was = self.hub.blocked.swap(client, SeqCst);
         if client && !was {
-            self.hub.log.event("Cooling Blocked. Close iCUE to let noCUE control the cooler.");
+            self.hub.log.event("Cooling blocked. Quit iCUE from its tray icon to let noCUE control the cooler.");
             // It takes a while to start.
             state.next_look = now + SECOND * 30;
         } else if was && !client {
@@ -600,58 +685,40 @@ impl Supervisor {
             if run.is_some_and(|run| !run.is_parked(Duration::ZERO)) {
                 self.guard.end_now();
             }
-            if ok && ask == Ask::All {
+            if ask == Ask::All {
                 // Keep an unplugged cooler from being treated as missing on the next boot. A stuck registry
                 // must never extend the shutdown deadline or delay an actual handback.
                 let hub = self.hub.clone();
                 let time = ms(150).min(until.saturating_duration_since(Instant::now()));
-                let _ = within(time, "coolers returned", move || hub.consent.finish(&*hub.log));
+                let rescue = self.rescue.get().cloned();
+                let _ = within(time, "coolers returned", move || {
+                    if ok {
+                        hub.consent.finish(&*hub.log);
+                    } else if let Some(rescue) = rescue {
+                        hub.consent.retire(&rescue.confirmed_handbacks(), &*hub.log);
+                    }
+                });
             }
             self.end_loops();
         }
         ok
     }
 
-    pub fn close_icue(&self) -> bool {
-        if self.closing.swap(true, SeqCst) {
+    pub fn forget_absent(&self, id: &str) -> bool {
+        let Some(rescue) = self.rescue.get() else { return false };
+        if !attempt(|| rescue.forget_absent(id)).unwrap_or(false) {
             return false;
         }
-        let result = attempt(|| self.close_verified()).unwrap_or(false);
-        self.closing.store(false, SeqCst);
-        result
-    }
-
-    fn close_verified(&self) -> bool {
-        let is_possible = |state: &Control| !state.exiting && !state.asleep && !self.guard.is_ending();
-        if !is_possible(&lock(&self.state)) || !self.hub.blocked.load(SeqCst) {
-            return false;
+        let forgotten = attempt(|| self.hub.consent.forget_absent(id, &*self.hub.log)).unwrap_or(false);
+        if !forgotten {
+            rescue.recover(&[id.to_owned()].into());
+        } else {
+            self.hub.alert_of(id, "release", None);
+            // Recheck every other cooler before clearing a general handback alert.
+            self.look_again(Duration::ZERO);
+            self.nudge();
         }
-        // Both take a while. Nobody has to wait for them.
-        let services = self.clients.stop_services();
-        let (clients, is_all) = self.clients.find_clients();
-        let is_ended = {
-            // A stop or a sleep comes either before this moment or after it, and then knows that the cooler is nobody's.
-            let mut state = lock(&self.state);
-            if !is_possible(&state) {
-                return false;
-            }
-            state.change();
-            self.guard.debt.raise();
-            // Every one of them, also after one that refuses.
-            clients.iter().filter(|client| !client.end()).count() == 0
-        };
-        self.care.distrust();
-        let start = Instant::now();
-        let is_gone = clients.iter().all(|client| client.is_gone(ms(400).saturating_sub(start.elapsed())));
-        // The keeper takes the cooler over. Or if one of them is still there, it listens whether that one controls it.
-        self.nudge();
-        while self.hub.blocked.load(SeqCst) {
-            if start.elapsed() >= SECOND * 3 || self.guard.is_ending() {
-                return false;
-            }
-            thread::sleep(ms(10));
-        }
-        services && is_all && is_ended && is_gone
+        forgotten
     }
 
     /// The program ends. Nobody watches any more.
@@ -659,4 +726,65 @@ impl Supervisor {
         self.guard.finish();
         self.care.finish();
     }
+}
+
+#[test]
+fn refused_thread_keeps_its_inputs_for_the_next_attempt() {
+    let ran = Arc::new(AtomicBool::new(false));
+    let mark = ran.clone();
+    let job = Job::new("pending", move || mark.store(true, SeqCst));
+    assert!(job.start_with(|_, _| Err("no thread".into())).is_err());
+    assert!(!ran.load(SeqCst));
+    job.start().unwrap().join().unwrap();
+    assert!(ran.load(SeqCst));
+}
+
+#[test]
+fn a_failed_save_preserves_the_missing_cooler_obligation_and_the_alert() {
+    use crate::{Memory, consent::Consent, monitor::Nobody, time::Clock};
+    use nocue_core::{
+        device::Which,
+        limit::Limit,
+        store::{CoolerMemory, NoLog},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const DEVICE: &str = "test:absent";
+    struct Missing(AtomicBool);
+    impl CoolerRescue for Missing {
+        fn hand_back(&self, _: Which, _: &Limit) -> Handback {
+            unreachable!()
+        }
+        fn hand_back_one(&self, _: &str, _: &Limit) -> Handback {
+            unreachable!()
+        }
+        fn is_concerned(&self) -> bool {
+            self.0.load(SeqCst)
+        }
+        fn permit(&self, _: Option<&BTreeMap<String, bool>>) {}
+        fn distrust(&self) {}
+        fn forget_absent(&self, id: &str) -> bool {
+            id == DEVICE && self.0.swap(false, SeqCst)
+        }
+        fn recover(&self, ids: &BTreeSet<String>) {
+            self.0.store(ids.contains(DEVICE), SeqCst);
+        }
+    }
+    static REFUSE: AtomicBool = AtomicBool::new(true);
+    let memory = Memory {
+        read: || Ok(CoolerMemory { pending: [DEVICE.to_owned()].into(), ..Default::default() }),
+        write: |_| if REFUSE.swap(false, SeqCst) { Err("busy".into()) } else { Ok(()) },
+    };
+    let hub = Arc::new(Hub::new(Clock::manual(), Arc::new(NoLog), Consent::recall(memory)));
+    let host = Supervisor::new(hub.clone(), Guard::new(Arc::new(|| {})), Arc::new(Nobody), Patience::default());
+    let missing = Arc::new(Missing(true.into()));
+    assert!(host.rescue.set(missing.clone()).is_ok());
+    hub.looked_after_one(DEVICE, Handback::Failed);
+    hub.looked_after_one("test:other", Handback::Failed);
+    let failed = |id| hub.capture().alerts.iter().any(|a| a.code == "release-failed" && a.device_id.as_deref() == Some(id));
+    assert!(!host.forget_absent(DEVICE));
+    assert!(missing.is_concerned() && failed(DEVICE));
+    assert!(host.forget_absent(DEVICE));
+    assert!(!missing.is_concerned() && !failed(DEVICE));
+    assert!(failed("test:other"));
 }

@@ -560,6 +560,28 @@ fn keyboard_addresses_planes_lengths_and_nibbles() {
 }
 
 #[test]
+fn a_saved_button_response_can_be_reset_after_reconnect_even_without_readback() {
+    use OptionValue::*;
+    for (pid, id, saved, usual, command) in [
+        (0x1b5a, "optimize", Switch(true), Switch(false), [7, 0x30, 0, 0, 1]),
+        (0x1b34, "response", Choice("1".into()), Choice("2".into()), [7, 0x13, 0x20, 0, 2]),
+    ] {
+        for options in [Options::from([(id.into(), saved.clone())]), Options::new()] {
+            let (f, plug) = setup(pid);
+            let dev = Family::<dyn LightingDevice>::open(&f, "legacy:mock", &options, &limit()).unwrap().unwrap();
+            let option = dev.options().into_iter().find(|o| o.id == id).unwrap();
+            assert_eq!(&option.value, options.get(id).unwrap_or(&usual));
+            assert_eq!(option.usual, usual);
+            assert_eq!(lock(&plug.firmware).kept, 0);
+            plug.clear();
+            dev.set_option(id, &usual, &limit()).unwrap();
+            dev.set_option(id, &usual, &limit()).unwrap();
+            assert_eq!(plug.reports(), [padded(&command)]);
+        }
+    }
+}
+
+#[test]
 fn mouse_commands_and_only_passing_settings_restore() {
     use OptionValue::*;
     let (f, plug) = setup(0x1b5a);

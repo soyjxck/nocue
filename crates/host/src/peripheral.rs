@@ -2,7 +2,7 @@
 //! What nobody's cooling depends on: the sensors of the PC, power supplies and screens.
 use crate::{
     SECOND, attempt,
-    lighting::AWAY,
+    lighting::unplugged,
     lock, ms, options,
     platform::{self, Timer},
     spawn,
@@ -26,6 +26,12 @@ use std::{
     thread::JoinHandle,
     time::Duration,
 };
+
+#[cfg(test)]
+mod tests;
+
+const METER_SETTINGS: &str = "meter-settings";
+const SCREEN_SETTINGS: &str = "screen-settings";
 
 pub(crate) fn sensors(hub: &Hub, create: fn() -> Vec<Box<dyn SensorSource>>, run: &Run) {
     let mut retry = Retry::default();
@@ -109,7 +115,7 @@ pub(crate) fn meters(hub: &Hub, families: &[Arc<dyn Family<dyn MeterDevice>>], r
         run.stop.wait(SECOND.saturating_sub(hub.clock.now().saturating_sub(start)));
     }
     for meter in meters.values_mut() {
-        meter.close();
+        meter.close(hub);
     }
     lock(&hub.meters).clear();
 }
@@ -123,8 +129,9 @@ struct Meter {
     parent: Option<String>,
     device: Option<Arc<dyn MeterDevice>>,
     /// What the user has set for it, as it was when somebody last saw to it, and what the device had then.
-    options: Options,
+    options: options::Tracker,
     shown: Vec<DeviceOption>,
+    was_there: bool,
     retry: Retry,
     /// It was unplugged.
     is_gone: bool,
@@ -139,14 +146,16 @@ impl Meter {
             name: found.name,
             parent: found.parent,
             device: None,
-            options: Options::new(),
+            options: options::Tracker::default(),
+            was_there: false,
             shown: vec![],
             retry: Retry::default(),
             is_gone: false,
         }
     }
 
-    fn close(&mut self) {
+    fn close(&mut self, hub: &Hub) {
+        hub.alert_of(&self.id, METER_SETTINGS, None);
         if let Some(dev) = self.device.take() {
             let _ = attempt(|| dev.close());
         }
@@ -154,33 +163,50 @@ impl Meter {
 
     /// `None` if it is not there: whatever hangs on a receiver comes and goes, and everything else can be unplugged.
     fn read(&mut self, hub: &Hub, run: &Run) -> DeviceResult<Option<(DeviceState, Readings)>> {
-        let wanted = options_of(hub, &self.id);
-        if let Some(dev) = self.device.clone().filter(|_| wanted != self.options) {
-            let change = options::follow(&*dev, &self.options, &wanted, &Limit::new(ms(1000), &run.stop));
-            for problem in change.problems {
-                hub.log.problem(&format!("{} - {problem}", self.name));
+        // A monitor must never receive saved preferences, even during open.
+        let read_only = hub.read_only.load(std::sync::atomic::Ordering::SeqCst) || self.family.is_read_only();
+        if read_only {
+            self.options = options::Tracker::default();
+            self.shown.clear();
+        } else if let Some(dev) = self.device.clone() {
+            let wanted = options_of(hub, &self.id);
+            if self.options.due(&wanted, hub.clock.now()) {
+                self.options.notice(hub, &self.id, METER_SETTINGS, &mut self.shown, dev.options());
             }
-            self.shown = dev.options();
-            if change.reopens {
-                self.close();
+            if let Some(change) = self.options.live(&*dev, wanted, hub, METER_SETTINGS, &run.stop) {
+                self.shown = dev.options();
+                if change.reopens {
+                    self.close(hub);
+                }
             }
+        } else {
+            self.options = options::Tracker::new(options_of(hub, &self.id));
         }
-        self.options = wanted;
+        let opened = self.device.is_none();
         let dev = match self.device.clone() {
             Some(dev) => dev,
             None => {
-                let Some(dev) = self.family.open(&self.id, &self.options, &Limit::new(ms(2000), &run.stop))? else { return Ok(None) };
+                let Some(dev) = self.family.open(&self.id, self.options.opening(), &Limit::new(ms(2000), &run.stop))? else {
+                    return Ok(None);
+                };
+                self.was_there = true;
                 self.name.clone_from(&dev.identity().name);
                 self.kind = dev.kind().unwrap_or(self.kind);
-                hub.log.event(&format!("{} connected.", self.name));
-                self.shown = dev.options();
+                if !read_only {
+                    self.shown = dev.options();
+                }
                 self.device.insert(dev).clone()
             }
         };
         let at = hub.clock.now();
         let list = dev.read(&Limit::new(ms(1000), &run.stop))?;
+        if opened {
+            hub.log.event(&format!("{} connected.", self.name));
+        }
         let list = list.into_iter().map(|m| (m.id, m.name, m.kind, Some(m.value))).collect();
-        options::notice(hub, &self.id, &mut self.shown, dev.options());
+        if !read_only {
+            self.options.notice(hub, &self.id, METER_SETTINGS, &mut self.shown, dev.options());
+        }
         let (options, parent) = (self.shown.clone(), self.parent.clone());
         let state = DeviceState { options, parent, ..hub.connected(self.kind, dev.identity(), &[]) };
         Ok(Some((state, Readings { at, list })))
@@ -196,14 +222,13 @@ impl Meter {
                 lock(&hub.meters).insert(self.id.clone(), news);
             }
             Ok(None) => {
-                self.is_gone = self.parent.is_none();
-                self.retry.later(hub.clock.now(), AWAY);
+                self.is_gone = unplugged(&mut self.retry, hub.clock.now(), self.parent.is_some(), self.was_there);
                 lock(&hub.meters).remove(&self.id);
             }
             Err(_) if run.stop.is_requested() => {}
             Err(e) => {
                 hub.log.problem(&format!("{} {:?} - {e}", self.name, e.fault));
-                self.close();
+                self.close(hub);
                 self.retry.failed(hub.clock.now());
                 let missing = DeviceState { parent: self.parent.clone(), ..hub.missing(self.kind, &self.id, &self.name) };
                 lock(&hub.meters).insert(self.id.clone(), (missing, Readings::default()));
@@ -341,9 +366,14 @@ impl Screens {
                         renderer: self.renderer,
                         id: found.id.clone(),
                         name: found.name,
+                        wireless: found.parent.is_some(),
                     };
                     let run = run.clone();
-                    match spawn("screen", move || screen.work(&run)) {
+                    let running = self.hub.devices_running.clone();
+                    match spawn("screen", move || {
+                        let _running = running;
+                        screen.work(&run)
+                    }) {
                         Ok(thread) => _ = self.threads.insert(found.id, thread),
                         Err(e) => self.hub.log.problem(&format!("Windows has no thread for a screen. {e}")),
                     }
@@ -361,6 +391,7 @@ struct Screen {
     renderer: fn() -> Box<dyn ScreenRenderer>,
     id: String,
     name: String,
+    wireless: bool,
 }
 
 impl Screen {
@@ -375,6 +406,7 @@ impl Screen {
 
     fn work(&mut self, run: &Run) {
         let mut retry = Retry::default();
+        let mut was_there = false;
         while !run.stop.is_requested() {
             if (!self.family.is_status_display() && !self.config().0.enabled) || !retry.ready(self.hub.clock.now()) {
                 run.stop.wait(ms(200));
@@ -382,9 +414,14 @@ impl Screen {
             }
             let mut opened = None;
             let result = attempt(|| self.show(&mut opened, &mut retry, run));
+            was_there |= opened.is_some();
             if matches!(result, Some(Ok(false))) {
-                self.hub.log.event(&format!("{} is no longer there.", self.name));
-                break;
+                lock(&self.hub.screens).remove(&self.id);
+                if unplugged(&mut retry, self.hub.clock.now(), self.wireless, was_there) {
+                    self.hub.log.event(&format!("{} is no longer there.", self.name));
+                    break;
+                }
+                continue;
             }
             if run.stop.is_requested() {
                 run.cleanup.wait(ms(2000));
@@ -394,6 +431,7 @@ impl Screen {
                 let _ = attempt(|| dev.close());
             }
             self.hub.alert_of(&self.id, "media", None);
+            self.hub.alert_of(&self.id, SCREEN_SETTINGS, None);
             if !run.stop.is_requested() && !matches!(result, Some(Ok(_))) {
                 if let Some(Err(e)) = result {
                     self.hub.log.problem(&format!("{} {:?} - {e}", self.name, e.fault));
@@ -411,14 +449,20 @@ impl Screen {
     /// Until the user switches it off or changes something that needs a new start, or something fails. False if it is not there.
     fn show(&mut self, opened: &mut Option<Arc<dyn ScreenDevice>>, retry: &mut Retry, run: &Run) -> DeviceResult<bool> {
         let hub = self.hub.clone();
-        let mut options = options_of(&hub, &self.id);
+        let options = options_of(&hub, &self.id);
         *opened = self.family.open(&self.id, &options, &Limit::new(ms(3000), &run.stop))?;
         let Some(dev) = opened.clone() else { return Ok(false) };
+        let mut options = options::Tracker::new(options);
         self.name.clone_from(&dev.identity().name);
         let kind = self.kind();
         let report = || DeviceState { options: dev.options(), ..hub.connected(kind, dev.identity(), &[]) };
         lock(&hub.screens).insert(self.id.clone(), report());
-        hub.log.event(&format!("Screen connected: {}.", self.name));
+        let mut announce = true;
+        let mut connected = || {
+            if std::mem::take(&mut announce) {
+                hub.log.event(&format!("Screen connected: {}.", self.name));
+            }
+        };
         let mut renderer = (!self.family.is_status_display()).then(self.renderer);
         let minimum = period(dev.max_fps(), 60);
         let timer = Timer::new();
@@ -434,12 +478,7 @@ impl Screen {
                 break;
             }
             let wanted = options_of(&hub, &self.id);
-            if wanted != options {
-                let change = options::follow(&*dev, &options, &wanted, &Limit::new(ms(1000), &run.stop));
-                options = wanted;
-                for problem in change.problems {
-                    hub.log.problem(&format!("{} - {problem}", self.name));
-                }
+            if let Some(change) = options.live(&*dev, wanted, &hub, SCREEN_SETTINGS, &run.stop) {
                 if change.reopens {
                     break;
                 }
@@ -447,6 +486,7 @@ impl Screen {
             }
             let Some(renderer) = renderer.as_mut() else {
                 dev.show_status(&hub.sensors().sensors, platform::wall_clock(), fahrenheit, &Limit::new(ms(900), &run.stop))?;
+                connected();
                 retry.reset();
                 due = next(due, SECOND, hub.clock.now());
                 timer.pause(due.saturating_sub(hub.clock.now()), &run.stop, run.event.as_ref());
@@ -496,6 +536,7 @@ impl Screen {
                 break;
             }
             dev.show_jpeg(&jpeg, &Limit::new(ms(1000), &run.stop))?;
+            connected();
             retry.reset();
             due = next(due, delay, hub.clock.now());
             timer.pause(due.saturating_sub(hub.clock.now()), &run.stop, run.event.as_ref());

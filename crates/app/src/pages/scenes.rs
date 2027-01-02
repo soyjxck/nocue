@@ -27,6 +27,20 @@ use crate::{
 const EVENING: u16 = 22 * 60;
 const MORNING: u16 = 7 * 60;
 
+/// Reusing a deleted id would give a new scene the old scene's keys.
+fn free_scene_id(core: &Core) -> String {
+    let session = &core.session;
+    let keys = core.keys.user.as_ref().and_then(|u| u.hands().ok()).map(|hands| hands.jobs());
+    let taken = |id: &String| {
+        session.scene(id).is_some() || session.scene_id_reserved(id) || keys.as_ref().is_some_and(|k| k.scenes.contains_key(id))
+    };
+    let proposed = scenes::free_id(session.scenes());
+    if !taken(&proposed) {
+        return proposed;
+    }
+    (1u64..).map(|i| format!("scene-{i}")).find(|id| !taken(id)).unwrap_or(proposed)
+}
+
 #[derive(Default)]
 pub struct ScenesPage {
     /// The one whose page is open, and the one that was open last.
@@ -70,7 +84,7 @@ impl ScenesPage {
             None,
             {
                 |app, name| {
-                    let id = scenes::free_id(app.core.session.scenes());
+                    let id = free_scene_id(&app.core);
                     let scene = Scene { id: id.clone(), name, ..Default::default() };
                     app.change_scenes(move |all| all.push(scene));
                     app.scenes(|page, _| page.open(&id));
@@ -84,9 +98,10 @@ impl ScenesPage {
         if !has_room(cx) {
             return;
         }
+        let id = free_scene_id(cx.core);
         let (now, session) = (cx.now(), &mut cx.core.session);
         let Some(mut scene) = scenes::idea(idea, session.usual_lighting(), session.screen_of(None)) else { return };
-        (scene.id, scene.name) = (scenes::free_id(session.scenes()), scenes::free_name(session.scenes(), &scene.name));
+        (scene.id, scene.name) = (id, scenes::free_name(session.scenes(), &scene.name));
         self.open(&scene.id);
         session.change_scenes(Pace::Click, now, |all| all.push(scene));
         if idea == scenes::FOR_A_PROGRAM {
@@ -99,7 +114,7 @@ impl ScenesPage {
         let Some(scene) = self.opened(&cx.core.session).cloned().filter(|_| has_room(cx)) else { return };
         let all = cx.core.session.scenes();
         let copy =
-            Scene { id: scenes::free_id(all), name: scenes::free_name(all, &format!("{} copy", scene.name)), cues: Vec::new(), ..scene };
+            Scene { id: free_scene_id(cx.core), name: scenes::free_name(all, &format!("{} copy", scene.name)), cues: Vec::new(), ..scene };
         self.open(&copy.id);
         let now = cx.now();
         cx.core.session.change_scenes(Pace::Click, now, |all| all.push(copy));
@@ -122,7 +137,8 @@ impl ScenesPage {
         let id = scene.id.clone();
         let text = "Everything that is different in it goes too. You can still undo this while the window is open.";
         cx.shell.ask(Question::new(format!("Delete {}?", scene.name), text, "Delete", move |app| {
-            app.change_scenes(move |all| all.retain(|s| s.id != id));
+            let now = app.core.now();
+            app.core.session.delete_scene(&id, now);
             app.scenes(|page, _| page.back());
         }));
     }
@@ -143,14 +159,18 @@ impl ScenesPage {
 
     pub fn add_cue(&mut self, cx: &mut Cx<'_>, cue: Cue) {
         self.change(cx, Pace::Click, |scene| {
-            if scene.cues.len() < MAX_CUES && !scene.cues.contains(&cue) {
+            if scene.cues.len() < MAX_CUES {
                 scene.cues.push(cue);
             }
         });
     }
 
     pub fn add_time(&mut self, cx: &mut Cx<'_>) {
-        self.add_cue(cx, Cue::Daily { from: EVENING, until: MORNING });
+        let Some(scene) = self.opened(&cx.core.session) else { return };
+        let times = (0..24 * 4).map(|step| (EVENING + step * 15) % (24 * 60));
+        if let Some(from) = times.filter(|from| *from != MORNING).find(|&from| !scene.cues.contains(&Cue::Daily { from, until: MORNING })) {
+            self.add_cue(cx, Cue::Daily { from, until: MORNING });
+        }
     }
 
     pub fn require_all(&mut self, cx: &mut Cx<'_>, all: bool) {
@@ -311,7 +331,19 @@ impl ScenesPage {
     fn change(&mut self, cx: &mut Cx<'_>, pace: Pace, change: impl FnOnce(&mut Scene)) {
         let now = cx.now();
         if let Some(id) = &self.open {
-            cx.core.session.change_scene(id, pace, now, change);
+            let mut duplicate = false;
+            cx.core.session.change_scene(id, pace, now, |scene| {
+                let before = scene.cues.clone();
+                change(scene);
+                // The service removes duplicate conditions. Keep the row being edited in place.
+                if scene.cues != before && scene.cues.iter().enumerate().any(|(i, cue)| scene.cues[..i].contains(cue)) {
+                    scene.cues = before;
+                    duplicate = true;
+                }
+            });
+            if duplicate {
+                cx.shell.complain("This scene already has that condition. Choose a different one.");
+            }
         }
     }
 
@@ -572,6 +604,32 @@ fn ask_for_name(
 }
 
 impl App {
+    pub fn cleanup_scene_keys(&mut self) {
+        if self.core.backups.busy() || self.core.keys.is_saving() {
+            return;
+        }
+        let Some(user) = self.core.keys.user.clone() else { return };
+        let retired = self.core.session.take_retired_scenes();
+        if retired.is_empty() {
+            return;
+        }
+        self.core.mail.run(
+            move || {
+                let hands = user.hands()?;
+                // Never infer a deletion from a missing settings entry alone. In particular,
+                // preserve any unrelated layers left by another client or a backup.
+                let ids: Vec<_> = hands.jobs().scenes.keys().filter(|id| !retired.contains(id)).cloned().collect();
+                hands.retain_scenes(&ids)
+            },
+            |app, result| {
+                app.core.session.scene_keys_finished();
+                if let Err(reason) = result {
+                    app.complain(format!("Couldn't remove the deleted scene's key assignments. {reason}"));
+                }
+            },
+        );
+    }
+
     fn change_scenes(&mut self, change: impl FnOnce(&mut Vec<Scene>)) {
         let now = self.core.now();
         self.core.session.change_scenes(Pace::Click, now, change);
@@ -590,6 +648,38 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_a_second_time_finds_a_free_slot_and_a_collision_keeps_both_rows() {
+        let demo = crate::tests::scene(crate::demo::service::Case::Normal);
+        demo.service.set_config(|c| c.scenes = crate::demo::data::scenes());
+        demo.act(|app| {
+            app.go_to(Page::Scenes);
+            app.scenes(|page, cx| {
+                page.open("night");
+                page.add_time(cx);
+                page.set_time(cx, Some(1), |from, _| *from = EVENING);
+                page.add_cue(cx, Cue::Daily { from: EVENING, until: MORNING });
+            });
+        });
+        assert_eq!(
+            demo.service.config().scenes[0].cues,
+            [Cue::Daily { from: EVENING, until: MORNING }, Cue::Daily { from: EVENING + 15, until: MORNING }]
+        );
+        assert!(demo.window.global::<nocue_window::ShellData>().get_notice().contains("already"));
+    }
+
+    #[test]
+    fn a_new_scene_cannot_inherit_a_deleted_scenes_id_while_undo_is_open() {
+        let demo = crate::tests::scene(crate::demo::service::Case::Normal);
+        demo.service.set_config(|c| c.scenes.push(Scene { id: "scene-1".into(), name: "Old".into(), ..Default::default() }));
+        demo.catch_up();
+        demo.act(|app| {
+            let now = app.core.now();
+            app.core.session.delete_scene("scene-1", now);
+        });
+        assert_ne!(demo.ui.with(|app| free_scene_id(&app.core)), "scene-1");
+    }
 
     #[test]
     fn a_program_is_known_by_its_file() {

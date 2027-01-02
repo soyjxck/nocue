@@ -209,7 +209,7 @@ mod tests {
         ] {
             let words = format!("pairing {args}").split_whitespace().map(String::from).collect::<Vec<_>>();
             let (key, fields) = commands::parse(&words).unwrap();
-            let access = Access::Confirm(|_| panic!("Never request desktop control"));
+            let access = Access::Confirm(|_, _| panic!("Never request desktop control"));
             let result = commands::run(&mut Offline, &access, &key, &fields).unwrap();
             let data = &result["pairing"];
             assert_eq!(data["action"], action, "{args}");

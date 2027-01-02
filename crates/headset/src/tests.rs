@@ -300,11 +300,26 @@ fn classic_never_takes_mute_and_validates_status() {
     assert!(plug.reports().iter().all(|q| q[0] == 0xc9));
     lock(&plug.firmware).mode = 0;
     lamp.show(&[Rgb::BLACK], &limit()).unwrap();
+    assert!(!lock(&plug.firmware).lit);
     lamp.close();
     assert!(lock(&plug.firmware).lit);
     let colors = [Rgb::new(1, 2, 3), Rgb::new(4, 5, 6)];
     assert_eq!(classic::rgb(&colors), [0xcb, 6, 0x1c, 1, 0x1d, 4, 0x16, 2, 0x18, 5, 0x17, 3, 0x19, 6]);
     assert_eq!(classic::rgb(&colors[..1]), [0xcb, 3, 0x1c, 1, 0x16, 2, 0x17, 3]);
+}
+
+#[test]
+fn a_failed_request_to_relight_the_earcups_still_needs_a_handback() {
+    let (f, plug) = setup(model(0xa51));
+    let _rx = rx(&f);
+    let lamp = light(&f, &Options::new());
+    lamp.show(&[Rgb::BLACK], &limit()).unwrap();
+    lock(&plug.firmware).mode = 1;
+    assert!(lamp.show(&[Rgb::WHITE], &limit()).is_err());
+    assert!(!lock(&plug.firmware).lit);
+    lock(&plug.firmware).mode = 0;
+    lamp.close();
+    assert!(lock(&plug.firmware).lit);
 }
 
 #[test]
@@ -466,6 +481,42 @@ fn a_refused_frame_or_lost_option_ack_hands_back_without_repeating_writes() {
 }
 
 #[test]
+fn losing_a_handback_reply_cannot_reenable_headset_lighting() {
+    for lost in 0..3 {
+        let (f, plug) = setup(model(0x0a64));
+        let _rx = rx(&f);
+        let lamp = light(&f, &enabled());
+        lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap();
+        assert_eq!(lock(&plug.firmware).bragi.target(1).mode, 2);
+        for _ in 0..lost {
+            plug.fault(Damage::Pass);
+        }
+        plug.fault(Damage::Silent);
+        // A retry by the shared wire may recover the handback.
+        let _ = lamp.set_option("lights", &OptionValue::Switch(false), &limit());
+        assert!(lamp.options().iter().any(|o| o.id == "lights" && o.value == OptionValue::Switch(false)));
+        plug.clear();
+        lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap();
+        assert!(plug.reports().is_empty());
+    }
+}
+
+#[test]
+fn even_an_unconfirmed_handback_revokes_lighting_consent() {
+    let (f, plug) = setup(model(0x0a64));
+    let _rx = rx(&f);
+    let lamp = light(&f, &enabled());
+    lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap();
+    lock(&plug.firmware).bragi.target(1).silent = true;
+    assert!(lamp.set_option("lights", &OptionValue::Switch(false), &limit()).is_err());
+    lock(&plug.firmware).bragi.target(1).silent = false;
+    assert!(lamp.options().iter().any(|o| o.id == "lights" && o.value == OptionValue::Switch(false)));
+    plug.clear();
+    lamp.show(&[Rgb::WHITE; 3], &limit()).unwrap();
+    assert!(plug.reports().is_empty());
+}
+
+#[test]
 fn threads_share_one_wire_and_closing_one_does_not_close_the_other() {
     let (f, plug) = setup(model(0xa62));
     let lamp = light(&f, &enabled());
@@ -561,6 +612,26 @@ fn every_row_shared_connection_options_release_and_hot_unplug() {
         dev.close();
         assert_eq!(plug.open_count(), 0);
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_silent_receiver_can_probe_while_a_simulated_cooler_holds_its_turn() {
+    assert!(SharedMutex::isolate_for_tests());
+    let world = Arc::new(World::new());
+    let (_, plug) = setup_in(model(0x0a64), world.clone());
+    lock(&plug.firmware).bragi.target(1).silent = true;
+    let f = HeadsetFamily::new(world);
+    let cooler = SharedMutex::new(nocue_hid::CORSAIR_MUTEX);
+    let _held = cooler.acquire(Duration::ZERO, &limit(), &AtomicBool::new(false)).unwrap().unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let receiver = rx(&f);
+            plug.clear();
+            assert_eq!(receiver.read(&limit()).unwrap(), [flag("radio.connected", "Headset connected", false)]);
+            assert!(plug.reports().iter().any(|r| r[2..4] == [2, 0x12]));
+        });
+    });
 }
 
 #[test]
@@ -660,6 +731,79 @@ fn kept_is_compared_and_written_once_even_on_reopen() {
     lamp.set_option("sleep", &OptionValue::Number(0), &limit()).unwrap();
     assert!(plug.reports().contains(&padded(&[2, 8, 1, 0xd], 64)));
     assert_eq!(lock(&plug.firmware).bragi.main().kept_writes, 3);
+}
+
+#[test]
+fn an_unconfirmed_restore_is_bounded_across_reopens_and_leaves_other_options_available() {
+    let (f, plug) = setup(model(0x0a62));
+    lock(&plug.firmware).ignore_setting = Some(0x47);
+    let mut opts = enabled();
+    opts.insert("sidetone_level".into(), OptionValue::Number(20));
+    for _ in 0..8 {
+        let dev = light(&f.clone(), &opts);
+        assert!(dev.options().iter().any(|o| o.id == "sidetone_level" && o.value == OptionValue::Number(50)));
+        assert!(dev.options().iter().any(|o| o.id == "lights" && o.value == OptionValue::Switch(true)));
+        dev.close();
+    }
+    assert_eq!(lock(&plug.firmware).bragi.main().kept_writes, 4);
+    lock(&plug.firmware).ignore_setting = None;
+    opts.insert("sleep".into(), OptionValue::Number(5));
+    let dev = light(&f, &opts);
+    assert_eq!(lock(&plug.firmware).bragi.main().kept_writes, 5);
+    dev.set_option("sidetone_level", &OptionValue::Number(20), &limit()).unwrap();
+    assert_eq!(lock(&plug.firmware).bragi.main().kept_writes, 6);
+}
+
+#[test]
+fn rejecting_a_kept_write_does_not_stop_the_next_setting() {
+    let (f, plug) = setup(model(0x0a62));
+    let mut opts = enabled();
+    opts.insert("sidetone_level".into(), OptionValue::Number(20));
+    // Identify the kept write on a control run instead of assuming the
+    // number of firmware and mode queries.
+    let (control, reference) = setup(model(0x0a62));
+    light(&control, &opts).close();
+    let write = reference.reports().iter().position(|q| q[2..4] == [1, 0x47]).unwrap();
+    lock(&plug.firmware).bragi.reject = Some(write + 1);
+    let lamp = light(&f, &opts);
+    assert!(lamp.options().iter().any(|o| o.id == "sidetone_level" && o.value == OptionValue::Number(50)));
+    assert!(lamp.options().iter().any(|o| o.id == "lights" && o.value == OptionValue::Switch(true)));
+    assert_eq!(lock(&plug.firmware).bragi.main().kept_writes, 0);
+    assert_eq!(lock(&plug.firmware).bragi.main().mode, 1);
+}
+
+#[test]
+fn failed_restore_on_an_unlit_headset_keeps_meter_and_live_settings() {
+    let (f, plug) = setup(model(0x0a8f));
+    let _rx = rx(&f);
+    lock(&plug.firmware).ignore_setting = Some(0x47);
+    let opts = Options::from([("sidetone_level".into(), OptionValue::Number(20))]);
+    let dev = Family::<dyn MeterDevice>::open(&f, &meters(&f)[0].id, &opts, &limit()).unwrap().unwrap();
+    lock(&plug.firmware).bragi.target(1).properties.insert(0x47, 300u16.to_le_bytes().to_vec());
+    assert_eq!(dev.read(&limit()).unwrap()[0], battery(81.));
+    assert!(dev.options().iter().any(|o| o.id == "sidetone_level" && o.value == OptionValue::Number(30)));
+    assert_eq!(lock(&plug.firmware).bragi.target(1).kept_writes, 1);
+}
+
+#[test]
+fn meter_refreshes_the_lighting_handles_kept_options_without_writing() {
+    let (f, plug) = setup(model(0x2a02));
+    let _rx = rx(&f);
+    let dev = meter(&f);
+    lock(&plug.firmware).bragi.target(1).properties.insert(0xd1, vec![1]);
+    let lamp = light(&f, &enabled());
+    let noise = || lamp.options().into_iter().find(|o| o.id == "noise").unwrap();
+    assert_eq!(noise().value, OptionValue::Choice("on".into()));
+    plug.clear();
+    for (reported, expected) in [(9, "on"), (0, "off")] {
+        lock(&plug.firmware).bragi.target(1).properties.insert(0xd1, vec![reported]);
+        dev.read(&limit()).unwrap();
+        assert_eq!(noise().value, OptionValue::Choice(expected.into()));
+        assert_eq!(noise().usual, OptionValue::Choice("on".into()));
+    }
+    assert!(dev.options().is_empty());
+    assert!(lamp.options().iter().any(|o| o.id == "lights" && o.value == OptionValue::Switch(true)));
+    assert!(plug.reports().iter().all(|q| q[2] == 2));
 }
 
 #[test]
@@ -1190,6 +1334,22 @@ fn xt_sidetone_is_inverted_and_mute_takes_priority_over_profile_restore_and_manu
             assert!(lamp.options().iter().any(|o| o.id == "sidetone" && o.value == Switch(on)));
         }
     }
+}
+
+#[test]
+fn xt_mute_does_not_save_the_temporary_sidetone_override() {
+    let (f, plug) = setup(model(0x0a62));
+    lock(&plug.firmware).bragi.main().properties.insert(0x46, vec![0]);
+    let lamp = light(&f, &Options::new());
+    let dev = meter(&f);
+    plug.clear();
+    lock(&plug.firmware).bragi.main().properties.extend([(0x8e, vec![1]), (0x46, vec![1])]);
+    dev.read(&limit()).unwrap();
+    assert!(lamp.options().iter().any(|o| o.id == "sidetone" && o.value == OptionValue::Switch(true)));
+    lock(&plug.firmware).bragi.main().properties.insert(0x8e, vec![0]);
+    dev.read(&limit()).unwrap();
+    assert!(lamp.options().iter().any(|o| o.id == "sidetone" && o.value == OptionValue::Switch(false)));
+    assert!(plug.reports().iter().all(|q| q[2] == 2));
 }
 
 #[test]

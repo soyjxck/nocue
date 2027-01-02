@@ -44,7 +44,7 @@ const MAX_PICTURE_NAME: usize = 150;
 
 const DAMAGED: &str = "This backup is damaged or incomplete. Choose another one.";
 const NO_BACKUP: &str = "This is not a noCUE backup. Choose a file that ends in .nocue.";
-const DESIGN: &str = "This file holds a design for a screen, not a backup. Open it where you choose what a screen shows.";
+const DESIGN: &str = "This file holds a screen design. This version of noCUE cannot open designs yet. Choose a backup file.";
 const NEWER: &str = "This backup was made with a newer version of noCUE. Update noCUE to use it.";
 const UNREADABLE: &str = "This file cannot be read. Check that the drive is there, then try again.";
 const STOPPED: &str = "Stopped. Nothing has changed.";
@@ -232,7 +232,7 @@ fn write(
     let head = Head { version: VERSION, made, program: env!("CARGO_PKG_VERSION").into(), matched_cooling: Vec::new() };
     put(Kind::Head, &[&json(serde_json::to_vec(&head))?])?;
     put(Kind::Settings, &[Rules.to_json(config).as_bytes()])?;
-    match &shared.keys {
+    match shared.keys.get() {
         Some(keys) => put(Kind::Keys, &[&json(serde_json::to_vec(&*keys.jobs()))?])?,
         None => saved.problems.push("What your keys do could not be read, so it is not in the backup.".into()),
     }

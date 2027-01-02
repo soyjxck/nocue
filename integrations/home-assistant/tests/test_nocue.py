@@ -4,6 +4,7 @@
 from io import BytesIO
 import json
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from fakes import (
@@ -259,6 +260,29 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         ids = [s._attr_unique_id for s in entities["sensor"]]
         self.assertEqual(len(ids), len(set(ids)))
 
+    async def test_scene_waits_for_effective_profile_outside_lock_and_skips_refresh_cooldown(self):
+        data = fixture()
+        session = Session(Response(data), Response({"ok": True}))
+        entry, entities = await self._setup(session, allow_control=True, poll_seconds=300)
+        coordinator = entry.runtime_data
+        study = next(s for s in entities["scene"] if s.name == "Study")
+
+        async def publish(seconds):
+            self.assertEqual(seconds, 2.5)
+            self.assertFalse(coordinator._lock.locked())
+            self.assertEqual([c[0] for c in session.calls], ["GET", "POST"])
+            self.assertFalse(study.extra_state_attributes["active"])
+            data["scenes"][-1]["active"] = True
+            data["profile"] = "quiet"
+            session.responses.append(Response(data))
+
+        with patch("asyncio.sleep", side_effect=publish), patch.object(coordinator, "async_request_refresh") as throttled:
+            await study.async_activate()
+            throttled.assert_not_called()
+        self.assertTrue(study.extra_state_attributes["active"])
+        self.assertEqual(coordinator.data.sensors["active_scenes"].value, 3)
+        self.assertEqual(coordinator.data.sensors["profile"].value, "quiet")
+
     async def test_controls_follow_live_state_and_send_one_command_each(self):
         data = fixture()
         initial = data | {"controls": None, "scenes": [], "preset": None}
@@ -287,7 +311,12 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             (clear.async_press, (), {"id": None}),
         ]:
             session.responses.extend([Response({"ok": True}), Response(data)])
-            await action(*args)
+            with patch("asyncio.sleep") as delay:
+                await action(*args)
+                if "id" in expected or "profile" in expected:
+                    delay.assert_awaited_once_with(2.5)
+                else:
+                    delay.assert_not_called()
             self.assertEqual(json.loads(session.calls[-2][2]["data"]), expected)
             self.assertEqual(session.calls[-1][0], "GET")
         self.assertEqual(brightness.native_value, 64)  # No optimistic updates

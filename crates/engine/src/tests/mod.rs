@@ -98,7 +98,7 @@ pub const DEVICE: &str = "cooler:TEST";
 
 /// The cooler of these tests, or one with other channels.
 pub fn controlled(channels: &[CoolingChannel]) -> Controlled<'_> {
-    Controlled { device_id: DEVICE, channels, has_coolant: true }
+    Controlled { device_id: DEVICE, channels, has_coolant: true, self_driving: false }
 }
 
 pub struct Rig {
@@ -275,10 +275,16 @@ impl Any {
     }
 
     pub fn rule(&mut self) -> ChannelRule {
+        let (kind, target_rpm) = match self.below(10) {
+            0 | 1 => (RuleKind::Fixed, None),
+            2 => (RuleKind::Rpm, self.one(&[None, Some(0), Some(299), Some(300), Some(6000), Some(6001), Some(u16::MAX)])),
+            3 | 4 => (RuleKind::Rpm, Some(300 + self.below(5701) as u16)),
+            _ => (RuleKind::Curve, None),
+        };
         ChannelRule {
-            kind: if self.chance(0.75) { RuleKind::Curve } else { RuleKind::Fixed },
+            kind,
             fixed_percent: self.percent(),
-            target_rpm: None,
+            target_rpm,
             sensor_id: self.sensor(),
             points: self.many(9, |any| CurvePoint::new(any.temperature(), any.percent())),
         }

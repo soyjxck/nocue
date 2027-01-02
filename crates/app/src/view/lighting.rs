@@ -508,6 +508,16 @@ pub(super) fn well(
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let anchor = bounds.clone();
         let outside = choose.clone();
+        // The input menu can extend beyond the picker. Listen below both
+        // occluding layers, leaving ordinary page controls clickable.
+        let viewport = window.viewport_size();
+        let background = gpui::anchored().position(point(px(0.), px(0.))).child(
+            div().w(viewport.width).h(viewport.height).on_any_mouse_down(move |event, _, _| {
+                if !anchor.get().contains(&event.position) {
+                    outside(-1);
+                }
+            }),
+        );
         let popup = div()
             .id("colour-picker")
             .role(Role::Dialog)
@@ -518,11 +528,6 @@ pub(super) fn well(
             .occlude()
             .rounded(px(21.))
             .shadow_lg()
-            .on_mouse_down_out(move |event, _, _| {
-                if !anchor.get().contains(&event.position) {
-                    outside(-1);
-                }
-            })
             .child(content);
         let (from, to) = if lighting.is_some() {
             (gpui::Anchor::TopRight, gpui::Anchor::BottomRight)
@@ -551,6 +556,7 @@ pub(super) fn well(
                 }
             })
             .child(chip)
+            .child(gpui::deferred(background).priority(1))
             .child(gpui::deferred(panel).priority(2))
             .into_any_element()
     })

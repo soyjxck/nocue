@@ -18,26 +18,20 @@ use gpu::{Gpu, Graphics, Metric};
 #[allow(unsafe_code)]
 mod native;
 
-/// Probe optional libraries once. Keep separate providers so a driver reset affects only its own readings.
+/// Isolate potentially blocking drivers from the host's sensor loop.
 pub fn sensor_sources() -> Vec<Box<dyn SensorSource>> {
     let mut providers: Vec<Box<dyn SensorSource>> =
         vec![Box::new(Load { times: pawn::cpu_times, memory: pawn::memory_load, previous: None })];
     if let Some(clock) = Clock::new() {
         providers.push(Box::new(clock));
     }
-    if pawn::sensor_access() {
-        providers.push(Box::new(Retry::new(Processor::open)));
-        if let Some(source) = dimms::Dimms::open() {
-            providers.push(Box::new(source));
-        }
+    providers.push(Box::new(Retry::new(Processor::open)));
+    if let Some(source) = dimms::Dimms::open() {
+        providers.push(Box::new(source));
     }
-    let after_nvidia = gpu::register(&mut providers, 1, native::Nvidia::load);
-    let after_amd = gpu::register(&mut providers, after_nvidia, native::Radeon::load);
-    let next = gpu::register(&mut providers, after_amd, native::Intel::load);
-    // Vendor APIs and Windows may enumerate the same boards in different orders.
-    // Append only vendors with no native provider, keeping all existing IDs.
-    let covered = [(0x10de, after_nvidia > 1), (0x1002, after_amd > after_nvidia), (0x8086, next > after_amd)];
-    providers.push(Box::new(wddm::Windows::new(next, covered, native::adapters)));
+    if let Some(graphics) = gpu::start() {
+        providers.push(Box::new(graphics));
+    }
     if let Some(drives) = storage::Drives::start() {
         providers.push(Box::new(drives));
     }
@@ -146,7 +140,9 @@ impl<S: SensorSource, F: FnMut() -> Option<S>> Retry<S, F> {
         if self.source.is_none() && now.saturating_duration_since(self.last_try) >= Duration::from_secs(15) {
             self.last_try = now;
             self.source = (self.open)();
-            self.info = self.source.as_ref().map_or_else(Vec::new, SensorSource::sensors);
+            if let Some(source) = &self.source {
+                self.info = source.sensors();
+            }
         }
         let Some(source) = self.source.as_mut() else { return };
         source.read_into(values);
@@ -156,7 +152,7 @@ impl<S: SensorSource, F: FnMut() -> Option<S>> Retry<S, F> {
             self.silent += 1;
             if self.silent == 30 {
                 self.source = None;
-                self.info.clear();
+                // The combined temperature needs to see that a known component is missing.
                 self.last_try = now;
                 self.silent = 0;
             }

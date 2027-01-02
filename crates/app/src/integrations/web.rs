@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tiny loopback-only dashboard. No filesystem routes or general IPC proxy.
-use super::{Connection, Snapshot};
+use super::{Connection, REQUEST_TIMEOUT, Snapshot};
 use nocue_core::{
     ipc::{Adjustment, Request},
     state::SystemState,
@@ -9,9 +9,10 @@ use nocue_engine::public::controls::{ZoneAction, profiles};
 use serde_json::Value;
 use std::{
     io::{self, Read, Write},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
+pub(super) const MAX_CLIENTS: usize = 8;
 const HOST: &str = "127.0.0.1:6744";
 const ORIGIN: &str = "http://127.0.0.1:6744";
 const JSON: &str = "application/json";
@@ -20,6 +21,7 @@ const MAX_HEAD: usize = 8192;
 struct Query<'a> {
     path: &'a str,
     body: usize,
+    expect_continue: bool,
 }
 
 // Only the dashboard is allowed to send browser writes. A local script can
@@ -37,6 +39,7 @@ fn parse(head: &str) -> Option<Query<'_>> {
     let mut length = None;
     let mut json = false;
     let mut action = false;
+    let mut expect_continue = false;
     for line in lines {
         let (key, val) = line.split_once(':')?;
         if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
@@ -51,6 +54,7 @@ fn parse(head: &str) -> Option<Query<'_>> {
                 length = Some(value.parse::<usize>().ok()?)
             }
             "content-type" if !json && value.eq_ignore_ascii_case(JSON) => json = true,
+            "expect" if !expect_continue && value.eq_ignore_ascii_case("100-continue") => expect_continue = true,
             "x-nocue"
                 if !action
                     && matches!(
@@ -71,9 +75,9 @@ fn parse(head: &str) -> Option<Query<'_>> {
     }
     let body = length.unwrap_or_default();
     match method {
-        "GET" if body == 0 => Some(Query { path, body }),
+        "GET" if body == 0 && !expect_continue => Some(Query { path, body, expect_continue }),
         "POST" if (1..=if path == "/api/studio" { super::studio::MAX_BYTES } else { 512 }).contains(&body) && origin && json && action => {
-            Some(Query { path, body })
+            Some(Query { path, body, expect_continue })
         }
         _ => None,
     }
@@ -149,10 +153,10 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
     let mut raw = [0; MAX_HEAD + 512];
     let mut used = 0;
     let end = loop {
-        if used >= MAX_HEAD || cx.stopped() || start.elapsed() > Duration::from_secs(2) {
+        if used >= MAX_HEAD {
             return Ok(());
         }
-        let n = stream.read(&mut raw[used..])?;
+        let n = cx.read_chunk(stream, &mut raw[used..], start)?;
         if n == 0 {
             return Ok(());
         }
@@ -170,6 +174,12 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
     if received > request.body {
         return send(stream, "400 Bad Request", JSON, b"{}");
     }
+    // Windows PowerShell waits for this before sending the JSON. Only
+    // acknowledge a validated POST, and omit the interim reply for eager clients.
+    if request.expect_continue && received == 0 {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        stream.flush()?;
+    }
     // Only allocate a full frame after checking the host, origin, path and length.
     let mut frame;
     let rest = if request.body > rest.len() {
@@ -182,7 +192,7 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
     if received < request.body {
         cx.fill(stream, &mut rest[received..request.body], start)?;
     }
-    if cx.stopped() || start.elapsed() > Duration::from_secs(2) {
+    if cx.stopped() || start.elapsed() >= REQUEST_TIMEOUT {
         return Ok(());
     }
     let snapshot = cx.snapshot();
@@ -196,6 +206,7 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
         ),
         "/studio" | "/studio/" => ok(stream, "text/html; charset=utf-8", include_bytes!("studio/index.html")),
         "/studio/core.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("studio/core.js")),
+        "/studio/clock.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("studio/clock.js")),
         "/studio/studio.js" => ok(stream, "text/javascript; charset=utf-8", include_bytes!("studio/studio.js")),
         "/studio/style.css" => ok(stream, "text/css; charset=utf-8", include_bytes!("studio/style.css")),
         "/api/studio" => {
@@ -210,7 +221,7 @@ pub(super) fn handle(cx: &Connection, stream: &mut (impl Read + Write)) -> io::R
             };
             for request in requests {
                 if cx.stopped()
-                    || start.elapsed() > Duration::from_secs(2)
+                    || start.elapsed() >= REQUEST_TIMEOUT
                     || cx.snapshot().current().is_none()
                     || cx.service.call(request, None).is_err()
                 {
@@ -286,6 +297,7 @@ mod tests {
             "POST /api/scene HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nContent-Length: 11\r\nContent-Type: application/json\r\nX-noCUE: scene"
         );
         assert_eq!(parse(&text).unwrap().body, 11);
+        assert!(parse(&format!("{text}\r\nExpect: 100-Continue")).unwrap().expect_continue);
         for bad in [
             text.replace(HOST, "example.org"),
             text.replace(ORIGIN, "null"),
@@ -294,6 +306,10 @@ mod tests {
             format!("{text}\r\nContent-Length: 11"),
             format!("{text}\r\nTransfer-Encoding: chunked"),
             format!("{text}\r\nSec-Fetch-Site: cross-site"),
+            format!("{text}\r\nExpect: other"),
+            format!("{text}\r\nExpect: 100-continue, other"),
+            format!("{text}\r\nExpect: 100-continue\r\nexpect: 100-continue"),
+            format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nExpect: 100-continue"),
         ] {
             assert!(parse(&bad).is_none());
         }

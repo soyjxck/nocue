@@ -95,6 +95,14 @@ enum Library {
 struct Wish {
     /// Whose window the dialog would belong to.
     owner: Option<WindowId>,
+    target: Destination,
+}
+
+/// The destination is fixed before opening a picker or starting a background upload.
+#[derive(PartialEq, Eq)]
+struct Destination {
+    scene: Option<String>,
+    device: Option<String>,
 }
 
 #[derive(Default)]
@@ -152,6 +160,10 @@ impl ScreenPage {
         cx.core.session.change_screen(target.as_deref(), pace, now, change);
     }
 
+    fn destination(&self, session: &Session) -> Destination {
+        Destination { scene: session.screen_scene().map(|scene| scene.id.clone()), device: self.target(session) }
+    }
+
     /// Whether pictures are on their way into the library.
     pub fn is_adding(&self) -> bool {
         self.is_adding
@@ -188,7 +200,7 @@ impl ScreenPage {
         let Some((face, ..)) = FACES.iter().find(|f| f.1 == id) else { return };
         self.wish = None;
         if *face == ScreenFace::Image && self.library != Library::Known {
-            self.wish = Some(Wish { owner });
+            self.wish = Some(Wish { owner, target: self.destination(&cx.core.session) });
             return;
         }
         if *face == ScreenFace::Image && self.tiles.is_empty() {
@@ -259,16 +271,21 @@ impl ScreenPage {
     /// Opens Windows' own dialog. The window stays alive behind it.
     pub fn choose_files(&mut self, cx: &mut Cx<'_>, owner: Option<WindowId>) {
         let desk = cx.core.desk.clone();
+        let target = self.destination(&cx.core.session);
         cx.core.mail.run(
             move || desk.choose_pictures(owner),
-            |app, files| match files {
-                Ok(files) => app.screen(|page, cx| page.add_files(cx, files)),
+            move |app, files| match files {
+                Ok(files) => app.screen(|page, cx| page.add_for(cx, files, target)),
                 Err(problem) => app.complain(problem),
             },
         );
     }
 
     pub fn add_files(&mut self, cx: &mut Cx<'_>, files: Vec<PathBuf>) {
+        self.add_for(cx, files, self.destination(&cx.core.session));
+    }
+
+    fn add_for(&mut self, cx: &mut Cx<'_>, files: Vec<PathBuf>, target: Destination) {
         self.is_drop_target = false;
         if files.is_empty() || self.is_adding || !cx.core.session.can_change() {
             return;
@@ -277,19 +294,20 @@ impl ScreenPage {
         let (service, loader) = (cx.core.parts.service.clone(), cx.core.parts.media.clone());
         cx.core.mail.run(
             move || Ok(add(&*service, &*loader, &files)),
-            |app, added| {
+            move |app, added| {
                 let added = added.unwrap_or_else(|problem| Added { last: None, problems: vec![problem] });
-                app.screen(|page, cx| page.files_added(cx, added));
+                app.screen(|page, cx| page.files_added(cx, target, added));
             },
         );
     }
 
-    fn files_added(&mut self, cx: &mut Cx<'_>, Added { last, problems }: Added) {
+    fn files_added(&mut self, cx: &mut Cx<'_>, target: Destination, Added { last, problems }: Added) {
         self.is_adding = false;
         self.forget_library();
         if let Some(added) = last {
             // Somebody who adds a picture wants to see it.
-            self.change(cx, Pace::Click, |c| {
+            let now = cx.now();
+            cx.core.session.change_screen_for(target.scene.as_deref(), target.device.as_deref(), Pace::Click, now, |c| {
                 c.face = ScreenFace::Image;
                 c.media_id = Some(added);
                 c.framing = Framing::default();
@@ -308,22 +326,14 @@ impl ScreenPage {
         let (id, next) = (tile.item.id.clone(), self.tiles.iter().map(|t| &t.item.id).find(|id| Some(*id) != shown.as_ref()).cloned());
         let text = "It's removed from noCUE. The file you added it from stays where it is.";
         cx.shell.ask(Question::new(format!("Delete {}?", short_name(&tile.item.name)), text, "Delete", move |app| {
-            app.call(Request::DeleteMedia { id: id.clone() }, move |app, answer| {
-                app.screen(|page, cx| match answer {
-                    Err(reason) => cx.shell.complain(format!("The picture couldn't be deleted. {reason}")),
-                    Ok(_) => {
-                        page.forget_library();
-                        // Every screen that showed it needs another one.
-                        let session = &mut cx.core.session;
-                        let all: Vec<Option<String>> = std::iter::once(None).chain(session.own_screens().cloned().map(Some)).collect();
-                        let now = (cx.core.clock.now)();
-                        for screen in all {
-                            if session.screen_of(screen.as_deref()).is_some_and(|c| c.media_id.as_ref() == Some(&id)) {
-                                session.change_screen(screen.as_deref(), Pace::Click, now, |c| c.media_id.clone_from(&next));
-                            }
-                        }
-                    }
-                });
+            app.call(Request::DeleteMedia { id: id.clone() }, move |app, answer| match answer {
+                Err(reason) => app.complain(format!("The picture couldn't be deleted. {reason}")),
+                Ok(Response::Done) => {
+                    let now = app.core.now();
+                    app.core.session.replace_picture(&id, next, now);
+                    app.screen(|page, _| page.forget_library());
+                }
+                Ok(_) => app.complain("The service didn't confirm that the picture was deleted."),
             });
         }));
     }
@@ -370,6 +380,7 @@ impl ScreenPage {
         self.draw_next_thumbnail(cx);
         if let Some(wish) = self.wish.take()
             && cx.shell.page == Page::Screen
+            && self.destination(&cx.core.session) == wish.target
         {
             self.choose_face(cx, "picture", wish.owner);
         }
@@ -651,4 +662,55 @@ fn read(loader: &dyn MediaLoader, path: &Path) -> Result<Vec<u8>, String> {
     let file = std::fs::read(path).map_err(cant_open)?;
     loader.inspect(&file, &Stop::new())?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        demo::{data, service::Case},
+        logic::session::Whose,
+        tests::scene,
+    };
+
+    #[test]
+    fn finishing_an_upload_targets_the_original_scene_and_screen() {
+        let demo = scene(Case::Normal);
+        demo.service.set_config(|c| {
+            c.scenes = data::scenes();
+            c.scenes[0].screens.insert("hub".into(), ScreenConfig::default());
+            c.scenes[0].screens.insert("block".into(), ScreenConfig::default());
+        });
+        demo.catch_up();
+        let before = demo.service.config();
+        demo.act(|app| {
+            app.go_to(Page::Screen);
+            app.core.session.set_whose(Whose::Scene("night".into()));
+            app.screen(|page, cx| {
+                page.choose_screen("hub");
+                let target = page.destination(&cx.core.session);
+                page.choose_screen("block");
+                cx.core.session.set_whose(Whose::Now);
+                let added = Added { last: Some(format!("{:032x}", 1)), problems: vec![] };
+                page.files_added(cx, target, added);
+            });
+        });
+        let after = demo.service.config();
+        assert_eq!(after.screen, before.screen);
+        assert_eq!(after.scenes[0].screens["hub"].face, ScreenFace::Image);
+        assert_eq!(after.scenes[0].screens["block"], before.scenes[0].screens["block"]);
+    }
+
+    #[test]
+    fn a_missing_upload_target_does_not_change_the_usual_screen() {
+        let demo = scene(Case::Normal);
+        let before = demo.service.config();
+        demo.act(|app| {
+            app.screen(|page, cx| {
+                let target = Destination { scene: Some("gone".into()), device: None };
+                page.files_added(cx, target, Added { last: Some(format!("{:032x}", 1)), problems: vec![] });
+            })
+        });
+        assert_eq!(demo.service.config(), before);
+    }
 }

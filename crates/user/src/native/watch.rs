@@ -44,10 +44,10 @@ use super::{FRAME, class_of, each_process, handle, open, path_of, process_in_fra
 use crate::look::{Eyes, Front, Look, file_name};
 
 /// Says which of these cues are met, first at the beginning and then whenever that changes, until the answer is dropped.
-pub(crate) fn watch(cues: Vec<Cue>, tell: Box<dyn Fn(Vec<Cue>) + Send>) -> io::Result<Box<dyn Send>> {
+pub(crate) fn watch(cues: Vec<Cue>, tell: crate::user::Tell) -> io::Result<Box<dyn Send>> {
     let over = Arc::new(Event::new()?);
     let watch = Watch(over.clone());
-    thread::Builder::new().name("noCUE scenes".into()).spawn(move || keep_watch(cues, &over, &*tell))?;
+    thread::Builder::new().name("noCUE scenes".into()).spawn(move || keep_watch(cues, &over, tell))?;
     Ok(Box::new(watch))
 }
 
@@ -79,7 +79,7 @@ fn is_set(waited: HANDLE) -> bool {
     unsafe { WaitForSingleObject(waited, 0) == WAIT_OBJECT_0 }
 }
 
-fn keep_watch(cues: Vec<Cue>, over: &Event, tell: &dyn Fn(Vec<Cue>)) {
+fn keep_watch(cues: Vec<Cue>, over: &Event, tell: crate::user::Tell) {
     let has = |wanted: fn(&Cue) -> bool| cues.iter().any(wanted);
     let has_front = has(|cue| matches!(cue, Cue::Front(_)));
     // Whatever cannot be had is left out: the other cues are still worth something.
@@ -90,7 +90,7 @@ fn keep_watch(cues: Vec<Cue>, over: &Event, tell: &dyn Fn(Vec<Cue>)) {
     let mut desktop = Desktop::default();
     let mut look = Look::new(cues, is_locked(), start.elapsed(), &mut desktop);
     let mut told = look.met();
-    tell(told.clone());
+    tell(told.clone(), &desktop.started(&told, look.waits_for()));
     // The one in front, if anybody has to know when it ends.
     let mut in_front: Option<(u32, Option<OwnedHandle>)> = None;
     loop {
@@ -123,7 +123,7 @@ fn keep_watch(cues: Vec<Cue>, over: &Event, tell: &dyn Fn(Vec<Cue>)) {
         let met = look.met();
         if met != told {
             told = met;
-            tell(told.clone());
+            tell(told.clone(), &[]);
         }
     }
 }
@@ -311,6 +311,42 @@ enum Process {
         process: Option<OwnedHandle>,
     },
     Other,
+}
+
+fn created(process: &OwnedHandle) -> Option<u64> {
+    use windows::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+    let [made, ended, kernel, user] = &mut [FILETIME::default(); 4];
+    // SAFETY: the process handle stays open and all four outputs are distinct and live for this call.
+    unsafe { GetProcessTimes(handle(process), made, ended, kernel, user) }.ok()?;
+    let ticks = u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime);
+    // FILETIME counts 100 ns since 1601. Moment counts ms since 1970.
+    (ticks / 10_000).checked_sub(11_644_473_600_000)
+}
+
+impl Desktop {
+    fn started(&self, met: &[Cue], front: Option<u32>) -> Vec<(Cue, u64)> {
+        let foreground = front.and_then(|id| open(id, PROCESS_QUERY_LIMITED_INFORMATION)).as_ref().and_then(created);
+        let running: Vec<_> = self
+            .known
+            .values()
+            .filter_map(|process| match process {
+                Process::Wanted { path, process: Some(process) } => Some((path, created(process)?)),
+                _ => None,
+            })
+            .collect();
+        met.iter()
+            .filter_map(|cue| {
+                let at = match cue {
+                    Cue::Front(_) => foreground,
+                    Cue::Running(name) => {
+                        running.iter().filter(|(path, _)| nocue_core::scene::is_meant(name, path)).map(|(_, at)| *at).min()
+                    }
+                    _ => None,
+                }?;
+                Some((cue.clone(), at))
+            })
+            .collect()
+    }
 }
 
 /// How many lists later everybody is looked at again. The number of one that has ended may belong to another program by now.

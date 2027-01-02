@@ -270,7 +270,9 @@ fn next_change_follows_the_readings() {
     assert_eq!(next(&r, 101.0, 30.0, -9.0), ms(1000)); // or from the future
     assert_eq!(next(&r, 102.0, 45.0, 0.3), ms(33));
     render(&mut r, 102.0, 45.0);
-    assert_eq!(next(&r, 102.0, 45.0, 0.3), ms(33));
+    assert_eq!(next(&r, 102.0, 45.0, 0.3), ms(100));
+    assert_eq!(next(&r, 102.04, 45.0, 0.3), ms(60));
+    assert_eq!(next(&r, 102.1, 45.0, 0.3), ms(100));
     render(&mut r, 102.7, 45.0);
     assert!(next(&r, 102.7, 45.0, 0.3) > ms(500));
     // A move of a tenth of a degree is one or two steps, not twenty frames.
@@ -293,6 +295,29 @@ fn next_change_follows_the_readings() {
     assert!((ms(100)..=ms(1020)).contains(&r.next_change(&nothing)));
     let clock = face(ScreenFace::Clock);
     r.render_jpeg(&ScreenInput { config: &clock, ..nothing });
+}
+
+#[test]
+fn a_device_reading_takes_at_most_three_new_jpegs_even_with_extra_wakeups() {
+    let (mut device, mut preview) = (Renderer::new(), Renderer::new());
+    let shot = |seconds, cpu| at(face(ScreenFace::Dual), seconds, &[(COOLANT, 33.), (ids::CPU_TEMPERATURE, cpu)]);
+    let first = shot(0., 50.);
+    let mut last = device.render_jpeg(&first.input());
+    preview.render_pixels(&first.input());
+    let mut next = shot(1., 53.);
+    preview.render_pixels(&next.input());
+    assert_eq!(preview.next_change(&next.input()), Duration::from_millis(33));
+    let mut changes = vec![];
+    for ms in (0..=600).step_by(10) {
+        next.time = Duration::from_millis(1000 + ms);
+        let jpeg = device.render_jpeg(&next.input());
+        if !Arc::ptr_eq(&last, &jpeg) {
+            changes.push(ms);
+            last = jpeg;
+        }
+    }
+    assert_eq!(changes, [100, 200, 300]);
+    assert_eq!(last, Renderer::new().render_jpeg(&next.input()));
 }
 
 #[test]
@@ -357,6 +382,13 @@ fn an_animation_with_a_reading_is_drawn_again_only_when_the_number_changes() {
     assert!(Arc::ptr_eq(&first, &frame(0.241, 33.3))); // still 33
     assert_eq!(first, frame(12.001, 41.0)); // the glide starts from what was there
     assert_ne!(first, frame(24.001, 41.0));
+    frame(36.001, 33.1);
+    assert!(Arc::ptr_eq(&first, &frame(48.001, 33.1)), "the earlier number is back");
+    // At the same instant, a new reading is shown immediately.
+    for value in 50..80 {
+        frame(48.001, f64::from(value));
+    }
+    assert_eq!(Arc::strong_count(&first), 1, "old readings must be evicted");
 }
 
 #[test]

@@ -116,22 +116,13 @@ fn home_puts_a_stopped_pump_before_everything_else() {
 }
 
 #[test]
-fn closing_icue_asks_first() {
+fn quitting_icue_is_left_to_the_owner() {
     let s = scene(Case::IcueRunning);
-    let (home, question) = (s.data::<HomeData>(), s.data::<QuestionData>());
+    let home = s.data::<HomeData>();
     assert_eq!((home.get_temperatures().row_count(), s.data::<StageData>().get_parts().row_count()), (0, 0));
+    assert!(home.get_status().text.contains("choose Quit"));
     home.invoke_fix_status(false);
-    assert!(question.get_open());
-    question.invoke_refused();
-    assert!(!question.get_open() && s.service.take_asked().is_empty());
-    home.invoke_fix_status(false);
-    question.invoke_accepted();
-    assert_eq!(s.service.take_asked(), [Request::CloseIcue]);
-    // When that fails, it says what to do instead.
-    s.service.refuse(Some("Access denied."));
-    home.invoke_fix_status(false);
-    question.invoke_accepted();
-    assert!(s.notice().contains("choose Quit"), "{}", s.notice());
+    assert!(!s.data::<QuestionData>().get_open() && s.service.take_asked().is_empty());
 }
 
 #[test]
@@ -858,33 +849,63 @@ fn a_picture_that_is_gone_says_so_and_nothing_else_breaks() {
 
 // Settings
 
+#[derive(Default)]
+struct Clipboard(Mutex<String>);
+impl crate::parts::Desk for Clipboard {
+    fn starts_with_windows(&self) -> bool {
+        false
+    }
+    fn set_starts_with_windows(&self, _: bool) -> bool {
+        false
+    }
+    fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Result<Vec<std::path::PathBuf>, String> {
+        Ok(Vec::new())
+    }
+    fn copy(&self, text: &str) -> bool {
+        *self.0.lock().expect("nobody panics here") = text.into();
+        true
+    }
+    fn open_licence(&self) -> bool {
+        false
+    }
+    fn notify(&self, _: &crate::logic::alarms::Order) -> bool {
+        false
+    }
+    fn notifications(&self) -> Notifications {
+        Notifications::NotInStartMenu
+    }
+}
+
+#[test]
+fn copied_readings_distinguish_the_demo_from_a_service_without_integrations() {
+    let folder = Folder::new("observations");
+    let s = on(Case::Normal, Page::Settings);
+    let clipboard = Arc::new(Clipboard::default());
+    let theirs = clipboard.clone();
+    s.act(move |app| {
+        app.core.desk = theirs;
+        app.core.integrations.available = true;
+    });
+    let source = || {
+        s.data::<SettingsData>().invoke_copy_observations();
+        s.catch_up();
+        let mut text = clipboard.0.lock().unwrap();
+        let report: serde_json::Value = serde_json::from_str(&text).expect("copied readings");
+        text.clear();
+        report["source"].clone()
+    };
+    assert_eq!(source(), "simulation");
+    let user = Arc::new(nocue_user::User::start_in(s.service.clone(), folder.0.clone()));
+    s.act(move |app| {
+        app.core.keys.attach(Some(user));
+        app.core.integrations.available = false;
+    });
+    let fake = cfg!(debug_assertions) && std::env::var("NOCUE_PIPE").is_ok();
+    assert_eq!(source(), if fake { "simulation" } else { "service" });
+}
+
 #[test]
 fn diagnostics_hold_no_names() {
-    struct Clipboard(Mutex<String>);
-    impl crate::parts::Desk for Clipboard {
-        fn starts_with_windows(&self) -> bool {
-            false
-        }
-        fn set_starts_with_windows(&self, _: bool) -> bool {
-            false
-        }
-        fn choose_pictures(&self, _: Option<crate::desktop::WindowId>) -> Result<Vec<std::path::PathBuf>, String> {
-            Ok(Vec::new())
-        }
-        fn copy(&self, text: &str) -> bool {
-            *self.0.lock().expect("nobody panics here") = text.into();
-            true
-        }
-        fn open_licence(&self) -> bool {
-            false
-        }
-        fn notify(&self, _: &crate::logic::alarms::Order) -> bool {
-            false
-        }
-        fn notifications(&self) -> Notifications {
-            Notifications::NotInStartMenu
-        }
-    }
     let s = on(Case::Normal, Page::Settings);
     let clipboard = Arc::new(Clipboard(Mutex::default()));
     let theirs = clipboard.clone();
@@ -895,9 +916,21 @@ fn diagnostics_hold_no_names() {
     let system = if cfg!(windows) { "\nwindows build " } else { "\nlinux " };
     assert!(copied.contains("nocue 0.1.0") && copied.contains(system), "{copied}");
     assert!(copied.contains("\nnotifications not available"), "{copied}");
-    for name in ["USERNAME", "COMPUTERNAME"].into_iter().filter_map(|n| std::env::var(n).ok()) {
-        assert!(!copied.contains(&name.to_lowercase()));
+    let names = ["USERNAME", "COMPUTERNAME"].into_iter().filter_map(|n| std::env::var(n).ok());
+    #[cfg(target_os = "linux")]
+    let names = names
+        .chain(["USER", "LOGNAME"].into_iter().filter_map(|n| std::env::var(n).ok()))
+        .chain(std::env::var_os("HOME").and_then(|home| std::path::Path::new(&home).file_name()?.to_str().map(str::to_owned)))
+        .chain(std::fs::read_to_string("/proc/sys/kernel/hostname").ok());
+    let mut checked = false;
+    for name in names.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+        // A short login can also be part of a word like "installed".
+        assert!(!copied.match_indices(&name).any(|(i, _)| {
+            !copied[..i].ends_with(char::is_alphanumeric) && !copied[i + name.len()..].starts_with(char::is_alphanumeric)
+        }));
+        checked = true;
     }
+    assert!(checked, "no account or host name to check");
     // What Windows refuses is explained as well.
     s.data::<SettingsData>().invoke_set_starts_with_windows(true);
     assert!(s.notice().contains("Task Manager") && !s.data::<SettingsData>().get_starts_with_windows());

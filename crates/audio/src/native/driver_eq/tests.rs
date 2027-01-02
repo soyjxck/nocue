@@ -70,6 +70,32 @@ impl Driver for Fake {
 }
 
 #[test]
+fn confirmed_windows_session_end_stops_the_audition_and_restores_both_channels() {
+    use super::super::{WM_ENDSESSION, WM_QUERYENDSESSION, WPARAM, session_message};
+    let fake = Fake::new(false);
+    let original = fake.read(0).unwrap();
+    let interrupted = Cell::new(false);
+    let end = || interrupted.set(true);
+    let changed = audition(
+        &fake,
+        GAINS,
+        |_| Ok(true),
+        || {
+            assert_ne!(fake.read(0)?, original);
+            assert_eq!(session_message(WM_QUERYENDSESSION, WPARAM(0), end).unwrap().0, 1);
+            assert_eq!(session_message(WM_ENDSESSION, WPARAM(0), end).unwrap().0, 0);
+            assert!(!interrupted.get());
+            assert_eq!(session_message(WM_ENDSESSION, WPARAM(1), end).unwrap().0, 0);
+            assert!(interrupted.get());
+            Ok(())
+        },
+    );
+    assert_eq!(changed, Ok(true));
+    assert_eq!(fake.read(0).unwrap(), original);
+    assert_eq!(fake.writes.borrow().len(), 4);
+}
+
+#[test]
 fn curve_uses_log_frequency_actual_centres_and_downward_steps() {
     let range = StereoRange::new([RANGE; 2]).unwrap();
     let mut gains = [-4.0; 10];

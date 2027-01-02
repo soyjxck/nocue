@@ -18,15 +18,11 @@ pub(crate) use cpu::Processor;
 use cpu::average_clock;
 #[cfg(test)]
 pub(crate) use cpu::package_temperature;
-pub(crate) use win::{Clock, cpu_times, firmware, memory_load};
+pub(crate) use win::{Clock, cpu_times, firmware, memory_load, sha256};
 
 /// Checks the service registration without starting anything or opening a device.
 pub fn memory_driver_installed() -> bool {
     win::installed()
-}
-
-pub(crate) fn sensor_access() -> bool {
-    memory_driver_installed() && win::administrator()
 }
 
 // CTL_CODE(41394, function, METHOD_BUFFERED, FILE_ANY_ACCESS)

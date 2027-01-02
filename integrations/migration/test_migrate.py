@@ -189,6 +189,29 @@ class BackupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "name"):
             migrate.plan(XML, converted, keys=[KEY])
 
+    def test_reimport_skips_deleted_scene_keys_without_reusing_or_replacing_them(self):
+        base = backup()
+        for _ in range(2):
+            report, parts = migrate.plan(XML, base, keys=[KEY])
+            saved = unpack_backup(b"".join(parts))
+            sid = report["new_scene"]["id"]
+            saved[b"SETT"]["scenes"][-1]["name"] = "Renamed"
+            with self.assertRaisesRegex(ValueError, "ID is already in use"):
+                migrate.plan(XML, backup(saved[b"SETT"], saved[b"KEYS"]), lights=[LIGHT])
+            base = backup(keys=saved[b"KEYS"])  # Scene deleted, assignments retained.
+            light, parts = migrate.plan(XML, base, lights=[LIGHT])
+            fresh = light["new_scene"]["id"]
+            self.assertNotEqual(fresh, sid)
+            self.assertNotIn(fresh, saved[b"KEYS"]["scenes"])
+            stale = backup({**SETTINGS, "scene": {"id": sid}}, saved[b"KEYS"])
+            self.assertEqual(migrate.plan(XML, stale, lights=[LIGHT])[0]["new_scene"]["id"], fresh)
+            self.assertEqual(unpack_backup(b"".join(parts))[b"KEYS"], saved[b"KEYS"])
+            keys, parts = migrate.plan(XML, base, keys=["K1=board/g2"])
+            self.assertEqual(keys["new_scene"]["id"], fresh)
+            restored = unpack_backup(b"".join(parts))[b"KEYS"]
+            self.assertIn("g2", restored["scenes"].pop(fresh)["board"])
+            self.assertEqual(restored, saved[b"KEYS"])
+
     def test_independent_keys_and_lighting(self):
         _, parts = migrate.plan(XML, backup(), keys=[KEY])
         self.assertNotIn("lighting", unpack_backup(b"".join(parts))[b"SETT"]["scenes"][-1])
@@ -575,6 +598,42 @@ RPM = {"id": "mine", "name": "Renamed", "fans": {"kind": "rpm", "targetRpm": 900
 
 
 class CoolingTests(unittest.TestCase):
+    def test_joiners_in_profile_and_scene_names_round_trip_but_ids_stay_strict(self):
+        for name in ("Work 👨\u200d💻", "خانه\u200cام"):
+            base = cooling_backup({**RPM, "name": name})
+            report, parts = migrate.plan(XML, base, name=name, lights=[LIGHT])
+            self.assertEqual(report["base_targets"]["cooling_profiles"]["mine"]["name"], name)
+            saved = b"".join(parts)
+            self.assertEqual(migrate.export_scene(saved)[0]["scenes"][-1]["name"], name)
+            _, portable_parts = migrate.export_scene(saved, report["new_scene"]["id"])
+            imported, _ = migrate.plan(b"".join(portable_parts), base, use_targets=True)
+            self.assertEqual(imported["new_scene"]["name"], name)
+            with self.assertRaises(ValueError):
+                migrate.plan(XML, cooling_backup({**RPM, "id": name}))
+        for invalid in ("bad\nline", "bad\u2028line", "bad\u2029line", "bad\ud800name", "x" * 61):
+            with self.assertRaises(ValueError):
+                migrate.plan(XML, backup(), name=invalid, lights=[LIGHT])
+            with self.assertRaises(ValueError):
+                migrate.plan(XML, cooling_backup({**RPM, "name": invalid}))
+
+    def test_reusing_a_migration_preserves_all_cooling_matches(self):
+        base = cooling_backup(RPM)
+        expected = []
+        for name, match in (("Desk", True), ("Game", True), ("Lights", False)):
+            options = {"curves": CURVES, "cooling_link": "C4=mine"} if match else {"lights": [LIGHT]}
+            report, parts = migrate.plan(XML, base, name=name, **options)
+            base = b"".join(parts)
+            if match:
+                expected.append(report["new_scene"]["id"])
+            self.assertEqual(unpack_backup(base)[b"HEAD"]["matchedCooling"], expected)
+
+    def test_invalid_previous_cooling_matches_are_rejected(self):
+        head = frame(b"HEAD", {"version": 1, "program": "test"})
+        for invalid in (None, "old", {}, ["missing"], ["old", "old"], [[]]):
+            bad = frame(b"HEAD", {"version": 1, "matchedCooling": invalid})
+            with self.assertRaisesRegex(ValueError, "matched cooling"):
+                Backup.read(backup().replace(head, bad))
+
     def test_rust_importer_fixture_software_only(self):
         report, parts = migrate.plan(XML, cooling_backup(RPM), curves=CURVES)
         self.assertIsNone(parts)

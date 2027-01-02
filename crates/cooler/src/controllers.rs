@@ -56,7 +56,8 @@ fn all_models_open_at_full_speed_and_handoff_with_no_unsolicited_writes() {
         let read = dev.read(&limit()).unwrap();
         assert!(read.channels.iter().all(|c| c.rpm == Some(2100)));
         if !b.has_coolant() {
-            assert_eq!((read.coolant, read.probe, read.others[0].value), (None, Some(25.0), 30.1));
+            assert_eq!((read.coolant, read.probe), (None, Some(25.0)));
+            assert!(read.others.iter().map(|v| (v.id.as_str(), v.value)).eq([("probe1", 25.0), ("probe2", 30.1)]));
             assert!(dev.channels().iter().all(|c| c.kind == ChannelKind::Pump && !c.tells_duty));
             let low = dev.channels().iter().map(|c| (c.index, 49)).collect();
             assert_eq!(dev.set_duties(&low, &limit()).unwrap_err().fault, Fault::NotAllowed);
@@ -283,14 +284,74 @@ fn duo_overrides_are_bounded_and_unknown_settings_are_ignored() {
 }
 
 #[test]
-fn bad_port_image_rolls_back_before_a_persistent_write() {
+fn bad_port_image_disables_lighting_before_a_persistent_write() {
     let (f, dev, id) = rig(0x0c56);
     dev.firmware.lock().unwrap().main().files.insert(0x1d, vec![12, 0, 255]);
     let opts = [("rgb1.leds".into(), OptionValue::Number(10))].into();
-    assert!(f.open(&id, &opts, &limit()).is_err());
+    let cooler = f.open(&id, &opts, &limit()).unwrap().unwrap();
+    assert!(cooler.clone().lights().is_none());
+    assert_eq!(cooler.read(&limit()).unwrap().channels.len(), 2);
     let mut fw = dev.firmware.lock().unwrap();
     assert_eq!(fw.main().kept_writes, 0);
-    assert_eq!(fw.main().mode, 1);
+    assert_eq!(fw.main().mode, 2);
+}
+
+#[test]
+fn probe_alias_does_not_move_on_disconnect_or_when_an_earlier_port_appears() {
+    for pid in [0x0c2a, 0x0c56] {
+        for first in [0, 1] {
+            let (family, plug, id) = rig(pid);
+            let dev = family.open(&id, &Options::new(), &limit()).unwrap().unwrap();
+            let sample = |one, two| {
+                plug.firmware.lock().unwrap().main().files.insert(0x21, vec![16, 0, 2, one, 164, 1, two, 240, 0]);
+                dev.read(&limit()).unwrap()
+            };
+            let expected = if first == 0 { 42.0 } else { 24.0 };
+            assert_eq!(sample(first, 0).probe, Some(expected));
+            assert_eq!(sample(0, 0).probe, Some(expected));
+            let loss = sample(1 - first, first);
+            assert_eq!(loss.probe, None);
+            assert_eq!(loss.others.len(), 1);
+            assert_eq!(loss.others[0].id, if first == 0 { "probe2" } else { "probe1" });
+            assert_eq!(sample(0, 0).probe, Some(expected));
+        }
+    }
+}
+
+#[test]
+fn duo_caps_detected_leds_and_explicit_zero_restores_automatic_without_touching_neighbours() {
+    let (family, plug, id) = rig(0x0c56);
+    plug.firmware.lock().unwrap().main().files.get_mut(&0x20).unwrap()[5] = 60;
+    for (saved, count) in [(None, 50), (Some(30), 30), (Some(0), 50), (Some(0), 50)] {
+        let opts = saved.map(|n| ("rgb1.leds".into(), OptionValue::Number(n))).into_iter().collect();
+        let dev = family.open(&id, &opts, &limit()).unwrap().unwrap();
+        assert_eq!(dev.clone().lights().unwrap().led_count(), count + 8);
+        assert_eq!(dev.read(&limit()).unwrap().channels.len(), 2);
+        dev.set_mode(DeviceMode::Onboard, &limit()).unwrap();
+        dev.close();
+        let mut fw = plug.firmware.lock().unwrap();
+        let target = fw.main();
+        if let Some(n) = saved {
+            assert_eq!(target.files[&0x1e], [13, 0, 2, 1, u8::from(n > 0), 1, 5]);
+            assert_eq!(target.files[&0x1d], [12, 0, 2, n as u8, 0, 8, 0]);
+            assert_eq!(target.commits, if n == 0 { 2 } else { 1 });
+        } else {
+            assert_eq!(target.kept_writes, 0);
+        }
+    }
+}
+
+#[test]
+fn invalid_xt_lighting_does_not_reject_the_cooling_ports() {
+    for corrupt in [2, 10] {
+        let (family, plug, id) = rig(0x0c2a);
+        plug.firmware.lock().unwrap().main().files.get_mut(&0x20).unwrap()[corrupt] = 255;
+        let dev = family.open(&id, &Options::new(), &limit()).unwrap().unwrap();
+        assert!(dev.clone().lights().is_none());
+        assert_eq!(dev.read(&limit()).unwrap().channels.len(), 6);
+        assert!(dev.is_unidentified_port(0));
+        assert_eq!(plug.firmware.lock().unwrap().main().kept_writes, 0);
+    }
 }
 
 #[test]

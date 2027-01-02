@@ -11,10 +11,11 @@ use std::{
 };
 
 use nocue_core::{
+    color::Rgb,
     config::{CoolingConfig, GeneralConfig, LightingConfig, NoCueConfig, ScreenConfig, ScreenFace},
     ipc::{Handler, MAX_MEDIA_BYTES, MAX_MESSAGE_BYTES, MediaItem, Reply, Request, Response, ServiceClient, ServiceEvent, ServiceInfo},
     key::{Hands, KeyChange, KeyJobs, KeyNews, Press},
-    scene::{Cue, Scene},
+    scene::{Cue, Cued, Scene},
     state::{Alert, AlertLevel, CoolingStatus, SystemState},
     store::Log,
 };
@@ -90,18 +91,20 @@ impl Log for Notes {
 
 type Before = Box<dyn Fn(&Request) + Send + Sync>;
 
-type Asked = (Arc<dyn Hands>, Vec<String>);
+type Asked<T> = (Arc<dyn Hands>, Vec<T>);
 
 /// Keeps what it is given and answers every request in its own way.
 #[derive(Default)]
 struct Service {
     config: Mutex<Arc<NoCueConfig>>,
+    loading: AtomicBool,
     state: Mutex<Arc<SystemState>>,
     pictures: Mutex<Vec<(MediaItem, Vec<u8>)>>,
     asked: Mutex<Vec<Request>>,
     before: OnceLock<Before>,
     hands: Mutex<Vec<(Arc<dyn Hands>, KeyJobs)>>,
-    cued: Mutex<Vec<Asked>>,
+    cued: Mutex<Vec<Asked<String>>>,
+    cued_since: Mutex<Vec<Asked<Cued>>>,
 }
 
 impl Service {
@@ -143,7 +146,9 @@ impl Handler for Service {
             before(&request);
         }
         match request {
-            Request::Info => (Response::Info(ServiceInfo { version: "0.1.0".into(), memory_driver_installed: true }), None),
+            Request::Info => {
+                (Response::Info(ServiceInfo { version: "0.1.0".into(), read_only: false, memory_driver_installed: true }), None)
+            }
             Request::Config => self.set(|_| {}),
             Request::SetCooling(value) => self.set(|config| config.cooling = value),
             Request::SetLighting(value) => self.set(|config| config.lighting = value),
@@ -169,10 +174,12 @@ impl Handler for Service {
             }
             Request::PauseFirmware(_) | Request::ClearFirmwarePause(_) => (Response::Done, None),
             Request::ResumeFirmware(_) => (Response::Text("1.7.12".into()), None),
-            Request::StreamZone { .. } | Request::Identify { .. } | Request::CalibrateFan { .. } | Request::CloseIcue => {
-                (Response::Done, None)
-            }
-            Request::Hands(_) | Request::Cued(_) => panic!("the pipe answers this one itself"),
+            Request::StreamZone { .. }
+            | Request::Identify { .. }
+            | Request::CalibrateFan { .. }
+            | Request::CloseIcue
+            | Request::ForgetAbsent(_) => (Response::Done, None),
+            Request::Hands(_) | Request::Cued(_) | Request::CuedSince(_) => panic!("the pipe answers this one itself"),
             Request::SetScenes(value) => self.set(|config| config.scenes = value),
             Request::SetGroups(value) => self.set(|config| config.groups = value),
             Request::ChooseScene(id) => self.set(|config| config.scene.id = id),
@@ -196,12 +203,20 @@ impl Handler for Service {
         lock(&self.config).clone()
     }
 
+    fn ready_config(&self) -> Option<Arc<NoCueConfig>> {
+        (!self.loading.load(Ordering::Acquire)).then(|| self.config())
+    }
+
     fn lend(&self, hands: Arc<dyn Hands>, jobs: KeyJobs) {
         lock(&self.hands).push((hands, jobs));
     }
 
     fn cued(&self, app: Arc<dyn Hands>, scenes: Vec<String>) {
         lock(&self.cued).push((app, scenes));
+    }
+
+    fn cued_since(&self, app: Arc<dyn Hands>, scenes: Vec<Cued>) {
+        lock(&self.cued_since).push((app, scenes));
     }
 }
 
@@ -387,7 +402,12 @@ fn every_request_arrives_and_every_client_hears_the_news() {
     type File = Option<Vec<u8>>;
     let mouse = nocue_core::firmware::FirmwareTarget { id: "mouse:test-42".into(), pid: 0x1BAC, version: "1.6.26".into() };
     let talk: Vec<(Request, File, Response, File)> = vec![
-        (Request::Info, None, Response::Info(ServiceInfo { version: "0.1.0".into(), memory_driver_installed: true }), None),
+        (
+            Request::Info,
+            None,
+            Response::Info(ServiceInfo { version: "0.1.0".into(), read_only: false, memory_driver_installed: true }),
+            None,
+        ),
         (Request::Config, None, Response::Config(NoCueConfig::default()), None),
         (Request::SetCooling(cooling), None, one, None),
         (Request::SetLighting(lighting), None, two, None),
@@ -407,6 +427,7 @@ fn every_request_arrives_and_every_client_hears_the_news() {
         (Request::CalibrateFan { fan: Some("a/b".into()) }, None, Response::Done, None),
         (Request::CalibrateFan { fan: None }, None, Response::Done, None),
         (Request::CloseIcue, None, Response::Done, None),
+        (Request::ForgetAbsent("retired".into()), None, Response::Done, None),
         (Request::PauseFirmware(mouse.clone()), None, Response::Done, None),
         (Request::ResumeFirmware(mouse.clone()), None, Response::Text("1.7.12".into()), None),
         (Request::ClearFirmwarePause(mouse.clone()), None, Response::Done, None),
@@ -582,6 +603,62 @@ fn nobody_hears_about_old_settings_after_the_answer_to_a_change() {
 }
 
 #[test]
+fn startup_sends_state_but_waits_for_the_saved_configuration() {
+    let (name, service) = (new_name(), Service::new());
+    service.loading.store(true, Ordering::Release);
+    let _server = serve(&name, &service);
+    let mut raw = Raw::connect(&name);
+    let (kind, _, _) = wire::read_message(&mut raw.0.reader, LONG, LONG).unwrap();
+    assert_eq!(kind, Kind::State);
+    service.set(|config| config.lighting.brightness = 17);
+    service.loading.store(false, Ordering::Release);
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < LONG, "saved settings never arrived");
+        let (kind, text, _) = wire::read_message(&mut raw.0.reader, LONG, LONG).unwrap();
+        if kind == Kind::Config {
+            assert_eq!(serde_json::from_slice::<NoCueConfig>(&text).unwrap().lighting.brightness, 17);
+            break;
+        }
+        assert_eq!(kind, Kind::State);
+    }
+}
+
+#[test]
+fn a_late_reply_does_not_hide_a_newer_configuration() {
+    struct Racing(Arc<Service>, Gate);
+    impl Handler for Racing {
+        fn handle(&self, _: Request, _: Option<Vec<u8>>) -> Reply {
+            let first = self.0.set(|config| config.lighting.brightness = 11);
+            self.0.set(|config| config.lighting.brightness = 77);
+            // Wait for the pusher to observe the second save while holding the writer lock.
+            self.1.pass();
+            first
+        }
+        fn config(&self) -> Arc<NoCueConfig> {
+            let config = self.0.config();
+            if config.lighting.brightness == 77 {
+                self.1.open();
+            }
+            config
+        }
+        fn state(&self) -> Arc<SystemState> {
+            self.0.state()
+        }
+        fn lend(&self, _: Arc<dyn Hands>, _: KeyJobs) {}
+        fn cued(&self, _: Arc<dyn Hands>, _: Vec<String>) {}
+    }
+    let (name, service) = (new_name(), Arc::new(Racing(Service::new(), Gate::default())));
+    let _server = Server::with(&name, service, Arc::new(Notes::default()), limits()).unwrap();
+    let mut raw = Raw::connect(&name);
+    raw.send(&Raw::request(r#""config""#));
+    assert!(matches!(raw.reply(), Ok(Response::Config(c)) if c.lighting.brightness == 11));
+    let (kind, text, _) = wire::read_message(&mut raw.0.reader, LONG, LONG).unwrap();
+    assert_eq!(kind, Kind::Config);
+    assert_eq!(serde_json::from_slice::<NoCueConfig>(&text).unwrap().lighting.brightness, 77);
+}
+
+#[test]
 fn listeners_hear_about_a_change_with_its_answer() {
     let (name, service) = (new_name(), Service::new());
     // No news from the server after the first.
@@ -663,7 +740,46 @@ fn a_flood_of_requests_has_to_wait_for_its_turn() {
 }
 
 #[test]
-fn one_program_gets_three_connections_and_all_together_eight() {
+fn nine_live_zones_and_ordinary_calls_fit_in_the_same_second() {
+    let (name, service) = (new_name(), Service::new());
+    let _server = serve_with(&name, &service, Limits::SERVICE);
+    let (client, heard) = client(&name);
+    heard.wait_connected();
+    let start = Instant::now();
+    for _ in 0..30 {
+        for zone in 0..9 {
+            let request = Request::StreamZone { device_id: "hub".into(), zone: zone.to_string(), pixels: vec![Rgb::WHITE; 4] };
+            assert_eq!(client.call(request, None), Ok((Response::Done, None)));
+        }
+        assert!(matches!(client.call(Request::Info, None), Ok((Response::Info(_), None))));
+    }
+    // The old shared limit stalls four times. Allow a busy build machine an extra second.
+    assert!(start.elapsed() < 2 * SECOND, "300 requests took {:?}", start.elapsed());
+    assert_eq!(service.asked(), 300);
+    assert_eq!(Limits::SERVICE.updates, 64 * 32);
+}
+
+#[test]
+fn live_updates_have_a_limit_of_their_own() {
+    let (name, service) = (new_name(), Service::new());
+    let _server = serve_with(&name, &service, Limits { updates: 4, ..limits() });
+    let mut raw = Raw::connect(&name);
+    let update = Request::StreamZone { device_id: "hub".into(), zone: "ring".into(), pixels: vec![Rgb::BLACK] };
+    let request = Raw::request(&serde_json::to_string(&update).unwrap());
+    let start = Instant::now();
+    raw.send(&request.repeat(4));
+    for _ in 0..4 {
+        assert_eq!(raw.reply().unwrap(), Response::Done);
+    }
+    assert!(raw.works());
+    assert!(start.elapsed() < ms(900));
+    raw.send(&request);
+    assert_eq!(raw.reply().unwrap(), Response::Done);
+    assert!(start.elapsed() >= ms(950));
+}
+
+#[test]
+fn one_program_gets_three_connections_and_all_together_thirty_two() {
     let (name, service) = (new_name(), Service::new());
     let _server = serve(&name, &service);
     let mut three = [Raw::connect(&name), Raw::connect(&name), Raw::connect(&name)];
@@ -675,12 +791,45 @@ fn one_program_gets_three_connections_and_all_together_eight() {
     assert!(Raw::connect(&name).works());
 
     let name = new_name();
-    let _server = serve_with(&name, &service, Limits { per_process: 100, ..limits() });
-    let mut eight: Vec<Raw> = (0..8).map(|_| Raw::connect(&name)).collect();
+    let _server = serve_with(&name, &service, Limits { per_process: 100, ..Limits::SERVICE });
+    let mut clients: Vec<Raw> = (0..8).map(|_| Raw::connect(&name)).collect();
+    let (app, heard) = client(&name);
+    heard.wait_connected();
+    assert!(app.call(Request::Info, None).is_ok());
+    assert!(app.call(Request::CloseIcue, None).is_ok());
+    app.close();
+    clients.extend((8..32).map(|_| Raw::connect(&name)));
     assert!(Raw::try_connect(&name).is_none());
-    assert!(eight.iter_mut().all(Raw::works));
-    eight.pop();
+    assert!(clients.iter_mut().all(Raw::works));
+    clients.pop();
     assert!(Raw::connect(&name).works());
+}
+
+#[test]
+fn more_connections_still_allow_only_eight_pictures_at_once() {
+    let gate = Arc::new(Gate::default());
+    let service = Service::new().before({
+        let gate = gate.clone();
+        move |request| {
+            if matches!(request, Request::GetMedia { .. }) {
+                gate.pass();
+            }
+        }
+    });
+    let name = new_name();
+    let _server = serve_with(&name, &service, Limits { per_process: 10, ..Limits::SERVICE });
+    let mut readers: Vec<_> = (0..8).map(|_| Raw::connect(&name)).collect();
+    for raw in &mut readers {
+        raw.send(&Raw::request(r#"{"getMedia":{"id":"missing"}}"#));
+    }
+    until("eight pictures", || service.asked() == 8);
+    let mut upload = Raw::connect(&name);
+    let request = br#"{"addMedia":{"name":"a.gif"}}"#;
+    upload.send(&Raw::message(1, request.len() as u32, 1, &[&request[..], &[1]].concat()));
+    assert!(Raw::connect(&name).works());
+    assert_eq!(service.asked(), 9, "only Info can run alongside the eight pictures");
+    gate.open();
+    assert!(matches!(upload.reply(), Ok(Response::Added(_))));
 }
 
 #[test]
@@ -1245,9 +1394,14 @@ fn what_the_programs_of_an_app_ask_for_holds_as_long_as_its_connection() {
         assert_eq!(lock(&service.cued).last().unwrap().1, scenes);
     }
     let (app, _) = lock(&service.cued).pop().unwrap();
+    let scenes = vec![Cued { id: "game".into(), since: 1_735_000_000_123 }];
+    assert_eq!(client.call(Request::CuedSince(scenes.clone()), None), Ok((Response::Done, None)));
+    let (timed_app, timed_scenes) = lock(&service.cued_since).pop().unwrap();
+    assert_eq!(timed_scenes, scenes);
+    assert!(timed_app.is_there());
     assert!(app.is_there() && lock(&service.hands).is_empty() && service.asked() == 0);
     client.close();
-    until("the end", || !app.is_there());
+    until("the end", || !app.is_there() && !timed_app.is_there());
 }
 
 /// A key that is down and never comes up would be worse than one that is not pressed.

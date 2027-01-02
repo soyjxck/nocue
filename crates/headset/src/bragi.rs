@@ -7,7 +7,7 @@
 // VIRTUOSO XT behaviour measured in tothestars1/cueless docs/hardware-notes.md
 // (50c4f40, MIT) and Jegsu/corsair-virtuoso-wireless-ctl corsairvirtuosoctl.py (Apache-2.0).
 use crate::{
-    battery, flag,
+    battery, flag, lock,
     model::{Model, Series},
 };
 use nocue_bragi::{File, Property, SharedDevice, Wire};
@@ -17,7 +17,10 @@ use nocue_core::{
     limit::Limit,
     option::{Choice, DeviceOption, OptionKind, OptionValue},
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 fn read(wire: &Wire, id: u16, limit: &Limit) -> DeviceResult<u32> {
     let short = limit.at_most(Duration::from_millis(150));
@@ -201,6 +204,41 @@ pub(crate) fn options(model: Model, wire: &Wire, limit: &Limit) -> DeviceResult<
         }
     }
     Ok(options)
+}
+
+// Only poll settings that replied at open. An unsupported property could
+// otherwise consume the whole poll every second. Keep every confirmed value
+// even if a later property times out, and never hold the options lock over I/O.
+pub(crate) fn refresh(model: Model, wire: &Wire, options: &Mutex<Vec<DeviceOption>>, muted_xt: bool, limit: &Limit) -> DeviceResult<()> {
+    let known = {
+        let options = lock(options);
+        SETTINGS.map(|s| {
+            if !s.supported(model) || muted_xt && s == Sidetone {
+                return false;
+            }
+            let id = s.specs().0;
+            options.iter().any(|o| o.is_kept && o.id == id)
+        })
+    };
+    let mut fresh = Vec::new();
+    for (setting, available) in SETTINGS.into_iter().zip(known) {
+        if !available {
+            continue;
+        }
+        match setting.load(wire, limit) {
+            Ok(option) => fresh.push(option),
+            Err(e) if e.fault == Fault::BadReply => continue,
+            Err(e) if e.fault == Fault::Timeout => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let mut options = lock(options);
+    for option in fresh {
+        if let Some(old) = options.iter_mut().find(|o| o.id == option.id) {
+            old.value = option.value;
+        }
+    }
+    Ok(())
 }
 
 // Kept. Resolve dependencies before switching mode. Never silently change an unrelated setting.

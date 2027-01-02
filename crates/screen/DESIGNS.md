@@ -1,7 +1,10 @@
 # Designs for the pump screen
 
-A design is data, not a program: a background and up to 12 elements. noCUE draws it, 480 x 480 pixels, of which a circle can be seen. The ten designs that come with noCUE are
-made the same way (`src/design/built_in.rs`), so each of them is also an example.
+The noCUE app cannot yet select the example designs or open and save design files. This guide describes the screen library.
+Design files use `.nocue-design`. The app uses `.nocue` for backups.
+
+A design has a background and up to 12 elements. The library draws it at 480 × 480 pixels, of which a circle can be seen.
+The ten examples in `src/design/built_in.rs` use the same format.
 
 ```json
 {
@@ -44,7 +47,7 @@ and always full. An `arc` without one can also turn: `motion` 1 is slow and 3 is
 
 ## The file
 
-`nocue_screen::pack` and `unpack` turn a design into a file that ends in `.nocue`, and back:
+`nocue_screen::pack` and `unpack` write and read the following format for `.nocue-design` files.
 
 | Bytes | Content |
 |---|---|

@@ -260,3 +260,32 @@ fn the_last_word_of_a_loop_counts() {
         assert!(goodbye.is_some_and(|at| at >= r.rescue.doubted.load(SeqCst)), "{reason:?} {} {all:?}", r.rescue.doubted.load(SeqCst));
     }
 }
+
+#[test]
+fn missing_files_are_not_a_new_owner_and_forgetting_only_retires_one_handback() {
+    static KEPT: Mutex<Option<CoolerMemory>> = Mutex::new(None);
+    let memory = Memory {
+        read: || Ok(CoolerMemory { allowed: [(ID.into(), false)].into(), pending: [ID.into(), "other".into()].into() }),
+        write: |record| {
+            *lock(&KEPT) = Some(record.clone());
+            Ok(())
+        },
+    };
+    let hub = Hub::new(Clock::manual(), Arc::new(NoLog), Consent::recall(memory));
+    let store = Store::default();
+    assert_eq!(lock(&hub.settings).config.devices[ID].control, Some(false), "before the first read");
+    hub.refresh(&store);
+    assert_eq!(lock(&hub.settings).config.devices[ID].control, Some(false));
+    hub.looked_after_one(ID, Handback::Failed);
+    assert!(hub.capture().alerts.iter().any(|a| a.code == "handback-pending" && a.device_id.as_deref() == Some(ID)));
+    assert!(hub.consent.forget_absent(ID, &NoLog));
+    assert!(!hub.consent.recoverable(ID, true));
+    hub.refresh(&store);
+    let remembered = lock(&KEPT).clone().unwrap();
+    assert_eq!(remembered.allowed.get(ID), Some(&false));
+    assert_eq!(remembered.pending, ["other".into()].into());
+    assert!(!hub.capture().alerts.iter().any(|a| a.code == "handback-pending" && a.device_id.as_deref() == Some(ID)));
+    hub.consent.discover(ID, true, &NoLog);
+    assert!(!hub.consent.retired(ID));
+    assert!(!hub.consent.recoverable(ID, true));
+}
