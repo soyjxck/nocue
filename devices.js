@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Snapshot of docs/USB.md from v0.5.1
+// Snapshot of docs/USB.md from v0.7.0
 const devices = [
   ["0A00", "SP2500 speakers", "—"],
   ["0A06", "HS40 USB", "USB version and button activity with a matching HID collection"],

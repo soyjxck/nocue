@@ -6,20 +6,20 @@
     <title>noCUE — Free, open-source control for Corsair hardware</title>
     <meta
       name="description"
-      content="Control Corsair fans, pumps, RGB lighting and LCDs with noCUE, a free, open-source Windows app. Check your hardware and download the preview."
+      content="Control Corsair cooling, RGB lighting and LCDs on Windows. Tour noCUE’s Liquid Glass interface or try the Linux simulator and read-only monitor."
     />
     <link rel="canonical" href="https://soyjxck.github.io/nocue/" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://soyjxck.github.io/nocue/" />
-    <meta property="og:title" content="noCUE — Corsair control for Windows" />
+    <meta property="og:title" content="noCUE — Corsair control with Liquid Glass" />
     <meta
       property="og:description"
-      content="Set fan curves, sync RGB lighting and customize your pump display. Free and open source."
+      content="Track coolant, CPU and GPU temperatures side by side and switch cooling profiles from Home. Free and open source for Windows, with a read-only Linux preview."
     />
     <meta property="og:image" content="https://soyjxck.github.io/nocue/assets/home.png" />
     <meta
       property="og:image:alt"
-      content="The noCUE demo showing coolant temperature, pump speed and six fans."
+      content="noCUE Home in Liquid Glass with separate temperature graphs for coolant, CPU and GPU above the cooling profile bar."
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="assets/nocue.svg" />
@@ -45,7 +45,7 @@
           <a href="#tour">Tour</a>
           <a href="#features">Features</a>
           <a href="#devices">Devices</a>
-          <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/DEVELOPMENT.md">
+          <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/DEVELOPMENT.md">
             Docs
             <svg
               aria-hidden="true"
@@ -168,7 +168,7 @@
             <a href="#tour">Tour</a>
             <a href="#features">Features</a>
             <a href="#devices">Devices</a>
-            <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/DEVELOPMENT.md">Docs</a>
+            <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/DEVELOPMENT.md">Docs</a>
             <a href="#help">Getting started</a>
             <a class="mobile-github" href="https://github.com/soyjxck/nocue">GitHub</a>
             <a href="https://ko-fi.com/soyjack">Support on Ko-fi</a>
@@ -180,11 +180,11 @@
     <main id="main">
       <section class="hero wrap">
         <div class="intro">
-          <a class="version" href="https://github.com/soyjxck/nocue/releases/tag/v0.5.1">
+          <a class="version" href="https://github.com/soyjxck/nocue/releases/tag/v0.7.0">
             <i></i>
-            v0.5.1 preview
+            v0.7.0 preview
             <b>·</b>
-            Windows x64
+            Liquid Glass
             <svg
               aria-hidden="true"
               class="ico out"
@@ -204,13 +204,13 @@
             <em>Without iCUE.</em>
           </h1>
           <p>
-            Set fan curves, sync RGB lighting and customize your pump display in one free, open-source
-            Windows app.
+            Set fan curves, sync RGB lighting and customize your pump display.
+            Free and open source for Windows x64.
           </p>
           <div class="actions">
             <a
               class="primary"
-              href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"
+              href="https://github.com/soyjxck/nocue/releases/download/v0.7.0/noCUE-0.7.0-x64.exe"
             >
               <svg
                 aria-hidden="true"
@@ -246,6 +246,10 @@
               </svg>
             </a>
           </div>
+          <p class="linux">
+            <a href="https://github.com/soyjxck/nocue/releases/download/v0.7.0/noCUE-0.7.0-linux-x86_64.tar.gz">Linux x86-64 preview</a>
+            <span>Simulator and read-only monitoring</span>
+          </p>
         </div>
         <div class="art">
           <!-- Clip both themes to the fan frame in the original 1280 px artwork. -->
@@ -261,8 +265,8 @@
           </svg>
           <div class="fan">
             <img
-              width="1280"
-              height="1280"
+              width="1254"
+              height="1254"
               fetchpriority="high"
               src="assets/fan.png"
               alt="Illustration of an illuminated PC cooling fan"
@@ -279,11 +283,15 @@
       </section>
 
       <section class="exhibit" id="tour" aria-labelledby="tour-title">
-        <h2 id="tour-title" class="sr-only">Tour the desktop app</h2>
         <svg id="wind" viewBox="0 0 1500 715" preserveAspectRatio="none" aria-hidden="true"></svg>
         <div class="wrap">
           <div class="gallery">
-            <div class="switch" role="group" aria-label="App screenshots">
+            <h2 id="tour-title">Meet Liquid Glass.</h2>
+            <p class="tour-intro">
+              See five minutes of coolant, CPU and GPU temperatures side by side on Home.
+              Switch cooling profiles from the bar below the graphs.
+            </p>
+            <div class="switch" role="group" aria-label="Liquid Glass screenshots">
               <button data-shot="home" aria-pressed="true">
                 <svg
                   aria-hidden="true"
@@ -362,7 +370,7 @@
                       src="assets/home.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Home showing coolant temperature, pump speed and six fan speeds."
+                      alt="Home in dark mode with separate coolant, CPU and GPU temperature graphs above the cooling profile bar."
                     />
                   </a>
                   <a
@@ -377,7 +385,7 @@
                       src="assets/home-light.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Home showing coolant temperature, pump speed and six fan speeds."
+                      alt="Home in light mode with separate coolant, CPU and GPU temperature graphs above the cooling profile bar."
                     />
                   </a>
                 </div>
@@ -394,7 +402,7 @@
                       src="assets/cooling.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Cooling with a custom fan curve and a selected temperature point."
+                      alt="Cooling in dark mode with a point selected on the Late night fan curve at 40 °C and 38% speed."
                     />
                   </a>
                   <a
@@ -409,7 +417,7 @@
                       src="assets/cooling-light.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Cooling with a custom fan curve and a selected temperature point."
+                      alt="Cooling in light mode with a point selected on the Late night fan curve at 40 °C and 38% speed."
                     />
                   </a>
                 </div>
@@ -426,7 +434,7 @@
                       src="assets/lighting.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Lighting with effect previews and controls for individual zones."
+                      alt="Lighting in dark mode with Colour wave selected for the pump, six fans and memory."
                     />
                   </a>
                   <a
@@ -441,7 +449,7 @@
                       src="assets/lighting-light.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Lighting with effect previews and controls for individual zones."
+                      alt="Lighting in light mode with Colour wave selected for the pump, six fans and memory."
                     />
                   </a>
                 </div>
@@ -458,7 +466,7 @@
                       src="assets/screen.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Screen with a round coolant gauge and a selection of display layouts."
+                      alt="Screen in dark mode with a round coolant gauge and a selection of LCD layouts."
                     />
                   </a>
                   <a
@@ -473,7 +481,7 @@
                       src="assets/screen-light.png"
                       width="1230"
                       height="826"
-                      alt="noCUE Screen with a round coolant gauge and a selection of display layouts."
+                      alt="Screen in light mode with a round coolant gauge and a selection of LCD layouts."
                     />
                   </a>
                 </div>
@@ -481,16 +489,16 @@
               <figcaption>
                 <div aria-live="polite">
                   <span data-view="home">
-                    Check coolant temperature, pump speed and fan speeds at a glance.
+                    Check pump speed and compare the three radiator fans with the three case fans.
                   </span>
                   <span data-view="cooling" hidden>
-                    Move a point on the curve to set the fan speed at that temperature.
+                    Choose a sensor and adjust the fan curve to set the speed at each temperature.
                   </span>
                   <span data-view="lighting" hidden>
-                    Preview an effect and choose which lighting zones use it.
+                    Preview an RGB effect and choose which fans or lighting zones use it.
                   </span>
                   <span data-view="screen" hidden>
-                    Choose a layout, select a sensor and rotate the display to match your pump.
+                    Pick a sensor for your pump display and rotate the layout to match the mounting angle.
                   </span>
                 </div>
                 <small>Demo PC · Simulated readings</small>
@@ -502,11 +510,11 @@
       <section class="wrap features" id="features" aria-labelledby="feature-title">
         <div class="kicker mono">
           <i></i>
-          Features
+          Windows features
         </div>
         <div class="feature-heading">
           <h2 id="feature-title">Inside noCUE.</h2>
-          <a class="link" href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/DEVELOPMENT.md">
+          <a class="link" href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/DEVELOPMENT.md">
             Read the feature guide
             <svg
               aria-hidden="true"
@@ -597,12 +605,12 @@
           <h3>Local integrations</h3>
           <p>
             Check fan groups and active alerts from the
-            <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/CONTROL.md">command line or an MCP client</a>. MCP is read-only by default. If you enable changes, each one needs your approval in
+            <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/CONTROL.md">command line or an MCP client</a>. MCP is read-only by default. If you enable changes, each one needs your approval in
             Windows.
           </p>
           <p>
             Open the optional
-            <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/INTEGRATIONS.md">local dashboard</a>
+            <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/INTEGRATIONS.md">local dashboard</a>
             on a second display, collect Prometheus metrics or connect lighting software through the
             OpenRGB bridge.
           </p>
@@ -613,7 +621,7 @@
           <div>
             <div class="kicker mono">
               <i></i>
-              Corsair USB lookup
+              Corsair USB lookup · Windows
             </div>
             <h2>
               Check your
@@ -632,11 +640,11 @@
             </p>
             <p>
               For
-              <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/COMPATIBILITY.md#cases">case lighting</a>, match the controller and wiring. For
+              <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/COMPATIBILITY.md#cases">case lighting</a>, match the controller and wiring. For
               <a
-                href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/COMPATIBILITY.md#power-supplies">power supplies</a>, check the USB or LINK connection.
+                href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/COMPATIBILITY.md#power-supplies">power supplies</a>, check the USB or LINK connection.
             </p>
-            <a class="link" href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/COMPATIBILITY.md">
+            <a class="link" href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/COMPATIBILITY.md">
               Full compatibility guide
               <svg
                 aria-hidden="true"
@@ -652,7 +660,7 @@
               </svg>
             </a>
           </div>
-          <noscript><p>Search the <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/USB.md">USB product list</a> on GitHub, or enable JavaScript to search here.</p></noscript>
+          <noscript><p>Search the <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/USB.md">USB product list</a> on GitHub, or enable JavaScript to search here.</p></noscript>
           <div class="lookup-panel">
             <label class="search">
               <svg
@@ -682,7 +690,7 @@
             <p class="footnote">
               Results show what the driver can offer. Firmware and connections matter, and most models
               have only been tested in simulation.
-              <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/BLOCKERS.md">See known limitations</a>.
+              <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/BLOCKERS.md">See known limitations</a>.
             </p>
           </div>
         </div>
@@ -699,7 +707,7 @@
           </h2>
           <a
             class="primary"
-            href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe"
+            href="https://github.com/soyjxck/nocue/releases/download/v0.7.0/noCUE-0.7.0-x64.exe"
           >
             <svg
               aria-hidden="true"
@@ -719,12 +727,12 @@
             </svg>
             Download for Windows
           </a>
-          <p class="small">v0.5.1 preview · Windows 10 or 11 x64</p>
+          <p class="small">v0.7.0 preview · Windows 10 or 11 x64</p>
         </div>
         <div class="answers">
           <details open>
             <summary>
-              What do I need?
+              What do I need on Windows?
               <svg
                 aria-hidden="true"
                 class="ico plus"
@@ -743,6 +751,50 @@
               <a href="#devices">Check your controller</a>
               first. Setup needs administrator access to install the Windows service. The optional
               PawnIO driver adds support for some CPU and memory sensors and memory lighting.
+            </p>
+          </details>
+          <details>
+            <summary>
+              Can I run noCUE on Linux?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              Yes. <a href="https://github.com/soyjxck/nocue/releases/download/v0.7.0/noCUE-0.7.0-linux-x86_64.tar.gz">Download the Linux x86-64 preview</a>
+              for Wayland or X11, including SteamOS Desktop Mode. Try the controls in the simulator.
+              On physical devices, noCUE can only list hardware and show readings from supported
+              kernel drivers. Keep your existing cooling setup in place. See the
+              <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/LINUX.md">Linux setup guide</a>.
+            </p>
+          </details>
+          <details>
+            <summary>
+              How do I change the theme?
+              <svg
+                aria-hidden="true"
+                class="ico plus"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <path d="M4 12h16M12 4v16" />
+              </svg>
+            </summary>
+            <p>
+              noCUE opens in <strong>Liquid Glass</strong> and follows your desktop by default.
+              In <strong>Settings → Appearance</strong>, choose Liquid Glass or Classic, then select
+              System, Light or Dark. Windows high contrast takes priority and turns off the glass effects.
             </p>
           </details>
           <details>
@@ -786,12 +838,12 @@
               This installer has a separate noCUE signature but no Windows Authenticode certificate. To
               check your download, follow the
               <a
-                href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/RELEASING.md#update-signatures">verification guide</a>
+                href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/RELEASING.md#update-signatures">verification guide</a>
               and download the
               <a
-                href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/noCUE-0.5.1-x64.exe.sig">signature</a>
+                href="https://github.com/soyjxck/nocue/releases/download/v0.7.0/noCUE-0.7.0-x64.exe.sig">signature</a>
               and
-              <a href="https://github.com/soyjxck/nocue/releases/download/v0.5.1/SHA256SUMS.txt">checksums</a>
+              <a href="https://github.com/soyjxck/nocue/releases/download/v0.7.0/SHA256SUMS.txt">checksums</a>
               from GitHub.
             </p>
           </details>
@@ -881,17 +933,17 @@
               </svg>
             </summary>
             <p>
-              Open
-              <strong>Settings → Updates → Check for updates</strong>
-              and enable
-              <strong>Include previews</strong>
-              for preview releases. Checks are manual by default.
+              On Windows, open <strong>Settings → Updates</strong>, make sure
+              <strong>Include previews</strong> is on, then choose <strong>Check for updates</strong>.
+              Checks are manual by default.
               <strong>Notify</strong>
               checks daily while the app runs.
               <strong>Automatic</strong>
               also downloads the update. Once it’s ready, Setup opens the next time you choose
               <strong>Quit noCUE</strong>
               from the tray. Cancel Setup if it cannot confirm the cooling handover.
+              If you’re upgrading from before 0.6.0, reselect any SSD temperature used by a fan curve,
+              display or scene.
             </p>
           </details>
           <details>
@@ -911,7 +963,7 @@
             </summary>
             <p>
               For
-              <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/docs/FIRMWARE.md">eligible wired keyboards and mice</a>, choose
+              <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/docs/FIRMWARE.md">eligible wired keyboards and mice</a>, choose
               <strong>Check with Corsair</strong>
               in Devices. noCUE pauses control of that device while Corsair’s browser tool handles the
               update. Close the tab when finished and select
@@ -957,9 +1009,9 @@
         </div>
         <div>
           <a href="#help">Getting started</a>
-          <a href="https://github.com/soyjxck/nocue/releases/tag/v0.5.1">Release notes</a>
+          <a href="https://github.com/soyjxck/nocue/releases/tag/v0.7.0">Release notes</a>
           <a href="https://github.com/soyjxck/nocue/issues">Issues</a>
-          <a href="https://github.com/soyjxck/nocue/blob/v0.5.1/LICENSE">License</a>
+          <a href="https://github.com/soyjxck/nocue/blob/v0.7.0/LICENSE">License</a>
           <a class="github-link" href="https://github.com/soyjxck/nocue" aria-label="GitHub repository">
             <svg
               aria-hidden="true"

@@ -10,12 +10,12 @@ The [noCUE site](https://soyjxck.github.io/nocue/) is served from the root of th
 
 ## Updating a release
 
-- The installer, signature, checksums, guides and release notes point to [v0.5.1](https://github.com/soyjxck/nocue/releases/tag/v0.5.1). Check the download URLs, Windows requirements and installation instructions when updating the version.
-- [devices.js](devices.js) contains a snapshot of the [USB comparison table](https://github.com/soyjxck/nocue/blob/v0.5.1/docs/USB.md). Preserve the restrictions on each entry, including devices with no direct driver. Check the H150i test note and case aliases in [script.js](script.js) against the compatibility guide.
-- Refresh all four gallery views from the noCUE demo in both themes. Each dark PNG has a matching `-light.png` at the same dimensions. Verify the full-size links as well as the embedded images.
+- The Windows installer and signature, Linux x86-64 archive, checksums, guides and release notes point to [v0.7.0](https://github.com/soyjxck/nocue/releases/tag/v0.7.0). Check both sets of download links and system requirements when updating the version. The Linux preview offers a simulator and read-only monitoring.
+- [devices.js](devices.js) contains a snapshot of the [USB comparison table](https://github.com/soyjxck/nocue/blob/v0.7.0/docs/USB.md). Preserve the restrictions on each entry, including devices with no direct driver. Check the H150i test note and case aliases in [script.js](script.js) against the compatibility guide.
+- Refresh the Liquid Glass screenshots from the demo renderer using the `home`, `cooling-own`, `lighting` and `screen` views. Save the dark and light renders as `assets/<view>.png` and `assets/<view>-light.png`, using `cooling` for `cooling-own`. Keep the image dimensions in the HTML in sync. Verify the full-size links as well as the embedded images.
 
 ## Credits
 
-The logo and screenshots come from noCUE. The fan is an AI-generated illustration with simulated lighting. The screenshots show simulated readings.
+The logo and screenshots come from noCUE. The app renders Liquid Glass with the [Hibiki fork of GPUI](https://github.com/soyjxck/gpui/tree/v0.3.0-hibiki.1). The fan is an AI-generated illustration with simulated lighting. The screenshots show simulated readings.
 
-Geist and IBM Plex Mono are served locally from Fontsource’s Latin packages, version 6.0.2. The Open Font License files are in [assets](assets/). The site code follows the project’s [GPL-3.0-or-later license](https://github.com/soyjxck/nocue/blob/v0.5.1/LICENSE).
+Geist and IBM Plex Mono are served locally from Fontsource’s Latin packages, version 6.0.2. The Open Font License files are in [assets](assets/). The site code follows the project’s [GPL-3.0-or-later license](https://github.com/soyjxck/nocue/blob/v0.7.0/LICENSE).

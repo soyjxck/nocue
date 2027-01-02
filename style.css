@@ -312,6 +312,18 @@ p {
   margin-top: 36px;
   flex-wrap: wrap;
 }
+.intro .linux {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 18px;
+  font-size: 14px;
+  color: var(--dim);
+}
+.linux a {
+  color: var(--ink);
+  font-weight: 550;
+}
 .primary,
 .secondary,
 .link {
@@ -582,6 +594,15 @@ h2 {
   margin: auto;
   position: relative;
 }
+.gallery h2,
+.tour-intro {
+  text-align: center;
+}
+.tour-intro {
+  margin: 18px auto 28px;
+  max-width: 54ch;
+  text-wrap: balance;
+}
 .switch {
   justify-content: center;
   gap: 6px;
@@ -729,6 +750,7 @@ figcaption small {
 .lookup p a {
   color: var(--ink);
 }
+.linux a,
 .integrations a,
 .lookup p a,
 .faq p a {
@@ -1093,7 +1115,8 @@ footer .brand img {
   .gallery {
     width: 100%;
   }
-  .features p {
+  .features p,
+  .tour-intro {
     font-size: 15px;
   }
   .feature-list {
@@ -1187,6 +1210,9 @@ footer .brand img {
   }
   .hero .secondary {
     align-self: center;
+  }
+  .intro .linux {
+    justify-content: center;
   }
 }
 @media (max-width: 365px) {
