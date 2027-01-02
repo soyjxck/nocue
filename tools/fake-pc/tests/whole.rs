@@ -354,7 +354,8 @@ fn keys_and_settings_of_devices_reach_the_app() {
     pc.happens("dpi 1600");
     let dpi = |heard: &Heard| heard.config.devices.get(MOUSE).and_then(|mouse| mouse.options.get("dpi")).cloned();
     pc.until("it is a setting", |heard| dpi(heard) == Some(OptionValue::Number(1600)));
-    let shown = |heard: &Heard| device(heard, MOUSE).map(|mouse| mouse.options[0].value.clone());
+    // Discovery can report the mouse before its options arrive after a reconnect.
+    let shown = |heard: &Heard| device(heard, MOUSE)?.options.iter().find(|option| option.id == "dpi").map(|option| option.value.clone());
     let slow = DeviceConfig { options: [("dpi".to_owned(), OptionValue::Number(400))].into(), ..Default::default() };
     pc.ask(Request::SetDevice { device_id: MOUSE.into(), config: Some(slow) });
     pc.until("the mouse has it", |heard| shown(heard) == Some(OptionValue::Number(400)));
