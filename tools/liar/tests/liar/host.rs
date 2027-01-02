@@ -439,11 +439,9 @@ pub fn exercise(model: Model, seed: u64, stage: Stage, slots: &[Slot; 2]) {
         Kind::Scuf => {
             scuf = Arc::new(nocue_peripheral::ScufFamily::new(hid));
             discover(&l, scuf.as_ref(), &opts, Role::Meter, &mut devices, None);
-            assert!(devices.iter().all(|d| matches!(d, Role::Meter(_))), "SCUF buttons without explicit consent");
+            assert!(devices.iter().all(|d| matches!(d, Role::Meter(_))), "SCUF must be monitor-only");
             if let [Role::Meter(meter)] = devices.as_slice() {
-                let options = meter.options();
-                assert_eq!(options.len(), 1);
-                assert_eq!(options[0].value, OptionValue::Choice("monitor".into()));
+                assert!(meter.options().is_empty(), "the release must ignore legacy SCUF control settings");
                 if stage == Stage::Clean {
                     let read = l.call("SCUF battery", IO, |t| meter.read(t)).unwrap();
                     assert_eq!(read.len(), 2);
