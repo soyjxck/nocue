@@ -104,7 +104,7 @@ fn profiles(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
     actions.push(icon_button("Undo", "undo", d.get_can_undo(), command(d, CoolingData::invoke_undo)));
     let options = d.get_profiles();
     let current = usize::try_from(options.current).ok();
-    let available = page_width(w) - (if own { 160. } else { 80. }) - 100.;
+    let available = super::page_width(w) - (if own { 160. } else { 80. }) - 100.;
     let pill_width = |name: &str| 32. + name.chars().count() as f32 * 7.5;
     let total: f32 = options.items.iter().map(|p| pill_width(&p.name) + 6.).sum();
     let mut profiles = Vec::new();
@@ -128,19 +128,6 @@ fn profiles(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
     row(vec![row(profiles), spacer(), row(actions)])
 }
 
-fn page_width(w: &MainWindow) -> f32 {
-    let (width, _) = w.get_size();
-    let density = w.global::<Density>();
-    width
-        - if density.get_wide() {
-            156.
-        } else if density.get_compact() {
-            106.
-        } else {
-            126.
-        }
-}
-
 fn groups(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
     let compact = w.global::<Density>().get_compact();
     let colors = Colors::new(&w.global::<System>(), enabled);
@@ -152,7 +139,7 @@ fn groups(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
     } else {
         152.
     };
-    let room = page_width(w) - if add > 0. { add + 6. } else { 0. };
+    let room = super::page_width(w) - if add > 0. { add + 6. } else { 0. };
     let count = d.get_groups().row_count() as f32;
     let pictures: usize = d.get_groups().iter().map(|g| g.parts.row_count()).sum();
     let empty = d.get_groups().iter().filter(|g| g.parts.row_count() == 0).count() as f32;
@@ -325,7 +312,8 @@ fn controllers(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
     let d = d.clone();
     let c = Colors::new(&w.global::<System>(), enabled);
     let density = w.global::<Density>();
-    let list_width = (page_width(&w) - 610.).clamp(184., 268.);
+    let list_width = (super::page_width(&w) - 610.).clamp(184., 268.);
+    let glass = super::glass::Glass::new(&w.global::<System>());
     let list_height = (w.get_size().1 - 2. * super::edge(&density) - 46.).max(215.);
     let chosen_face = if c.contrast { c.focus } else { c.ink };
     let chosen_ink = if c.contrast { super::ink(w.global::<System>().get_highlight_text()) } else { c.panel };
@@ -349,7 +337,8 @@ fn controllers(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
             .gap(px(3.))
             .p(px(9.))
             .rounded(px(24.))
-            .bg(c.panel)
+            .when_some(glass, |el, g| g.pane(el))
+            .when(glass.is_none(), |el| el.bg(c.panel))
             .when(c.contrast, |el| el.border_1().border_color(c.rule))
             .w(px(list_width))
             .max_h(px(list_height))
@@ -430,7 +419,7 @@ fn controllers(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
 fn rule(w: &MainWindow, d: &CoolingData, enabled: bool) -> Node {
     let mut body = Vec::new();
     let many = d.get_is_many();
-    let width = page_width(w);
+    let width = super::page_width(w);
     let narrow = width < 820. || many || d.get_can_follow();
     let limit = d.get_has_coolant().then(|| {
         let limit = d.clone();
@@ -560,7 +549,7 @@ fn graph_height(w: &MainWindow, d: &CoolingData) -> f32 {
         if !d.get_source().is_empty() {
             height -= 30.;
         }
-        if page_width(w) < 790. {
+        if super::page_width(w) < 790. {
             height -= toolbar;
         }
     } else if d.get_groups().row_count() > 0 {

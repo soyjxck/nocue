@@ -4,6 +4,7 @@ use gpui::{LineCap, LineJoin, PathBuilder, PathStyle, Rgba, StrokeOptions, canva
 
 fn commands(name: &str) -> &'static str {
     match name {
+        "droplet" => "M10 1.8 C9 4.2 4 8.7 4 12.2 A6 6 0 0 0 16 12.2 C16 8.7 11 4.2 10 1.8 Z",
         "home" => "M3 9 L10 3.2 L17 9 M4.8 7.8 L4.8 16.6 L15.2 16.6 L15.2 7.8",
         "fan" => {
             "M10 8.3 A1.7 1.7 0 1 1 9.99 8.3 Z M9 8.6 C5.9 6.6 6.2 1.9 10.4 1.9 C14.2 1.9 14.3 5.8 11.3 8.9 M11.6 10.5 C14.9 8.8 19 11.9 16.9 15.5 C15 18.8 11.6 16.9 10.4 12.7 M8.8 11.3 C8.9 15 4.5 17.6 2.5 14 C0.7 10.7 3.9 8.7 8.1 9.7"

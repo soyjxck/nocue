@@ -1,6 +1,6 @@
 # Command line and MCP
 
-The 0.6.0 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.6.0 uses pipe protocol 4. Update the app, CLI, service and Fan Control plugin together. See the [extended control reference](../crates/ctl/README.md) for examples.
+The 0.7.0 preview includes `nocuectl.exe` beside the Windows app. It uses the local noCUE service directly. The tray app and dashboard can stay closed. Use matching builds of the command line, desktop and service. Version 0.7.0 uses pipe protocol 4. Update the app, CLI, service and Fan Control plugin together. See the [extended control reference](../crates/ctl/README.md) for examples.
 
 ## Share or replay one device
 

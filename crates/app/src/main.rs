@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 mod app;
+mod appearance;
 mod backdrop;
 mod composition;
 #[cfg(any(test, debug_assertions, feature = "demo"))]
@@ -140,6 +141,9 @@ fn run(tray_only: bool, is_demo: bool, is_full: bool) -> Result<(), String> {
     #[cfg(any(test, debug_assertions, feature = "demo"))]
     let looks = demo::looks().filter(|_| is_demo).unwrap_or(looks);
     let mut application = app::App::new(parts, desk, mail.clone(), clock, looks);
+    if !is_demo {
+        application.core.appearance = appearance::Appearance::load();
+    }
     application.core.integrations.available = cfg!(windows) && !is_demo;
     application.core.firmware.enabled = cfg!(windows) && !is_demo;
     // A debug build can substitute an unverified fake service using NOCUE_PIPE.

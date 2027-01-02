@@ -4,6 +4,7 @@ mod cooling;
 mod devices;
 mod dialogs;
 mod frame;
+mod glass;
 mod home;
 mod kit;
 mod lighting;
@@ -149,22 +150,27 @@ impl Root {
         let here = pick(system.get_highlight(), 0x24272c, 0xeceef0);
         let selected_ink = pick(system.get_highlight_text(), 0xffffff, 0x101114);
         let focus = pick(system.get_highlight(), 0xffffff, 0x101114);
-        let width = if wide {
-            98.
-        } else if compact {
-            74.
-        } else {
-            82.
-        };
-        let height = main.get_size().1 - 2. * edge(&density);
+        let width = sidebar_width(main);
+        let glass = p.glass;
+        let horizontal = glass.is_some() && !compact;
+        let height = main.get_size().1 - if glass.is_some() { 0. } else { 2. * edge(&density) };
         let top = if height <= 520. {
             9.
+        } else if horizontal {
+            (height * 0.127).clamp(72., 100.)
         } else if wide {
             84.
         } else {
             66.
         };
-        let pitch = ((height - top - 62.) / 8.).min(if wide { 70. } else { 58. });
+        let footer = if horizontal { 100. } else { 62. };
+        let pitch = ((height - top - footer) / 8.).min(if horizontal {
+            (height * 0.07).clamp(42., 56.)
+        } else if wide {
+            70.
+        } else {
+            58.
+        });
         let size = if wide { 25. } else { 21. };
         let mut bar = div()
             .id("navigation")
@@ -176,9 +182,8 @@ impl Root {
             .items_center()
             .w(px(width))
             .h_full()
-            .rounded(px(24.))
-            .bg(p.dock)
-            .when(!contrast, |el| el.shadow_lg())
+            .when_some(glass, |el, g| el.bg(g.tint(0x1a19259c, 0xf5f6fb75)).border_r_1().border_color(g.tint(0xffffff20, 0x151a391a)))
+            .when(glass.is_none(), |el| el.rounded(px(24.)).bg(p.dock).when(!contrast, |el| el.shadow_lg()))
             .when(contrast, |el| el.border_1().border_color(p.ink))
             .child(
                 div()
@@ -187,8 +192,12 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .gap(px(9.))
                     .when_some(main.get_window_icon().render_image().filter(|_| height > 520.), |el, icon| {
                         el.child(img(icon).size(px(if wide { 40. } else { 34. })))
+                    })
+                    .when(horizontal, |el| {
+                        el.child(div().font_weight(FontWeight::BOLD).text_size(px(24.)).line_height(px(32.)).child("noCUE"))
                     }),
             );
         let symbols = ["home", "fan", "light", "screen", "scenes", "devices", "sensors", "settings"];
@@ -197,7 +206,14 @@ impl Root {
             let flag = page == Page::Home && shell.get_attention();
             let update = page == Page::Settings && main.global::<SettingsData>().get_has_update();
             let label = if flag { format!("{title}, needs attention") } else { title.to_owned() };
-            let color = if selected { selected_ink } else { p.soft };
+            let color = if selected {
+                selected_ink
+            } else if horizontal {
+                p.ink
+            } else {
+                p.soft
+            };
+            let glyph = if let Some(g) = glass { if selected { g.accent() } else { p.soft } } else { color };
             let tab = div()
                 .id(("page", i))
                 .role(Role::Tab)
@@ -207,24 +223,32 @@ impl Root {
                 .tab_stop(selected)
                 .cursor_pointer()
                 .flex()
-                .flex_col()
                 .relative()
                 .flex_none()
                 .items_center()
-                .justify_center()
-                .w(px(width - 14.))
-                .h(px(pitch))
-                .gap(px(if pitch > 49. { 3. } else { 0. }))
-                .rounded(px(18.))
+                .when(horizontal, |el| el.pl(px(14.)).gap(px(12.)).rounded(px(13.)))
+                .when(!horizontal, |el| el.flex_col().justify_center().gap(px(if pitch > 49. { 3. } else { 0. })).rounded(px(18.)))
+                .w(px(width - if horizontal { 22. } else { 14. }))
+                .h(px(pitch - if horizontal { 4. } else { 0. }))
+                .when(horizontal, |el| el.mb(px(4.)))
                 .text_color(color)
-                .text_size(px(if wide { 13. } else { 12. }))
-                .line_height(px(16.))
+                .text_size(px(if horizontal {
+                    if width >= 186. { 16. } else { 15. }
+                } else if wide {
+                    13.
+                } else {
+                    12.
+                }))
+                .line_height(px(if horizontal { 21. } else { 16. }))
                 .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                .when(selected, |el| el.bg(here))
+                .when(selected, |el| match glass {
+                    Some(g) => g.selection(el),
+                    None => el.bg(here),
+                })
                 .when(!selected, |el| el.hover(move |s| s.text_color(p.ink).bg(here)))
                 .focus_visible(move |s| s.border_2().border_color(if selected { selected_ink } else { focus }))
                 .on_click(cx.listener(move |root, _, window, cx| root.navigate(i, window, cx)))
-                .child(symbols::stroke(symbols[i], color, size, if selected { 1.75 } else { 1.5 }))
+                .child(symbols::stroke(symbols[i], glyph, size, if selected { 1.75 } else { 1.5 }))
                 .child(title)
                 .when(flag || update, |el| {
                     el.child(div().absolute().top(px(6.)).right(px(7.)).rounded_full().size(px(if flag { 12. } else { 6. })).bg(if flag {
@@ -235,12 +259,38 @@ impl Root {
                 });
             bar = bar.child(tab);
         }
-        if !shell.get_coolant().is_empty() {
+        let reading = shell.get_coolant_with_unit();
+        if !reading.is_empty() && horizontal {
+            let metric = div()
+                .id("coolant-summary")
+                .role(Role::Label)
+                .aria_label(format!("Coolant {reading}"))
+                .flex()
+                .items_center()
+                .gap(px(11.))
+                .w(px(width - 36.))
+                .h(px(footer))
+                .flex_none()
+                .border_t_1()
+                .border_color(p.rule)
+                .child(symbols::stroke("droplet", p.soft, 25., 1.6))
+                .child(
+                    div().flex().flex_col().child(div().text_size(px(13.)).line_height(px(18.)).text_color(p.soft).child("Coolant")).child(
+                        div()
+                            .text_size(px(if width < 166. || reading.chars().count() > 7 { 18. } else { 21. }))
+                            .line_height(px(26.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(mood(shell.get_coolant_mood(), &system))
+                            .child(reading),
+                    ),
+                );
+            bar = bar.child(div().flex_1()).child(metric);
+        } else if !reading.is_empty() {
             bar = bar.child(div().flex_1()).child(
                 div()
                     .id("coolant-summary")
                     .role(Role::Label)
-                    .aria_label(shell.get_coolant_spoken())
+                    .aria_label(format!("Coolant {reading}"))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -261,6 +311,37 @@ impl Root {
         bar
     }
 }
+fn sidebar_width(w: &MainWindow) -> f32 {
+    let d = w.global::<Density>();
+    if d.get_compact() {
+        74.
+    } else if w.global::<Theme>().get_glass() {
+        (w.get_size().0 * 0.162).clamp(150., 240.)
+    } else if d.get_wide() {
+        98.
+    } else {
+        82.
+    }
+}
+
+fn page_gap(d: &Density) -> f32 {
+    if d.get_wide() {
+        22.
+    } else if d.get_compact() {
+        12.
+    } else {
+        16.
+    }
+}
+
+/// The same measurements drive the shell, the curve tools and the LED grid.
+fn page_width(w: &MainWindow) -> f32 {
+    let d = w.global::<Density>();
+    let glass = w.global::<Theme>().get_glass();
+    let gap = if glass { 0. } else { page_gap(&d) };
+    w.get_size().0 - sidebar_width(w) - 2. * edge(&d) - gap
+}
+
 fn edge(d: &Density) -> f32 {
     if d.get_wide() {
         18.
@@ -369,14 +450,7 @@ impl Root {
             .line_height(px(20.))
             .text_color(ink(theme.get_ink()))
             .bg(ink(theme.get_back()))
-            .p(px(margin))
-            .gap(px(if density.get_wide() {
-                22.
-            } else if density.get_compact() {
-                12.
-            } else {
-                16.
-            }))
+            .when(!theme.get_glass() || q.get_open(), |el| el.p(px(margin)).gap(px(page_gap(&density))))
             .on_key_down(cx.listener(Self::key));
         if !system.get_contrast()
             && let Some(image) = w.get_backdrop().render_image()
@@ -438,6 +512,9 @@ impl Root {
         }
         let name = PAGES[page as usize].1;
         let body = window.with_id(name, |win| kit::render_scrollable(content(w, page), w, win, cx, &self.scroll));
+        // Put the glass margins inside the scroll viewport so it does not
+        // clip the edges and shadows of the panels.
+        let inset = if theme.get_glass() { margin } else { 0. };
         let mut right = div().flex().flex_col().flex_1().min_w_0().h_full().gap(px(8.));
         // Cooling alarms and lost connections stay visible when the user
         // scrolls through a long list of devices or settings.
@@ -450,7 +527,8 @@ impl Root {
                     .id("alert")
                     .role(Role::Alert)
                     .aria_label(format!("{title}. {}", banner.text))
-                    .w_full()
+                    .mx(px(inset))
+                    .mt(px(inset))
                     .flex_none()
                     .rounded(px(16.))
                     .border_1()
@@ -471,6 +549,7 @@ impl Root {
                 .flex_1()
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
+                .p(px(inset))
                 .child(body),
         );
         if !shell.get_notice().is_empty() {
@@ -483,7 +562,8 @@ impl Root {
                 kit::spacer(),
                 kit::button("Dismiss", true, move || shell.invoke_dismiss_notice()),
             ]);
-            right = right.child(window.with_id("notice", |win| kit::render(notice, w, win, cx)));
+            let notice = window.with_id("notice", |win| kit::render(notice, w, win, cx));
+            right = right.child(div().flex_none().px(px(inset)).pb(px(inset)).child(notice));
         }
         root.child(self.sidebar(cx))
             .child(right)

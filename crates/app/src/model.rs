@@ -76,7 +76,7 @@ ShellData, ShellDataState {
     can_change: bool = Default::default() => get_can_change, set_can_change;
     coolant: String = Default::default() => get_coolant, set_coolant;
     coolant_mood: Mood = Mood::Good => get_coolant_mood, set_coolant_mood;
-    coolant_spoken: String = Default::default() => get_coolant_spoken, set_coolant_spoken;
+    coolant_with_unit: String = Default::default() => get_coolant_with_unit, set_coolant_with_unit;
 } actions {
     open(page: Page) => on_open, invoke_open;
     dismiss_notice() => on_dismiss_notice, invoke_dismiss_notice;
@@ -909,6 +909,8 @@ SensorsData, SensorsDataState {
 
 section! {
 SettingsData, SettingsDataState {
+    themes: Choices = Default::default() => get_themes, set_themes;
+    color_modes: Choices = Default::default() => get_color_modes, set_color_modes;
     thermal_sources: Choices = Default::default() => get_thermal_sources, set_thermal_sources;
     thermal_limit: Number = Default::default() => get_thermal_limit, set_thermal_limit;
     thermal_reading: String = Default::default() => get_thermal_reading, set_thermal_reading;
@@ -940,6 +942,8 @@ SettingsData, SettingsDataState {
     import_label: String = Default::default() => get_import_label, set_import_label;
     version: String = Default::default() => get_version, set_version;
 } actions {
+    choose_theme(id: String) => on_choose_theme, invoke_choose_theme;
+    choose_color_mode(id: String) => on_choose_color_mode, invoke_choose_color_mode;
     choose_thermal_source(id: String) => on_choose_thermal_source, invoke_choose_thermal_source;
     set_thermal_limit(degrees: i32) => on_set_thermal_limit, invoke_set_thermal_limit;
     arm_thermal(shutdown: bool) => on_arm_thermal, invoke_arm_thermal;
@@ -971,6 +975,7 @@ SettingsData, SettingsDataState {
 
 section! {
 System, SystemState {
+    glass: bool = true => get_glass, set_glass;
     dark: bool = true => get_dark, set_dark;
     contrast: bool = false => get_contrast, set_contrast;
     window: Color = Color::hex(0x000000) => get_window, set_window;

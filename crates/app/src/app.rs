@@ -58,6 +58,7 @@ pub struct Core {
     pub mail: Mail,
     pub clock: Clock,
     pub looks: Looks,
+    pub appearance: crate::appearance::Appearance,
     alarms: Alarms,
     /// Keep notification calls in order unless the desktop has stopped answering.
     orders: VecDeque<Order>,
@@ -215,6 +216,7 @@ impl App {
                 mail,
                 clock,
                 looks,
+                appearance: Default::default(),
                 alarms,
                 keys: keys::Assignments::default(),
                 orders: VecDeque::new(),
@@ -530,9 +532,10 @@ impl App {
         self.core.session.hurry();
     }
 
-    /// Whether something that the user did is still on its way to the service.
+    /// Whether a local or service change is still being saved.
     pub fn is_saving(&self) -> bool {
-        self.core.backups.writing()
+        self.core.appearance.saving()
+            || self.core.backups.writing()
             || self.core.keys.is_saving()
             || !self.core.session.is_settled()
             || self.open.as_ref().is_some_and(|open| open.screen.is_adding())
@@ -668,7 +671,8 @@ impl App {
 
     pub fn show_looks(&self) {
         if let Some(open) = &self.open {
-            dress(&open.window, &self.core.looks);
+            dress(&open.window, &self.core.looks, &self.core.appearance);
+            crate::runtime::paint_title_bar(&open.window);
         }
     }
 }
@@ -688,9 +692,10 @@ pub fn page_named(name: &str) -> Option<Page> {
     })
 }
 
-fn dress(window: &MainWindow, looks: &Looks) {
+fn dress(window: &MainWindow, looks: &Looks, appearance: &crate::appearance::Appearance) {
     let system = window.global::<System>();
-    system.set_dark(looks.dark);
+    system.set_glass(appearance.glass() && looks.contrast.is_none());
+    system.set_dark(if looks.contrast.is_some() { looks.dark } else { appearance.dark(looks.dark) });
     system.set_contrast(looks.contrast.is_some());
     if let Some(Contrast { window, window_text, button, button_text, highlight, highlight_text, gray_text }) = looks.contrast {
         system.set_window(to_color(window));

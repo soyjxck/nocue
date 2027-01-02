@@ -98,6 +98,7 @@ fn chart(line: String, dot: f32, tile: Option<&Temperature>, ink: Rgba, p: Palet
         plot = plot.child(
             div()
                 .absolute()
+                .debug_selector(|| "coolant-limit".into())
                 .top(relative(limit.limit / 100.0))
                 .mt(px(if below { 3.0 } else { -20.0 }))
                 .max_w_full()

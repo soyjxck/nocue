@@ -6,7 +6,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use super::symbol_for;
+use super::{glass::Glass, symbol_for};
 use crate::{Choices, Color, Image, MainWindow, Mood, Number, Numbers, System};
 use gpui::{
     AccessibleAction, AnyElement, App, Div, ElementId, FontWeight, MouseButton, Rgba, Role, Stateful, Toggled, Window, div, img,
@@ -54,6 +54,7 @@ fn color(value: Color) -> Rgba {
 
 #[derive(Copy, Clone)]
 pub(super) struct Colors {
+    pub(super) glass: Option<Glass>,
     pub(super) contrast: bool,
     pub(super) panel: Rgba,
     pub(super) text: Rgba,
@@ -81,6 +82,7 @@ impl Colors {
     pub(super) fn new(s: &System) -> Self {
         if s.get_contrast() {
             return Self {
+                glass: None,
                 contrast: true,
                 panel: color(s.get_window()),
                 text: color(s.get_window_text()),
@@ -105,20 +107,22 @@ impl Colors {
             };
         }
         let pick = |dark, light| rgb(if s.get_dark() { dark } else { light });
+        let glass = Glass::new(s);
         Self {
+            glass,
             contrast: false,
             panel: pick(0x17191c, 0xffffff),
             text: pick(0xffffff, 0x101114),
-            soft: pick(0xb6babf, 0x4a4e54),
+            soft: if glass.is_some() { pick(0xd3d3dd, 0x454552) } else { pick(0xb6babf, 0x4a4e54) },
             faint: pick(0x969ba2, 0x5b6067),
             edge: pick(0x33373d, 0xd3d6da),
-            rule: pick(0x2a2d32, 0xe1e3e6),
-            button: pick(0x24272c, 0xeceef0),
+            rule: glass.map_or_else(|| pick(0x2a2d32, 0xe1e3e6), |g| g.tint(0xffffff2b, 0x15132823)),
+            button: glass.map_or_else(|| pick(0x24272c, 0xeceef0), |g| g.tint(0xffffff19, 0xffffff9e)),
             ink: pick(0xffffff, 0x101114),
             hover: pick(0x2f3339, 0xe1e4e7),
             pressed: pick(0x1f2226, 0xd8dbdf),
             off: pick(0x1d1f23, 0xf3f4f5),
-            field: pick(0x0f1113, 0xf4f5f6),
+            field: glass.map_or_else(|| pick(0x0f1113, 0xf4f5f6), |g| g.tint(0x0c0b1875, 0xffffffaf)),
             disabled: pick(0x666b73, 0x9a9ea4),
             accent: pick(0xffffff, 0x101114),
             chosen_hover: pick(0xe6e7e9, 0x2a2c31),
@@ -183,9 +187,9 @@ pub(super) fn card(title: impl Into<String>, body: Vec<Node>) -> Node {
             .min_w_0()
             .flex_shrink_0()
             .gap(px(12.))
-            .bg(c.panel)
+            .when_some(c.glass, |el, g| g.pane(el))
+            .when(c.glass.is_none(), |el| el.bg(c.panel).when(!c.contrast, |el| el.shadow_md()))
             .when(c.contrast, |el| el.border_1().border_color(c.text))
-            .when(!c.contrast, |el| el.shadow_md())
             .rounded(px(24.))
             .px(px(20.))
             .py(px(16.))
@@ -337,6 +341,9 @@ fn surface(control: Stateful<Div>, name: String, c: Colors, enabled: bool, chose
             c.on_accent
         } else {
             c.ink
+        })
+        .when_some(c.glass.filter(|_| !active && enabled), |el, g| {
+            el.shadow(vec![gpui::BoxShadow::new(px(0.), px(1.), g.tint(0xffffff28, 0xffffffbc).into()).inset()])
         })
         .when(enabled, |el| {
             el.cursor_pointer()

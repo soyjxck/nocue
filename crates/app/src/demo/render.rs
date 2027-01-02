@@ -493,6 +493,10 @@ pub fn run(folder: &Path, only: Option<&str>) -> Result<(), String> {
     headless::install()?;
     let light = Looks { dark: false, dark_taskbar: false, ..Looks::default() };
     let contrast = Looks { contrast: Some(CONTRAST), ..Looks::default() };
+    // Request e.g. home-light-classic for a side-by-side comparison without
+    // doubling the entire gallery or reading the user's saved preferences.
+    let classic = only.is_some_and(|s| s.ends_with("-classic"));
+    let theme = if classic { "-classic" } else { "" };
     let looks = [("dark", Looks::default()), ("light", light), ("contrast", contrast)];
     let sizes = [(NORMAL, "", 1.25), (SMALL, "-small", 1.25), (LARGE, "-large", 1.25), (HUGE, "-huge", 1.5), (NORMAL, "-100", 1.0)];
     for shot in SHOTS {
@@ -500,19 +504,22 @@ pub fn run(folder: &Path, only: Option<&str>) -> Result<(), String> {
             if !suffix.is_empty() && !shot.all_sizes {
                 continue;
             }
-            let is_wanted = |look: &str| only.is_none_or(|only| format!("{}{suffix}-{look}", shot.name).contains(only));
+            let is_wanted = |look: &str| only.is_none_or(|only| format!("{}{suffix}-{look}{theme}", shot.name).contains(only));
             if !looks.iter().any(|(look, _)| is_wanted(look)) {
                 continue;
             }
             // The lines start five minutes ago.
             let has_lines = matches!(shot.page, Page::Home | Page::Sensors);
             let scene = shot.scene(size, scale, if has_lines { history::SECONDS } else { 10 }, true)?;
+            if classic {
+                scene.act(|app| app.choose_appearance(Some("classic"), None));
+            }
             for (look, looks) in looks {
                 if !is_wanted(look) || !matches!(look, "dark" | "light") && !(shot.all_sizes && suffix.is_empty()) {
                     continue;
                 }
                 scene.look(looks);
-                let path = folder.join(format!("{}{suffix}-{look}.png", shot.name));
+                let path = folder.join(format!("{}{suffix}-{look}{theme}.png", shot.name));
                 headless::save(scene.screen.picture()?, &path).map_err(|e| format!("{} can't be written: {e}", path.display()))?;
             }
         }

@@ -8,8 +8,10 @@ const FAN: f32 = 108.0;
 const FAN_GAP: f32 = 6.0;
 /// What fans are mounted on reaches this far past them.
 const RIM: f32 = 9.0;
-const PUMP: f32 = 198.0;
-const HOSE: f32 = 94.0;
+// Give the display two fan widths even with the wider navigation rail.
+// Keep the combined span unchanged so the fan banks still line up.
+const PUMP: f32 = FAN * 2.0;
+const HOSE: f32 = 76.0;
 /// From one radiator of a loop to the next.
 const BETWEEN: f32 = 40.0;
 const STRIP: (f32, f32) = (22.0, 222.0);

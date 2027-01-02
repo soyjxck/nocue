@@ -93,11 +93,11 @@ Use the .NET 10 SDK and a trusted local `FanControl.Plugins.dll`. From the repos
 ```powershell
 $api = 'D:\FanControl\FanControl.Plugins.dll'
 $out = '.\artifacts\fan-control'
-.\integrations\fan-control\build.ps1 -FanControlApi $api -OutputDirectory $out -Version 0.6.0
+.\integrations\fan-control\build.ps1 -FanControlApi $api -OutputDirectory $out -Version 0.7.0
 .\integrations\fan-control\setup.ps1 -PluginPath "$out\stage\FanControl.NoCue.dll"
 ```
 
-The build prints SHA-256 hashes for `stage\FanControl.NoCue.dll` and `FanControl.NoCue-0.6.0.zip`. The ZIP contains the plugin, setup script, source, licence and offline editor. The vendor API, build intermediates and private profiles stay out. From an extracted plugin package, use `.\build.ps1` and `.\setup.ps1` directly. To build just the DLL from the plugin directory, use `dotnet build FanControl.NoCue.csproj -c Release "-p:FanControlApi=$api"`. Its output is in `bin\Release\net10.0-windows`.
+The build prints SHA-256 hashes for `stage\FanControl.NoCue.dll` and `FanControl.NoCue-0.7.0.zip`. The ZIP contains the plugin, setup script, source, licence and offline editor. The vendor API, build intermediates and private profiles stay out. From an extracted plugin package, use `.\build.ps1` and `.\setup.ps1` directly. To build just the DLL from the plugin directory, use `dotnet build FanControl.NoCue.csproj -c Release "-p:FanControlApi=$api"`. Its output is in `bin\Release\net10.0-windows`.
 
 ## Implementation and simulated tests
 
@@ -109,7 +109,7 @@ From the repository root, use the .NET 10 SDK for the plugin tests and Node.js f
 dotnet run --project integrations/fan-control/tests/Simulation.csproj -c Release
 node --test integrations/fan-control/curves.test.cjs
 # After the package build above, test the archive against temporary fake installations.
-.\integrations\fan-control\tests\setup.test.ps1 -FanControlApi $api -Package "$out\FanControl.NoCue-0.6.0.zip"
+.\integrations\fan-control\tests\setup.test.ps1 -FanControlApi $api -Package "$out\FanControl.NoCue-0.7.0.zip"
 ```
 
 The simulations compile the plugin source with a minimal fake host and use in-memory streams and a simulated clock. They cover identity checks, partial frames, incompatible versions, timeouts, malformed data, automatic discovery, simultaneous devices, fan and pump separation, profiles, hold timing, emergency response, reconnects, logging and plugin refresh. Editor tests exercise preview, import and export with simulated controls. Setup tests use temporary folders and a fake process list. No live service, Fan Control session, physical fan or firmware handback was tested.

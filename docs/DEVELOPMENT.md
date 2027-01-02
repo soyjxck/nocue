@@ -1,6 +1,18 @@
-# noCUE 0.6.0 upgrade and feature guide
+# noCUE 0.7.0 upgrade and feature guide
 
-Upgrading from 0.5.1 keeps the same service protocol. The [0.6.0 release notes](releases/0.6.0.md) cover cooling recovery, desktop controls and the [Linux monitoring preview](LINUX.md). This guide also covers changes since 0.3.0. Review the [remaining limitations and recovery options](BLOCKERS.md) before changing device settings. Use matching versions of the service, desktop app, CLI and Fan Control plugin. These components use pipe protocol 4. Hardware support below was tested with simulated devices. A matching product ID alone cannot confirm that a particular firmware version will accept a command.
+See the [0.7.0 release notes](releases/0.7.0.md) for downloads and installation. On Windows, use matching versions of the service, desktop app, CLI and Fan Control plugin. They still use pipe protocol 4. Finish any firmware update and resume control before upgrading. Cancel if Setup cannot confirm the cooling handover.
+
+**Upgrading from before 0.6.0 on Windows?** Reselect any SSD temperature used by a curve, display or scene. Older versions used disk numbers that Windows can reassign. After any upgrade, check coolant temperature, pump speed and fan speeds on **Home** before putting the PC under load.
+
+## Appearance and Home
+
+In **Settings → Appearance**, choose a **Theme** and **Colour mode**. The default **Liquid Glass** theme uses the same layout in light and dark modes. The temperature panel on **Home** shows coolant history alongside CPU and GPU readings when available. The profile bar below it marks the active cooling profile with a tick. If a scene sets the profile, its name appears in the bar.
+
+Choose **Classic** to switch back to the previous interface. **System** follows the desktop colour scheme with either theme. Choose **Light** or **Dark** to override it. Windows high contrast temporarily takes priority. Appearance changes apply immediately, even when the service is unavailable.
+
+The app saves both choices per user in `%LOCALAPPDATA%\noCUE\appearance.json` on Windows or `$XDG_CONFIG_HOME/noCUE/appearance.json` (usually `~/.config/noCUE/appearance.json`) on Linux. The demo keeps changes only for the session.
+
+The [Linux preview](LINUX.md) offers simulated controls and read-only hardware monitoring. The hardware controls below are for Windows unless otherwise noted. Most models have only been tested in simulation. Check [compatibility](COMPATIBILITY.md) and [remaining limitations](BLOCKERS.md) before enabling control.
 
 ## Set up three radiator fans and three case fans
 

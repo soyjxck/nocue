@@ -1,6 +1,6 @@
 # Device firmware without iCUE
 
-**Windows preview 0.6.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
+**Windows preview 0.7.0.** In **Devices**, noCUE can release selected wired keyboards and mice to Corsair’s browser updater while the cooling service continues running. Corsair’s page checks for firmware, requests permission and performs any update you approve. The installed iCUE app is unnecessary for this route. **Settings → Updates** only updates noCUE itself.
 
 **Test status** · The Windows handoff has simulated tests only. A spare wired KATAR PRO XT with another input device available is the first hardware test candidate. There is no native flasher. Commander CORE, ELITE LCD, wireless devices and receivers remain read-only for firmware.
 

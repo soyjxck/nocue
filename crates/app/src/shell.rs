@@ -179,8 +179,7 @@ impl Shell {
         let fahrenheit = session.fahrenheit();
         data.set_coolant(coolant.map(|c| format!("{}°", units::number(units::from_celsius(c, fahrenheit), 1))).unwrap_or_default());
         data.set_coolant_mood(mood(coolant.map_or(Mood::Good, |c| advice::closeness(c, limit))));
-        let spoken = coolant.map(|c| format!("Coolant {}", units::temperature(c, fahrenheit, 1))).unwrap_or_default();
-        data.set_coolant_spoken(spoken);
+        data.set_coolant_with_unit(coolant.map(|c| units::temperature(c, fahrenheit, 1)).unwrap_or_default());
         // The home page says so itself.
         let banner = advice::banner(session.situation());
         data.set_has_banner(banner.is_some());

@@ -9,10 +9,10 @@ use gpui::{
     point, px,
 };
 use nocue_core::{
-    config::{CRITICAL_COOLANT, CurvePoint, EffectKind, ScreenFace},
+    config::{CRITICAL_COOLANT, CoolingProfile, CurvePoint, EffectKind, MAX_PROFILES, ScreenFace},
     sensor::ids,
 };
-use nocue_window::{ColorData, CoolingData, CurveData, HomeData, LightingData, Page, QuestionData, ScreenData, ShellData};
+use nocue_window::{ColorData, CoolingData, CurveData, HomeData, LightingData, Page, QuestionData, ScreenData, SettingsData, ShellData};
 
 use super::scene;
 use crate::{
@@ -245,17 +245,71 @@ fn the_main_controls_fit_without_scrolling_at_both_window_sizes() {
             }
             headless::install().unwrap();
             let scene = SHOTS.iter().find(|s| s.name == shot).unwrap().scene(size, 1.25, 5, false).unwrap();
-            let sidebar = find(&scene, Role::Tab, "Home").bounds().unwrap();
-            let bounds = find(&scene, role, label).bounds().unwrap();
-            let width = f64::from(size.0) * 1.25;
-            let height = f64::from(size.1) * 1.25;
-            assert!(sidebar.x1 <= 125., "{shot} has an unexpectedly wide sidebar {sidebar:?}");
-            assert!(
-                bounds.x0 > sidebar.x1 && bounds.x1 <= width && bounds.y0 >= 0. && bounds.y1 <= height,
-                "{shot} {label} falls outside {width} by {height} at {bounds:?}"
-            );
+            for glass in [true, false] {
+                if !glass {
+                    scene.act(|app| app.choose_appearance(Some("classic"), None));
+                }
+                let sidebar = find(&scene, Role::Tab, "Home").bounds().unwrap();
+                let bounds = find(&scene, role, label).bounds().unwrap();
+                let width = f64::from(size.0) * 1.25;
+                let height = f64::from(size.1) * 1.25;
+                if glass && size == NORMAL {
+                    assert!(sidebar.x1 > 125. && sidebar.x1 <= width * 0.18, "{shot} has the wrong glass sidebar {sidebar:?}");
+                } else {
+                    assert!(sidebar.x1 <= 125., "{shot} has an unexpectedly wide sidebar {sidebar:?}");
+                }
+                assert!(
+                    bounds.x0 > sidebar.x1 && bounds.x1 <= width && bounds.y0 >= 0. && bounds.y1 <= height,
+                    "{shot} {label} falls outside {width} by {height} at {bounds:?} (glass = {glass})"
+                );
+            }
         }
     }
+}
+
+#[test]
+fn glass_keeps_the_limit_clear_of_the_readout_and_five_profiles_on_one_row() {
+    for size in [SMALL, (860., 580.), NORMAL, (1344., 861.)] {
+        headless::install().unwrap();
+        let scene = SHOTS.iter().find(|s| s.name == "home").unwrap().scene(size, 1.25, 5, false).unwrap();
+        for (mode, unit) in [("light", "c"), ("dark", "f")] {
+            scene.data::<SettingsData>().invoke_choose_unit(unit.into());
+            scene.act(move |app| app.choose_appearance(None, Some(mode)));
+            assert!(scene.data::<ShellData>().get_coolant_with_unit().ends_with(if unit == "c" { "°C" } else { "°F" }));
+            let first = find(&scene, Role::RadioButton, "Quiet").bounds().unwrap();
+            for name in ["Balanced", "Performance", "Max", "Late night"] {
+                let other = find(&scene, Role::RadioButton, name).bounds().unwrap();
+                assert_eq!(first.y0, other.y0, "{size:?} {mode} wrapped {name}");
+                assert!(other.x1 <= f64::from(size.0) * 1.25 && other.x0 >= first.x1);
+            }
+            #[cfg(debug_assertions)]
+            scene.screen.with(|cx| {
+                let readout = cx.debug_bounds("coolant-readout").unwrap();
+                let limit = cx.debug_bounds("coolant-limit").unwrap();
+                assert!(readout.right() < limit.left(), "{size:?} {mode} {readout:?} overlaps {limit:?}");
+                assert!(limit.size.width > px(50.));
+            });
+        }
+    }
+}
+
+#[test]
+fn the_glass_profile_bar_scrolls_to_the_last_custom_profile_by_keyboard() {
+    let s = scene(Case::Normal);
+    s.service.set_config(|config| {
+        config.cooling.profiles = (0..MAX_PROFILES)
+            .map(|i| CoolingProfile { id: format!("user-{i}"), name: format!("Custom {i:02}"), ..Default::default() })
+            .collect();
+    });
+    s.ui.settle();
+    tab_to(&s, Role::RadioButton, "Balanced");
+    press(&s, "end");
+    let group = find(&s, Role::RadioGroup, "Cooling profile").bounds().unwrap();
+    let last = find(&s, Role::RadioButton, &format!("Custom {:02}", MAX_PROFILES - 1)).bounds().unwrap();
+    assert!(last.y0 >= group.y0 && last.y1 <= group.y1, "{last:?} outside {group:?}");
+    press(&s, "home");
+    let first = find(&s, Role::RadioButton, "Quiet").bounds().unwrap();
+    assert!(first.y0 >= group.y0 && first.y1 <= group.y1, "{first:?} outside {group:?}");
 }
 
 #[test]

@@ -4,12 +4,12 @@ This is a development build for a logged-in Linux desktop user. It uses the same
 
 ## Download for Linux x86-64
 
-[Download noCUE 0.6.0 for Linux](https://github.com/soyjxck/nocue/releases/download/v0.6.0/noCUE-0.6.0-linux-x86_64.tar.gz) and [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.6.0/SHA256SUMS.txt) into the same directory. From that directory, verify and extract the archive.
+[Download noCUE 0.7.0 for Linux](https://github.com/soyjxck/nocue/releases/download/v0.7.0/noCUE-0.7.0-linux-x86_64.tar.gz) and [SHA256SUMS.txt](https://github.com/soyjxck/nocue/releases/download/v0.7.0/SHA256SUMS.txt) into the same directory. From that directory, verify and extract the archive.
 
 ```sh
-grep '  noCUE-0.6.0-linux-x86_64.tar.gz$' SHA256SUMS.txt | sha256sum --check - &&
-tar -xzf noCUE-0.6.0-linux-x86_64.tar.gz &&
-cd noCUE-0.6.0-linux-x86_64 &&
+grep '  noCUE-0.7.0-linux-x86_64.tar.gz$' SHA256SUMS.txt | sha256sum --check - &&
+tar -xzf noCUE-0.7.0-linux-x86_64.tar.gz &&
+cd noCUE-0.7.0-linux-x86_64 &&
 ./nocue --demo
 ```
 
@@ -42,7 +42,11 @@ For a separate foreground monitor, run `./artifacts/linux/nocue-service --no-har
 
 ## Desktop integration
 
-Choosing pictures and backups requires KDE's `kdialog` or, if it is absent, `zenity`. Opening documents uses `xdg-open`. At startup the app reads the desktop portal's colour preference with `gdbus` if available. It defaults to dark. To choose the theme explicitly, launch with `NOCUE_LOOK=light ./artifacts/linux/nocue` or `NOCUE_LOOK=dark ./artifacts/linux/nocue`.
+Choosing pictures and backups requires KDE's `kdialog` or, if it is absent, `zenity`. Opening documents uses `xdg-open`.
+
+In **Settings → Appearance**, choose **Liquid Glass** (the default) or **Classic**, then **System**, **Light** or **Dark**. The desktop app saves both choices in `$XDG_CONFIG_HOME/noCUE/appearance.json`, normally `~/.config/noCUE/appearance.json`. Demo choices last until you quit.
+
+In **System** mode, noCUE reads the desktop portal's colour preference with `gdbus` at startup and follows desktop changes where supported. It defaults to dark if no preference is available. To override the portal in this mode, launch with `NOCUE_LOOK=light ./artifacts/linux/nocue` or `NOCUE_LOOK=dark ./artifacts/linux/nocue`.
 
 The package includes a menu entry with demo and empty-service actions. To add it for your account, keep the package together in its final location and run the following from inside that directory. Your desktop session must include `~/.local/bin` in `PATH`. You may need to sign out and back in after changing it.
 

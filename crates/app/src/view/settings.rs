@@ -11,6 +11,7 @@ pub(super) fn page(w: &MainWindow) -> Node {
         super::title(w, "Settings"),
         #[cfg(target_os = "linux")]
         card("Linux", vec![note("Hardware monitoring is read-only. Cooling, lighting and screen changes are available in the simulator.")]),
+        appearance(&d, w.global::<System>().get_contrast()),
         general(&d, w.global::<ShellData>().get_can_change()),
         #[cfg(windows)]
         thermal(&d),
@@ -44,19 +45,38 @@ fn edit<T: 'static>(d: &SettingsData, call: fn(&SettingsData, T)) -> impl Fn(T) 
     move |value| call(&d, value)
 }
 
-fn general(d: &SettingsData, can_change: bool) -> Node {
-    let units = d.get_units();
-    let choices = units
+fn tabs(d: &SettingsData, items: Choices, enabled: bool, select: fn(&SettingsData, String)) -> Node {
+    row(items
         .items
         .iter()
         .enumerate()
         .map(|(i, item)| {
             let choose = d.clone();
-            tab(item.name, units.current == i as i32, can_change, move || choose.invoke_choose_unit(item.id.clone()))
+            tab(item.name, items.current == i as i32, enabled, move || select(&choose, item.id.clone()))
         })
-        .collect();
+        .collect())
+}
+
+fn appearance(d: &SettingsData, contrast: bool) -> Node {
+    let mut settings = vec![
+        setting("Theme", "Choose how panels and controls look.", tabs(d, d.get_themes(), true, SettingsData::invoke_choose_theme), true),
+        setting(
+            "Colour mode",
+            "System follows your desktop.",
+            tabs(d, d.get_color_modes(), true, SettingsData::invoke_choose_color_mode),
+            false,
+        ),
+    ];
+    if contrast {
+        settings.push(note("Your desktop contrast theme takes priority. Turn it off to see your choices."));
+    }
+    card("Appearance", settings)
+}
+
+fn general(d: &SettingsData, can_change: bool) -> Node {
+    let choices = tabs(d, d.get_units(), can_change, SettingsData::invoke_choose_unit);
     let mut items = vec![
-        setting("Temperatures", "Used in this app and on the pump screen.", row(choices), true),
+        setting("Temperatures", "Used in this app and on the pump screen.", choices, true),
         #[cfg(windows)]
         setting(
             "Start with Windows",

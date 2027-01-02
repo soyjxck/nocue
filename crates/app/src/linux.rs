@@ -71,12 +71,16 @@ impl Default for Looks {
         Self { dark: true, dark_taskbar: true, contrast: None }
     }
 }
+pub fn look_override() -> Option<bool> {
+    match std::env::var("NOCUE_LOOK").as_deref() {
+        Ok("light") => Some(false),
+        Ok("dark") => Some(true),
+        _ => None,
+    }
+}
+
 pub fn looks() -> Looks {
-    let dark = match std::env::var("NOCUE_LOOK").as_deref() {
-        Ok("light") => false,
-        Ok("dark") => true,
-        _ => desktop_dark().unwrap_or(true),
-    };
+    let dark = look_override().or_else(desktop_dark).unwrap_or(true);
     Looks { dark, dark_taskbar: dark, contrast: None }
 }
 

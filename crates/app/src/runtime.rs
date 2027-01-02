@@ -442,9 +442,6 @@ impl Ui {
         self.act(|app| {
             app.core.looks = desktop::looks();
             app.show_looks();
-            if let Some(open) = &app.open {
-                paint_title_bar(&open.window);
-            }
         });
     }
 
@@ -509,17 +506,19 @@ fn owner(app: &App) -> Option<WindowId> {
 /// Hands everything the user does in the window to the app.
 fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     let weak = window.as_weak();
-    // The pool of light only changes on resize, page or theme changes. Telemetry and preview
-    // frames use the existing artwork, even when the controller has rebuilt all of the rows.
+    // Liquid Glass stretches one small texture across the window. Classic's pool
+    // follows the hardware and depends on the page, window size and DPI.
     let last_light = Cell::new(None);
     window.on_light_moved(move |width, height, x, y, back, lit| {
         if let Some(window) = weak.upgrade() {
+            let theme = window.global::<Theme>();
+            let glass = theme.get_glass().then(|| theme.get_dark());
             let scale = window.scale_factor();
-            let key = Some((width, height, x, y, scale, back, lit));
+            let key = Some((glass, back, glass.is_none().then_some((width, height, x, y, scale, lit))));
             if key == last_light.get() {
                 return;
             }
-            window.set_backdrop(backdrop::draw(&Light { size: (width, height), middle: (x, y), scale, back, lit }));
+            window.set_backdrop(backdrop::draw(&Light { size: (width, height), middle: (x, y), scale, back, lit, glass }));
             last_light.set(key);
         }
     });
@@ -789,6 +788,8 @@ fn connect(window: &MainWindow, link: &Link, plan: &Rc<RefCell<Plan>>) {
     let quit = link.clone();
     settings.on_quit(move || quit.request_quit());
     on_app!(settings,
+        on_choose_theme(id) => |app| app.choose_appearance(Some(&id), None);
+        on_choose_color_mode(id) => |app| app.choose_appearance(None, Some(&id));
         on_choose_thermal_source(id) => |app| app.core.thermal.choose(id.as_str());
         on_set_thermal_limit(value) => |app| app.core.thermal.limit(value, app.core.session.fahrenheit());
         on_arm_thermal(shutdown) => |app| { let window = owner(app); crate::thermal_actions::arm(app, window, shutdown) };

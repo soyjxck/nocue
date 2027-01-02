@@ -33,6 +33,8 @@ pub struct SettingsPage {
     test: Option<Test>,
     is_importing: bool,
     import: Option<Import>,
+    themes: Rows<Choice>,
+    color_modes: Rows<Choice>,
     units: Rows<Choice>,
     update_modes: Rows<Choice>,
     thermal_sources: Rows<Choice>,
@@ -333,6 +335,10 @@ impl SettingsPage {
 
     pub fn show(&mut self, core: &Core, window: &MainWindow) {
         let data = window.global::<SettingsData>();
+        let themes = [choice("glass", "Liquid Glass", ""), choice("classic", "Classic", "")];
+        let modes = [choice("system", "System", ""), choice("light", "Light", ""), choice("dark", "Dark", "")];
+        data.set_themes(self.themes.choices(themes, core.appearance.theme()));
+        data.set_color_modes(self.color_modes.choices(modes, core.appearance.mode()));
         crate::thermal_actions::show(core, &data, &mut self.thermal_sources);
         let updates = &core.updates;
         data.set_can_update(updates.enabled() && !core.backups.writing());

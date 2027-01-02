@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Home shows the hardware first, then what it measures and what controls its speed.
 
+#[path = "dashboard.rs"]
+mod dashboard;
 #[path = "stage.rs"]
 mod hardware;
 #[path = "trace.rs"]
@@ -10,7 +12,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{App, Div, FocusHandle, FontWeight, Rgba, Role, ScrollHandle, Stateful, Toggled, Window, div, prelude::*, px, rgb};
 
-use super::kit::*;
+use super::{glass::Glass, kit::*};
 use crate::*;
 
 pub(super) fn page(w: &MainWindow) -> Node {
@@ -37,7 +39,11 @@ pub(super) fn page(w: &MainWindow) -> Node {
         body.push(hardware::chips(w));
     }
     if home.get_temperatures().row_count() > 0 || home.get_profiles().items.row_count() > 0 {
-        body.push(dock(w));
+        let p = Palette::new(w);
+        body.push(match p.glass {
+            Some(glass) => dashboard::dock(w, p, glass),
+            None => dock(w),
+        });
     }
     col_gap(body, 9.)
 }
@@ -52,6 +58,8 @@ fn summary(w: &MainWindow, status: MessageCard) -> Node {
     let sign = if good {
         let positive = if p.contrast {
             p.ink
+        } else if let Some(glass) = p.glass {
+            glass.tint(0x7be0a2ff, 0x189951ff)
         } else if p.dark {
             rgb(0x7be0a2)
         } else {
@@ -86,7 +94,9 @@ fn summary(w: &MainWindow, status: MessageCard) -> Node {
         badge(status.word, status.mood)
     };
     let density = w.global::<Density>();
-    let size = if density.get_wide() {
+    let size = if p.glass.is_some() && !density.get_compact() {
+        if w.get_size().0 >= 1150. { 31. } else { 26. }
+    } else if density.get_wide() {
         30.
     } else if density.get_compact() {
         21.
@@ -99,7 +109,7 @@ fn summary(w: &MainWindow, status: MessageCard) -> Node {
             .role(Role::Heading)
             .aria_level(1)
             .aria_label(status.title.clone())
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(if p.glass.is_some() { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
             .text_size(px(size))
             .line_height(px(size + 8.))
             .child(status.title.clone())
@@ -570,6 +580,7 @@ fn processor(tile: &Temperature, height: f32, compact: bool, p: Palette) -> impl
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
     dark: bool,
+    pub(super) glass: Option<Glass>,
     pub(super) contrast: bool,
     pub(super) dock: Rgba,
     pub(super) ink: Rgba,
@@ -590,13 +601,15 @@ impl Palette {
         let (dark, contrast) = (system.get_dark(), system.get_contrast());
         let color = |c: Color| rgb(u32::from_be_bytes([0, c.red(), c.green(), c.blue()]));
         let pick = |night, day, high: Color| if contrast { color(high) } else { rgb(if dark { night } else { day }) };
+        let glass = Glass::new(&system);
         Self {
+            glass,
             dark,
             contrast,
             dock: pick(0x17191c, 0xffffff, system.get_window()),
             ink: pick(0xffffff, 0x101114, system.get_window_text()),
-            soft: pick(0xb6babf, 0x4a4e54, system.get_window_text()),
-            rule: pick(0x2a2d32, 0xe1e3e6, system.get_window_text()),
+            soft: glass.map_or_else(|| pick(0xb6babf, 0x4a4e54, system.get_window_text()), |g| g.tint(0xd3d3ddff, 0x454552ff)),
+            rule: glass.map_or_else(|| pick(0x2a2d32, 0xe1e3e6, system.get_window_text()), |g| g.tint(0xffffff40, 0x2526363d)),
             accent: pick(0xffffff, 0x101114, system.get_highlight()),
             on_accent: pick(0x101114, 0xffffff, system.get_highlight_text()),
             hover: pick(0x2f3339, 0xe1e4e7, system.get_button()),

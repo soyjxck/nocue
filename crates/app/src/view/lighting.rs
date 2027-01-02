@@ -14,15 +14,8 @@ use crate::*;
 /// Keep the preview and the effect grid on the same page, even as the
 /// number of columns changes. The sidebar and the page share an outer edge.
 pub(super) fn room(w: &MainWindow) -> (f32, f32) {
-    let (width, height) = w.get_size();
+    let (_, height) = w.get_size();
     let density = w.global::<Density>();
-    let inset = if density.get_wide() {
-        156.
-    } else if density.get_compact() {
-        106.
-    } else {
-        126.
-    };
     let mut height = height - 2. * super::edge(&density);
     if w.global::<WhoseData>().get_is_needed() {
         height -= 46.;
@@ -30,7 +23,7 @@ pub(super) fn room(w: &MainWindow) -> (f32, f32) {
     if !w.global::<ShellData>().get_notice().is_empty() {
         height -= 42.;
     }
-    (width - inset, height)
+    (super::page_width(w), height)
 }
 
 struct EffectGrid {

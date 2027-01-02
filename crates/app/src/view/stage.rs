@@ -21,7 +21,7 @@ pub(super) fn stage(w: &MainWindow) -> Node {
     let shelf = page == Page::Devices && !w.global::<DevicesData>().get_is_open();
     custom(move |window, cx| {
         let viewport = window.viewport_size();
-        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+        let (width, height) = if p.glass.is_some() { w.get_size() } else { (f32::from(viewport.width), f32::from(viewport.height)) };
         let compact = super::compact_dock(width, height);
         let visible = match page {
             Page::Lighting => crate::view::lighting::stage_height(&w),
@@ -53,7 +53,10 @@ pub(super) fn stage(w: &MainWindow) -> Node {
                 if p.contrast {
                     reserve += 2.;
                 }
-                if home.get_temperatures().row_count() != 0 {
+                if p.glass.is_some() {
+                    let layout = super::dashboard::Layout::new(&w);
+                    reserve += layout.height(&home) + if compact { 6. } else { 14. };
+                } else if home.get_temperatures().row_count() != 0 {
                     reserve += if compact {
                         240.
                     } else if width >= 1560. {

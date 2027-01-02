@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The light that falls on the hardware from above. So soft a light has too few shades on a screen and would show rings, so every pixel is
-//! rounded up or down using a repeatable noise pattern.
+//! Light behind the hardware. A repeatable grain keeps soft gradients from showing bands on an 8-bit display.
 
 use nocue_window::{Color, Image, Rgb8Pixel, SharedPixelBuffer};
 
@@ -16,6 +15,8 @@ const SHADES: usize = 1024;
 /// All sizes are logical pixels of the window.
 #[derive(Clone, Copy)]
 pub struct Light {
+    /// Glass uses a wash of colour, dark or light. Classic uses the overhead lamp.
+    pub glass: Option<bool>,
     pub size: (f32, f32),
     pub middle: (f32, f32),
     pub scale: f32,
@@ -31,6 +32,9 @@ fn smooth(x: f32) -> f32 {
 }
 
 pub fn draw(light: &Light) -> Image {
+    if let Some(dark) = light.glass {
+        return glass(light.back, dark);
+    }
     let one = COARSE / light.scale.max(0.1);
     let count = |length: f32| (length / one).ceil().clamp(1.0, 8192.0) as u32;
     let (width, height) = (count(light.size.0), count(light.size.1));
@@ -54,12 +58,80 @@ pub fn draw(light: &Light) -> Image {
         let down = distance(y as u32, light.middle.1, (light.size.1 * REACH).max(LEAST_DOWN));
         let begun = (smooth(y as f32 * one / BEGINS) * 256.0) as u32;
         for (pixel, across) in line.iter_mut().zip(&across) {
-            chance ^= chance << 13;
-            chance ^= chance >> 17;
-            chance ^= chance << 5;
+            let grain = dither(&mut chance);
             let shade = shades.get((across + down) as usize).map_or(0, |shade| (shade * begun) >> 8);
             // The same chance for all three, so that no pixel gets a colour.
-            let [r, g, b] = parts.map(|(back, lit)| ((back * (256 - shade) + lit * shade + (chance >> 24)) >> 8) as u8);
+            let [r, g, b] = parts.map(|(back, lit)| ((back * (256 - shade) + lit * shade + grain) >> 8) as u8);
+            *pixel = Rgb8Pixel::new(r, g, b);
+        }
+    }
+    Image::from_rgb8(buffer)
+}
+
+fn dither(chance: &mut u32) -> u32 {
+    *chance ^= *chance << 13;
+    *chance ^= *chance >> 17;
+    *chance ^= *chance << 5;
+    *chance >> 24
+}
+
+/// These broad reflections have no sharp detail. Stretch one small texture across
+/// the window so resizing, scrolling and live temperature updates need no new pixels.
+fn glass(back: Color, dark: bool) -> Image {
+    const WIDTH: u32 = 480;
+    const HEIGHT: u32 = 300;
+    // Centres and radii in percent of the window, followed by dark and light tints.
+    // The upper band picks up the hardware colours. Leave the readings quieter,
+    // then bring the colour back under the floating profile selector.
+    let reflections = [
+        (33., 33., 12., 12., 0x211f54, 0xe7e3fa),
+        (36., 17., 9., 10., 0x42203e, 0xfddfeb),
+        (48., 21., 11., 13., 0x172440, 0xdee9fc),
+        (67., 25., 13., 16., 0x331736, 0xf5edf6),
+        (80., 16., 9., 10., 0x3c1633, 0xeee4fa),
+        (85., 33., 9., 8., 0x1a2340, 0xe0edfd),
+        (51., 48., 23., 31., 0x19182f, 0xdef4ff),
+        (69., 69., 24., 18., 0x15152a, 0xe6e5fb),
+        (28., 86., 8., 10., 0x2b295e, 0xe2defa),
+        (34., 96., 12., 9., 0x11274b, 0xc9edf9),
+        (51., 91., 11., 11., 0x531835, 0xe4cbef),
+        (66., 95., 12., 13., 0x211c4b, 0xd8d7f5),
+        (88., 90., 12., 9., 0x481931, 0xfbd6e9),
+        (98., 97., 7., 12., 0x101017, 0xc8effa),
+    ];
+    // A two-dimensional Gaussian is the product of its horizontal and vertical
+    // profiles. Evaluate the exponential only once per column and once per row.
+    let falloff = |at: f32, center: f32, radius: f32| (-((at - center) / radius).powi(2)).exp();
+    let rgb = |c: Color| [c.red(), c.green(), c.blue()].map(f32::from);
+    let base = rgb(back);
+    let lights = reflections.map(|(x, y, rx, ry, night, day)| {
+        let tint = rgb(Color::hex(if dark { night } else { day }));
+        let delta = [tint[0] - base[0], tint[1] - base[1], tint[2] - base[2]];
+        let across: Vec<_> = (0..WIDTH).map(|i| falloff(i as f32 * 100. / WIDTH as f32, x, rx)).collect();
+        (y, ry, delta, across)
+    });
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(WIDTH, HEIGHT);
+    let mut chance = 0x9E37_79B9_u32;
+    let mut row = vec![base; WIDTH as usize];
+    for (i, line) in buffer.make_mut_slice().as_chunks_mut::<{ WIDTH as usize }>().0.iter_mut().enumerate() {
+        let y = i as f32 * 100. / HEIGHT as f32;
+        let fade = smooth(y / 9.); // Match the title bar along the top edge.
+        row.fill(base);
+        for (center, radius, [r, g, b], across) in &lights {
+            let down = falloff(y, *center, *radius) * fade;
+            if down < 0.001 {
+                continue;
+            }
+            for (pixel, x) in row.iter_mut().zip(across) {
+                let intensity = down * x;
+                pixel[0] += r * intensity;
+                pixel[1] += g * intensity;
+                pixel[2] += b * intensity;
+            }
+        }
+        for (pixel, channels) in line.iter_mut().zip(&row) {
+            let grain = dither(&mut chance) as f32 / 256.;
+            let [r, g, b] = channels.map(|channel| (channel + grain) as u8);
             *pixel = Rgb8Pixel::new(r, g, b);
         }
     }
@@ -71,9 +143,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn glass_keeps_the_title_bar_plain_and_puts_colour_under_the_controls() {
+        // Secondary labels can sit directly over the artwork at smaller window sizes.
+        let linear: [f32; 256] = std::array::from_fn(|i| {
+            let v = i as f32 / 255.;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        });
+        let luminance = |r: u8, g: u8, b: u8| 0.2126 * linear[r as usize] + 0.7152 * linear[g as usize] + 0.0722 * linear[b as usize];
+        for dark in [true, false] {
+            let back = Color::hex(if dark { 0x101017 } else { 0xf5f6fb });
+            let light = Light { glass: Some(dark), size: (920., 650.), middle: (460., 180.), scale: 1., back, lit: back };
+            let pixels = draw(&light).to_rgb8().expect("RGB backdrop");
+            let image = pixels.as_slice();
+            let width = pixels.width() as usize;
+            let height = pixels.height() as usize;
+            assert!(image[..width].iter().all(|p| *p == Rgb8Pixel::new(back.red(), back.green(), back.blue())));
+            let sample = |x: usize| image[height * 90 / 100 * width + width * x / 100];
+            let blue = sample(31);
+            let rose = sample(88);
+            assert!(blue.b > blue.r && rose.r > rose.g, "profile bar picks up two different colours");
+            let label = Color::hex(if dark { 0xb6babf } else { 0x4a4e54 });
+            let text = luminance(label.red(), label.green(), label.blue());
+            for p in image {
+                let bg = luminance(p.r, p.g, p.b);
+                let (lighter, darker) = if dark { (text, bg) } else { (bg, text) };
+                assert!((lighter + 0.05) / (darker + 0.05) >= 4.5, "poor contrast on {p:?}");
+            }
+            let resized = draw(&Light { size: (3840., 2160.), scale: 2., ..light }).to_rgb8().expect("RGB backdrop");
+            assert!(image == resized.as_slice(), "glass texture can be reused at a new size and DPI");
+        }
+    }
+
+    #[test]
     fn light_falls_on_its_middle_and_fades_without_steps() {
         let (back, lit) = (Color::from_rgb_u8(11, 12, 14), Color::from_rgb_u8(44, 45, 47));
-        let light = Light { size: (900.0, 600.0), middle: (450.0, 160.0), scale: 1.0, back, lit };
+        let light = Light { glass: None, size: (900.0, 600.0), middle: (450.0, 160.0), scale: 1.0, back, lit };
         let image = draw(&light);
         let pixels = image.to_rgb8().expect("made from pixels");
         assert_eq!((pixels.width(), pixels.height()), (450, 300));

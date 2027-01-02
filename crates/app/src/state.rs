@@ -211,6 +211,10 @@ impl Theme {
     pub fn get_dark(&self) -> bool {
         self.0.get_dark()
     }
+    /// Respect the platform's contrast palette even in manually selected modes.
+    pub fn get_glass(&self) -> bool {
+        self.0.get_glass() && !self.get_contrast()
+    }
     fn pick(&self, contrast: Color, dark: u32, light: u32) -> Color {
         if self.get_contrast() {
             contrast
@@ -221,7 +225,11 @@ impl Theme {
         }
     }
     pub fn get_back(&self) -> Color {
-        self.pick(self.0.get_window(), 0x0b0c0e, 0xdcdee1)
+        if self.get_glass() {
+            Color::hex(if self.get_dark() { 0x101017 } else { 0xf5f6fb })
+        } else {
+            self.pick(self.0.get_window(), 0x0b0c0e, 0xdcdee1)
+        }
     }
     pub fn get_pool(&self) -> Color {
         self.pick(self.0.get_window(), 0x2c2d2f, 0xf6f8fb)

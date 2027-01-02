@@ -43,6 +43,8 @@ pub enum Event {
     Heat,
     Hide,
     #[cfg(target_os = "linux")]
+    DesktopDark(bool),
+    #[cfg(target_os = "linux")]
     Copy(String),
     Quit,
 }
@@ -167,6 +169,11 @@ async fn dispatch(cx: &mut AsyncApp, ui: Rc<Ui>, events: Receiver<Event>, tray_o
                 }
             }
             Event::Hide => native.hide(cx).await,
+            #[cfg(target_os = "linux")]
+            Event::DesktopDark(dark) => ui.act(move |app| {
+                app.core.looks.dark = dark;
+                app.show_looks();
+            }),
             #[cfg(target_os = "linux")]
             Event::Copy(text) => {
                 let item = gpui::ClipboardItem::new_string(text);
@@ -298,6 +305,18 @@ impl Native {
                 runtime::paint_title_bar(&main);
             }
             sync_window(&main, window);
+            // GPUI subscribes to portal colour changes on both Wayland and X11.
+            #[cfg(target_os = "linux")]
+            if desktop::look_override().is_none() {
+                window
+                    .observe_window_appearance(|window, _| {
+                        post(Event::DesktopDark(matches!(
+                            window.appearance(),
+                            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                        )));
+                    })
+                    .detach();
+            }
             window.on_window_should_close(cx, move |_, _| {
                 if let Some(ui) = weak.upgrade() {
                     #[cfg(target_os = "linux")]
